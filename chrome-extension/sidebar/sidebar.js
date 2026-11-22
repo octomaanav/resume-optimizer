@@ -592,12 +592,16 @@ async function loadSettings() {
     "hoursSaved",
     "applicationAnswerDocs",
     "demographics",
+    "autoLogApplications",
   ]);
   state.settings.appUrl = stored.appUrl || "http://localhost:3000";
   mergeAiSettings(stored);
   state.settings.skillsMd = stored.skillsMd || "";
   state.settings.personalContext = stored.personalContext || "";
-  
+
+  const autoLogChk = $("chk-auto-log-applications");
+  if (autoLogChk) autoLogChk.checked = stored.autoLogApplications !== false;
+
   if (!stored.profile) {
     state.settings.profile = DEFAULT_STANDALONE_PROFILE;
     chrome.storage.local.set({ profile: DEFAULT_STANDALONE_PROFILE }).catch(() => {});
@@ -704,12 +708,17 @@ function bindEvents() {
 
   // Profile tab actions
   $("btn-job-matches")?.addEventListener("click", () => openAppPath("/jobs/matches"));
-  $("btn-job-tracker")?.addEventListener("click", () => openAppPath("/jobs"));
+  $("btn-job-tracker")?.addEventListener("click", () => openAppPath("/applications"));
   $("btn-edit-profile")?.addEventListener("click", () => openAppPath("/profile"));
   $("btn-refresh-profile")?.addEventListener("click", safeAsync(() => connectAndSync({ silent: false })));
   $("btn-open-app")?.addEventListener("click", safeAsync(handleOpenApp));
   $("btn-connect")?.addEventListener("click", safeAsync(() => connectAndSync({ silent: false })));
   $("btn-open-profile")?.addEventListener("click", () => showView("profile"));
+
+  // Autofill tab: off-switch for logging applications to the tracker.
+  $("chk-auto-log-applications")?.addEventListener("change", (e) => {
+    chrome.storage.local.set({ autoLogApplications: e.target.checked }).catch(() => {});
+  });
 
   // Voluntary self-identification answers
   for (const key of DEMOGRAPHIC_KEYS) {
@@ -1204,9 +1213,10 @@ async function handleAutofill() {
     return;
   }
 
-  const { filled = 0, skipped = 0 } = response || {};
+  const { filled = 0, skipped = 0, tracker } = response || {};
   showSuccess($("autofill-result"),
-    `Filled ${filled} field${filled !== 1 ? "s" : ""}${skipped ? ` (${skipped} skipped)` : ""}.`);
+    `Filled ${filled} field${filled !== 1 ? "s" : ""}${skipped ? ` (${skipped} skipped)` : ""}.` +
+    (tracker?.applicationId ? " Logged to Applications." : ""));
 
   // Bump hours-saved counter (~3 min per field, capped per session).
   if (filled > 0) {

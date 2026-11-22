@@ -77,6 +77,18 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
         .catch((e) => sendResponse({ error: e.message }));
       return true;
 
+    case "LOG_APPLICATION_AUTOFILL":
+      logApplicationEvent({ ...message.payload, kind: "autofill" })
+        .then(sendResponse)
+        .catch((e) => sendResponse({ error: e.message }));
+      return true;
+
+    case "LOG_APPLICATION_SUBMITTED":
+      logApplicationEvent({ ...message.payload, kind: "submitted" })
+        .then(sendResponse)
+        .catch((e) => sendResponse({ error: e.message }));
+      return true;
+
     case "GENERATE_FIELD_ANSWER":
       handleGenerateFieldAnswer(message.payload)
         .then(sendResponse)
@@ -450,6 +462,208 @@ async function saveQaTemplates({ appUrl, applicationAnswerDocs }) {
     throw new Error(`Save failed (${res.status}): ${text.slice(0, 300)}`);
   }
   return res.json();
+}
+
+/** host+path from a URL, with the usual application/apply/thanks suffixes stripped — same shape as content.js's getJobKey(), used as a fallback when the caller didn't scrape one. */
+function normalizeJobKey(url) {
+  try {
+    const u = new URL(url);
+    const cleanPath = u.pathname.replace(/\/application\b|\/apply\b|\/thanks\b/i, "");
+    return `${u.hostname}${cleanPath}`;
+  } catch {
+    return url || "";
+  }
+}
+
+/**
+ * Find-or-create an `applications` entry by jobKey and push a timeline event.
+ * Pure function over the array — used for the cloud (GET/merge/PUT) path.
+ * The local-storage path can't close over this (chrome.scripting.executeScript's
+ * `func` is serialized on its own), so an identical copy is inlined inside
+ * applyApplicationEventToDeviceWorkspace() below. Keep both in sync.
+ */
+function mergeApplicationEvent(applications, p) {
+  const now = Date.now();
+  const list = Array.isArray(applications) ? [...applications] : [];
+  const key = p.jobKey || normalizeJobKey(p.url);
+  let entry = list.find((a) => a.source === "extension" && a.jobKey && a.jobKey === key);
+  if (!entry) {
+    entry = {
+      id: `app_${crypto.randomUUID()}`,
+      createdAt: now,
+      updatedAt: now,
+      company: p.company || "",
+      role: p.role || (p.title || "").slice(0, 160),
+      jobUrl: p.url || "",
+      jd: p.jd || "",
+      status: "saved",
+      source: "extension",
+      jobKey: key,
+      events: [],
+    };
+    list.unshift(entry);
+  }
+  entry.updatedAt = now;
+  if (p.kind === "autofill") {
+    entry.events = [
+      ...entry.events,
+      { id: `evt_${crypto.randomUUID()}`, date: now, type: "autofill", note: "Autofill ran on this application." },
+    ];
+  } else if (p.kind === "submitted") {
+    const wasSaved = entry.status === "saved";
+    entry.status = "applied";
+    if (!entry.appliedDate) entry.appliedDate = now;
+    entry.events = [
+      ...entry.events,
+      {
+        id: `evt_${crypto.randomUUID()}`,
+        date: now,
+        type: "status_change",
+        note: wasSaved ? "Submitted — status changed from Saved to Applied." : "Submit detected on the job site form.",
+      },
+    ];
+  }
+  const idx = list.findIndex((a) => a.id === entry.id);
+  list[idx] = entry;
+  return { applications: list, entry };
+}
+
+/**
+ * Log an autofill run or a detected submit into the Applications tracker.
+ * Respects the user's off-switch and goes through whichever storage mode the
+ * signed-in app is actually using — same local/cloud branch saveQaTemplates()
+ * already uses, since this writes into the same workspace.
+ */
+async function logApplicationEvent(p) {
+  const { appUrl, workspaceStorageMode, autoLogApplications } = await chrome.storage.local.get([
+    "appUrl",
+    "workspaceStorageMode",
+    "autoLogApplications",
+  ]);
+  if (autoLogApplications === false) return { skipped: true, reason: "disabled" };
+  const base = (appUrl || "http://localhost:3000").replace(/\/$/, "");
+
+  if (workspaceStorageMode === "local") {
+    return applyApplicationEventToDeviceWorkspace(base, p);
+  }
+
+  const getRes = await fetch(`${base}/api/database/workspace/me`, { credentials: "include" });
+  if (!getRes.ok) throw new Error(`Could not read workspace (${getRes.status}).`);
+  const { workspace } = await getRes.json();
+  const merged = mergeApplicationEvent(workspace.applications || [], p);
+  const putRes = await fetch(`${base}/api/database/workspace/me`, {
+    method: "PUT",
+    credentials: "include",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ applications: merged.applications }),
+  });
+  if (!putRes.ok) throw new Error(`Save failed (${putRes.status}).`);
+  return { applicationId: merged.entry.id, status: merged.entry.status };
+}
+
+/**
+ * Local-first mode: inject into the signed-in app tab, same identity checks
+ * as deviceWorkspaceFromApp() (session-derived owner, workspaceOwner match,
+ * refuse if the device switched to cloud mode), then find-or-create the
+ * applications entry directly inside the injected function — it can't close
+ * over mergeApplicationEvent() above, since chrome.scripting.executeScript's
+ * `func` is serialized on its own. Keep the two copies in sync.
+ */
+async function applyApplicationEventToDeviceWorkspace(appUrl, p) {
+  const url = new URL(appUrl);
+  if (url.protocol !== "https:" && !(url.protocol === "http:" && ["localhost", "127.0.0.1"].includes(url.hostname))) {
+    throw new Error("Use the app's HTTPS address or localhost.");
+  }
+  const tabs = await chrome.tabs.query({ url: `${url.origin}/*` });
+  if (!tabs.length) return { error: "Open the signed-in app tab before logging applications." };
+  const stored = await chrome.storage.local.get(["workspaceOwner"]);
+  const [result] = await chrome.scripting.executeScript({
+    target: { tabId: tabs[0].id },
+    args: [p, stored.workspaceOwner ?? null],
+    func: async (payload, expectedOwner) => {
+      const session = await (await fetch("/api/auth/session", { credentials: "include", cache: "no-store" })).json();
+      const owner = session.user?.id;
+      if (!owner) return { error: "Sign in to the app before logging applications." };
+      if (expectedOwner !== owner) return { error: "The app account changed. Connect & Sync again." };
+      if (localStorage.getItem(`resume-storage-mode:${owner}`) === "cloud") {
+        return { error: "Switch to the synced device workspace before logging applications." };
+      }
+      const request = indexedDB.open("resume-optimizer-private", 1);
+      const db = await new Promise((resolve, reject) => {
+        request.onupgradeneeded = () => request.result.createObjectStore("workspaces");
+        request.onsuccess = () => resolve(request.result);
+        request.onerror = () => reject(new Error("Could not read device workspace."));
+      });
+      try {
+        let outcome;
+        const tx = db.transaction("workspaces", "readwrite");
+        const store = tx.objectStore("workspaces");
+        await new Promise((resolve, reject) => {
+          const read = store.get(owner);
+          read.onsuccess = () => {
+            const snapshot = read.result;
+            if (!snapshot) {
+              outcome = { error: "No device workspace yet. Open the app and sign in first." };
+              return;
+            }
+            // Keep in sync with mergeApplicationEvent() in background.js.
+            const now = Date.now();
+            const list = Array.isArray(snapshot.workspace.applications) ? [...snapshot.workspace.applications] : [];
+            const key = payload.jobKey || payload.url;
+            let entry = list.find((a) => a.source === "extension" && a.jobKey && a.jobKey === key);
+            if (!entry) {
+              entry = {
+                id: `app_${crypto.randomUUID()}`,
+                createdAt: now,
+                updatedAt: now,
+                company: payload.company || "",
+                role: payload.role || (payload.title || "").slice(0, 160),
+                jobUrl: payload.url || "",
+                jd: payload.jd || "",
+                status: "saved",
+                source: "extension",
+                jobKey: key,
+                events: [],
+              };
+              list.unshift(entry);
+            }
+            entry.updatedAt = now;
+            if (payload.kind === "autofill") {
+              entry.events = [
+                ...entry.events,
+                { id: `evt_${crypto.randomUUID()}`, date: now, type: "autofill", note: "Autofill ran on this application." },
+              ];
+            } else if (payload.kind === "submitted") {
+              const wasSaved = entry.status === "saved";
+              entry.status = "applied";
+              if (!entry.appliedDate) entry.appliedDate = now;
+              entry.events = [
+                ...entry.events,
+                {
+                  id: `evt_${crypto.randomUUID()}`,
+                  date: now,
+                  type: "status_change",
+                  note: wasSaved ? "Submitted — status changed from Saved to Applied." : "Submit detected on the job site form.",
+                },
+              ];
+            }
+            const idx = list.findIndex((a) => a.id === entry.id);
+            list[idx] = entry;
+            snapshot.workspace.applications = list;
+            store.put(snapshot, owner);
+            outcome = { applicationId: entry.id, status: entry.status };
+          };
+          tx.oncomplete = resolve;
+          tx.onerror = tx.onabort = () => reject(new Error("Device save failed."));
+        });
+        return outcome;
+      } finally {
+        db.close();
+      }
+    },
+  });
+  if (result?.result?.error) return { error: result.result.error };
+  return result?.result ?? { error: "No response from app tab." };
 }
 
 /**

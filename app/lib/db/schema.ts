@@ -128,6 +128,7 @@ export const userWorkspace = pgTable("user_workspace", {
   applicationAnswerDocs: jsonb("application_answer_docs")
     .notNull()
     .default([]),
+  applications: jsonb("applications").notNull().default([]),
   resumeOptimizations: jsonb("resume_optimizations").notNull().default({}),
   coverLetterOptimizations: jsonb("cover_letter_optimizations")
     .notNull()

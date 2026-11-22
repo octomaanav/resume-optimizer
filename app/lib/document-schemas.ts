@@ -271,6 +271,121 @@ export function createApplicationAnswerDraft(title: string): ApplicationAnswerDo
   });
 }
 
+// ─── Application tracker ────────────────────────────────────────────────────
+
+export const ApplicationStatusSchema = z.enum([
+  "saved",
+  "applied",
+  "interviewing",
+  "offer",
+  "rejected",
+  "withdrawn",
+]);
+
+export type ApplicationStatus = z.infer<typeof ApplicationStatusSchema>;
+
+/**
+ * One timeline entry: a status change, a free-form note, an interview, an
+ * offer detail, or an extension-logged autofill run. `type` is always set by
+ * our own UI/extension code (never raw external text), so a strict enum is
+ * safe here — unlike ApplicationAnswerDoc.source, which is a loose string
+ * because it passes through an arbitrary ATS name.
+ */
+export const ApplicationEventSchema = z.object({
+  id: z.string(),
+  date: z.number(),
+  type: z
+    .enum(["status_change", "note", "interview", "offer", "autofill"])
+    .default("note"),
+  note: z.string().default(""),
+  // Free-form on purpose — comp packages (base + bonus + equity + signing)
+  // don't fit a single number any more cleanly than other "looks numeric but
+  // isn't" fields in this codebase.
+  offerAmount: z.string().trim().optional(),
+  offerDeadline: z.number().optional(),
+});
+
+export type ApplicationEvent = z.infer<typeof ApplicationEventSchema>;
+
+export const ApplicationDocSchema = z.object({
+  id: z.string(),
+  createdAt: z.number(),
+  updatedAt: z.number(),
+  company: z.string().trim().default(""),
+  role: z.string().trim().default(""),
+  jobUrl: z.string().trim().optional(),
+  jd: z.string().trim().optional(),
+  status: ApplicationStatusSchema.default("saved"),
+  appliedDate: z.number().optional(),
+  // Optional FKs into workspace.resumes / workspace.coverLetters — not
+  // enforced at the DB level, same as every other doc reference here.
+  resumeId: z.string().optional(),
+  coverLetterId: z.string().optional(),
+  events: z.array(ApplicationEventSchema).default([]),
+  source: z.enum(["manual", "extension"]).default("manual"),
+  // Extension-only de-duplication key (normalized host+path). Undefined for
+  // manual entries.
+  jobKey: z.string().optional(),
+});
+
+export type ApplicationDoc = z.infer<typeof ApplicationDocSchema>;
+
+export function createApplicationDraft(opts?: {
+  company?: string;
+  role?: string;
+  jobUrl?: string;
+  jd?: string;
+  source?: "manual" | "extension";
+  jobKey?: string;
+}): ApplicationDoc {
+  const now = Date.now();
+  return ApplicationDocSchema.parse({
+    id: createId("app"),
+    createdAt: now,
+    updatedAt: now,
+    company: opts?.company ?? "",
+    role: opts?.role ?? "",
+    jobUrl: opts?.jobUrl,
+    jd: opts?.jd,
+    status: "saved",
+    source: opts?.source ?? "manual",
+    jobKey: opts?.jobKey,
+    events: [],
+  });
+}
+
+/** Append a timeline event and bump updatedAt. */
+export function appendApplicationEvent(
+  doc: ApplicationDoc,
+  event: Omit<ApplicationEvent, "id" | "date"> & { date?: number },
+): ApplicationDoc {
+  const now = Date.now();
+  return {
+    ...doc,
+    updatedAt: now,
+    events: [
+      ...doc.events,
+      ApplicationEventSchema.parse({
+        id: createId("evt"),
+        date: event.date ?? now,
+        ...event,
+      }),
+    ],
+  };
+}
+
+/** Remove one timeline event and bump updatedAt. */
+export function removeApplicationEvent(
+  doc: ApplicationDoc,
+  eventId: string,
+): ApplicationDoc {
+  return {
+    ...doc,
+    updatedAt: Date.now(),
+    events: doc.events.filter((e) => e.id !== eventId),
+  };
+}
+
 const ResumeOptMapSchema = z.record(z.string(), ResumeOptimizationSchema);
 const CoverOptMapSchema = z.record(z.string(), CoverLetterOptimizationSchema);
 const AppAnswerOptMapSchema = z.record(
@@ -283,6 +398,7 @@ export const WorkspacePayloadSchema = z.object({
   resumes: z.array(ResumeDocSchema),
   coverLetters: z.array(CoverLetterDocSchema),
   applicationAnswerDocs: z.array(ApplicationAnswerDocSchema),
+  applications: z.array(ApplicationDocSchema),
   resumeOptimizations: ResumeOptMapSchema,
   coverLetterOptimizations: CoverOptMapSchema,
   applicationAnswerOptimizations: AppAnswerOptMapSchema,
@@ -296,6 +412,7 @@ export const WorkspacePatchSchema = z
     resumes: z.array(ResumeDocSchema).optional(),
     coverLetters: z.array(CoverLetterDocSchema).optional(),
     applicationAnswerDocs: z.array(ApplicationAnswerDocSchema).optional(),
+    applications: z.array(ApplicationDocSchema).optional(),
     resumeOptimizations: ResumeOptMapSchema.optional(),
     coverLetterOptimizations: CoverOptMapSchema.optional(),
     applicationAnswerOptimizations: AppAnswerOptMapSchema.optional(),
@@ -310,6 +427,7 @@ export function defaultWorkspacePayload(): WorkspacePayload {
     resumes: [],
     coverLetters: [],
     applicationAnswerDocs: [],
+    applications: [],
     resumeOptimizations: {},
     coverLetterOptimizations: {},
     applicationAnswerOptimizations: {},

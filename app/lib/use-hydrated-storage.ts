@@ -9,6 +9,7 @@ import {
 } from "react";
 import type {
   ApplicationAnswerDoc,
+  ApplicationDoc,
   CoverLetterDoc,
   Profile,
   ResumeDoc,
@@ -130,6 +131,30 @@ export function useHydratedApplicationAnswerDocs(): [
     [patchWorkspace],
   );
   return [workspace.applicationAnswerDocs, setDocs, ready, persist];
+}
+
+export function useHydratedApplications(): [
+  ApplicationDoc[],
+  Dispatch<SetStateAction<ApplicationDoc[]>>,
+  boolean,
+  (next: ApplicationDoc[]) => Promise<void>,
+] {
+  const { workspace, setWorkspace, ready, patchWorkspace } = useWorkspace();
+  const setDocs = useCallback(
+    (action: SetStateAction<ApplicationDoc[]>) => {
+      setWorkspace((w) => ({
+        ...w,
+        applications:
+          typeof action === "function" ? action(w.applications) : action,
+      }));
+    },
+    [setWorkspace],
+  );
+  const persist = useCallback(
+    (next: ApplicationDoc[]) => patchWorkspace({ applications: next }),
+    [patchWorkspace],
+  );
+  return [workspace.applications, setDocs, ready, persist];
 }
 
 /** Resume / cover / app-answer optimizations (maps by base doc id). */

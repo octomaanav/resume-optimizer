@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import {
+  Briefcase,
   FileText,
   FolderOpen,
   Home,
@@ -27,6 +28,7 @@ const dockItems: Array<{
   { href: "/documents", label: "Documents", icon: FolderOpen },
   { href: "/application-questions", label: "Q&A", icon: MessageSquareText },
   { href: "/optimize", label: "Optimize", icon: Sparkles },
+  { href: "/applications", label: "Applications", icon: Briefcase },
   { href: "/settings", label: "Settings", icon: Settings },
 ];
 
