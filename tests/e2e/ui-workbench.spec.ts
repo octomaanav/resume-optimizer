@@ -44,7 +44,7 @@ test('long content stays within phone, tablet and desktop layouts',async({page})
       await page.waitForLoadState('networkidle');
       const overflow=await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth);
       expect(overflow,`${width}px ${path} horizontal overflow`).toBeLessThanOrEqual(1);
-      await expect(page.getByRole('navigation',{name:'Main navigation'}).getByRole('link')).toHaveCount(6);
+      await expect(page.getByRole('navigation',{name:'Main navigation'}).getByRole('link')).toHaveCount(7);
     }
   }
 });
