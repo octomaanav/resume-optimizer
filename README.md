@@ -12,10 +12,14 @@ cp .env.example .env.local
 # Configure DATABASE_URL and a generated AUTH_SECRET in .env.local.
 # Reuse the existing local Postgres server if available.
 npm run db:push
+node node_modules/node-latex-compiler/scripts/download-tectonic.js
+node scripts/warm-latex.mjs
 npm run dev
 ```
 
 `db:push` is for local schema synchronization. Deployment uses checked-in migrations against a fresh database or a deliberately baselined migration history. Do not point a new deployment at an existing database initialized by `db:push` without reviewing that history.
+
+`npm install` does not fetch the Tectonic binary `node-latex-compiler` needs — without it, PDF export fails closed with "LaTeX compiler is unavailable." The `download-tectonic.js` step above fetches it for the current platform; `warm-latex.mjs` then populates its package cache (first run only, can take several minutes — it downloads TeX packages over the network once, then the isolated compiler runs `--only-cached` for every real request afterward). Skipping either step leaves PDF export broken with no further warning in the UI beyond the error banner on the resume page.
 
 For production output locally:
 
