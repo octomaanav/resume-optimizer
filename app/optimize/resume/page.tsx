@@ -26,7 +26,9 @@ function downloadText(filename: string, text: string) {
   a.href = url;
   a.download = filename;
   a.click();
-  URL.revokeObjectURL(url);
+  // Deferred: revoking synchronously right after click() can race the
+  // browser's async read of the blob for the download, silently dropping it.
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
 async function copyToClipboard(text: string) {
@@ -750,7 +752,9 @@ function OptimizeResumeInner() {
       a.href = url;
       a.download = `${base}.pdf`;
       a.click();
-      URL.revokeObjectURL(url);
+      // Deferred: revoking synchronously right after click() can race the
+      // browser's async read of the blob for the download, silently dropping it.
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
       setToast(
         fitted.bulletsDropped > 0
           ? `PDF downloaded (trimmed ${fitted.bulletsDropped} bullet${fitted.bulletsDropped === 1 ? "" : "s"} to fit one page).`
