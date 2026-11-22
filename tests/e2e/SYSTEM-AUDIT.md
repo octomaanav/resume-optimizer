@@ -110,3 +110,50 @@ factuality remains a review responsibility.
 
 
 Latest recheck: see [RECHECK.md](RECHECK.md). Current six-JD artifacts were refreshed after correcting a data-role selection regression; the historical measurements above describe their earlier runs.
+
+## Cloud-mode compatibility build: triage of audit.spec.ts / system-audit.spec.ts / ui-workbench.spec.ts failures
+
+Running these three files against `npm run dev` (no cloud flags) fails nearly
+every test at the first `/api/database/profiles/me` call with 403 — expected,
+since that route is gated behind `NEXT_PUBLIC_CLOUD_WORKSPACES_ENABLED=true`
+(see root [README.md](../../README.md#verification)) and `audit.spec.ts` runs
+`test.describe.configure({ mode: "serial" })`, so one early 403 cascades into
+every later test in that file reporting as failed too. Rebuilding with
+`NEXT_PUBLIC_CLOUD_WORKSPACES_ENABLED=true NEXT_PUBLIC_DEFAULT_STORAGE=cloud`
+and rerunning resolved all but two real, independent bugs (both now fixed,
+each with its own commit and now-passing regression test — see git log for
+`app/lib/latex-compiler.ts`, `scripts/warm-latex.mjs`, and this file's own
+`ui-workbench.spec.ts` nav-count fix) and one environment-only finding
+documented below rather than changed in code.
+
+**Environment-only, not a code bug — `next dev`'s own dev-tools overlay steals
+the first Tab stop.** `ui-workbench.spec.ts`'s "skip link, section shortcuts
+and dark paper preview remain usable" expects the first `Tab` press on any
+page to focus the skip-to-content link. Under `next dev`, Next.js injects a
+`<nextjs-portal>` custom element (the dev-mode indicator/devtools overlay)
+that is focusable and sits ahead of the skip link in the browser's actual tab
+order, so the skip link never receives the first Tab. This element does not
+exist in a production build. Confirmed directly: built with
+`NEXT_PUBLIC_CLOUD_WORKSPACES_ENABLED=true NEXT_PUBLIC_DEFAULT_STORAGE=cloud`,
+ran with `AUTH_URL=http://localhost:3000 npm run start`, and the same test
+passed in 458ms (vs. timing out after 5s against `next dev`). This matches
+this file's own "Final verification results" above, which already ran the
+full suite against a production build rather than `next dev` for exactly this
+kind of reason. No app code change is needed; running `test:e2e` against
+`next dev` instead of a production build is expected to fail this one test.
+
+After the two code fixes, rerunning the full set below against the cloud-mode
+production build passed cleanly (14 skipped are the documented opt-in
+`OLLAMA_E2E_URL`/`GROQ_E2E` live-provider cases, unrelated to any of this):
+
+```sh
+NEXT_PUBLIC_CLOUD_WORKSPACES_ENABLED=true NEXT_PUBLIC_DEFAULT_STORAGE=cloud npm run build
+AUTH_URL=http://localhost:3000 npm run start
+npm run test:e2e -- tests/e2e/audit.spec.ts tests/e2e/system-audit.spec.ts tests/e2e/ui-workbench.spec.ts tests/e2e/resume-layout.spec.ts tests/e2e/groq-extension.spec.ts tests/e2e/groq-provider.spec.ts tests/e2e/large-profile.spec.ts tests/e2e/six-jds.spec.ts tests/e2e/extension-boundaries.spec.ts --max-failures=0
+```
+
+`tests/e2e/local-first.spec.ts` was not included above — it specifically
+exercises the opposite (default, device-storage) mode and was instead rerun
+separately against a plain `npm run dev` with no cloud flags, where it also
+passed cleanly (10 passed, 3 skipped — those three are themselves gated
+behind a cloud-mode build and correctly skip under local mode).
