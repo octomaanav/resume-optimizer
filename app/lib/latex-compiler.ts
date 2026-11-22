@@ -12,6 +12,20 @@ export class LatexCompileError extends Error {
   constructor(message: string, public status = 422) { super(message); }
 }
 
+// Tectonic's actual cache directory name is platform-specific and does not
+// match a plain "Tectonic" guess (macOS, for instance, uses the qualifier
+// "TectonicProject.Tectonic"). Ask the binary itself instead of guessing —
+// a wrong guess here silently starves the sandbox's package-cache read
+// access below and every compile fails with a spurious "file not found".
+// Memoized: the answer never changes for a given binary + env for the life
+// of the process.
+let cachedTectonicCacheDir: Promise<string> | undefined;
+function resolveTectonicCacheDir(binary: string, env: NodeJS.ProcessEnv): Promise<string> {
+  return cachedTectonicCacheDir ??= execute(binary, ['-X', 'show', 'user-cache-dir'], { timeout: 10_000, env })
+    .then(({ stdout }) => path.dirname(stdout.trim()))
+    .catch(() => path.join(env.XDG_CACHE_HOME ?? '', 'Tectonic'));
+}
+
 /** Raw TeX is a program: run it without app secrets, network access or host files.
  * Cached packages are read-only. A missing OS sandbox fails closed.
  */
@@ -23,7 +37,8 @@ async function compileIsolatedLatexInner(latex: string): Promise<Uint8Array> {
   try {
     await writeFile(path.join(dir, 'document.tex'), latex);
     const cacheParent = process.env.XDG_CACHE_HOME || (platform() === 'darwin' ? path.join(homedir(), 'Library/Caches') : path.join(homedir(), '.cache'));
-    const cache = path.join(cacheParent, 'Tectonic');
+    const compilerEnv: NodeJS.ProcessEnv = { NODE_ENV: 'production', PATH: '/usr/bin:/bin', HOME: homedir(), XDG_CACHE_HOME: cacheParent, TECTONIC_UNTRUSTED_MODE: '1' };
+    const cache = await resolveTectonicCacheDir(binary, compilerEnv);
     const args = ['--untrusted', '--only-cached', '--outdir', dir, path.join(dir, 'document.tex')];
     let command: string;
     let sandboxArgs: string[];
@@ -58,7 +73,7 @@ async function compileIsolatedLatexInner(latex: string): Promise<Uint8Array> {
     try {
       const output = await execute(command, sandboxArgs, {
         cwd: dir, timeout: 20_000, killSignal: "SIGKILL", maxBuffer: 1_000_000, encoding: "utf8",
-        env: { NODE_ENV: 'production', PATH: '/usr/bin:/bin', HOME: homedir(), XDG_CACHE_HOME: cacheParent, TECTONIC_UNTRUSTED_MODE: '1' },
+        env: compilerEnv,
       });
       // TeX can produce a PDF despite a denied optional input; never silently
       // deliver a document that omitted a requested resource.
