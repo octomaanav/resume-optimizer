@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { DiscoverySchema } from "./job-discovery";
 import { ProfileSchema, SkillCategorySchema, type Profile } from "./profile-model";
 
 export { ProfileSchema, type Profile };
@@ -159,6 +160,7 @@ export const CoverLetterOptimizationSchema = z.object({
 export type CoverLetterOptimization = z.infer<typeof CoverLetterOptimizationSchema>;
 
 export const SettingsSchema = z.object({
+  jobDiscovery: DiscoverySchema,
   aiProvider: z.enum(["gemini", "ollama", "groq"]).default("gemini"),
   geminiApiKey: z.string().trim().optional().default(""),
   groqApiKey: z.string().trim().optional().default(""),
@@ -176,6 +178,7 @@ export type Settings = z.infer<typeof SettingsSchema>;
 // Zod defaults still execute inside .partial() in Zod 4. Remove them first,
 // otherwise a one-field settings patch silently resets every other setting.
 const SettingsPatchSchema = z.object({
+  jobDiscovery: DiscoverySchema.removeDefault().optional(),
   aiProvider: SettingsSchema.shape.aiProvider.removeDefault().optional(),
   geminiApiKey: SettingsSchema.shape.geminiApiKey.removeDefault().optional(),
   groqApiKey: SettingsSchema.shape.groqApiKey.removeDefault().optional(),

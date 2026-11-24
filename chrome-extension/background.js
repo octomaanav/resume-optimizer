@@ -469,7 +469,7 @@ function normalizeJobKey(url) {
   try {
     const u = new URL(url);
     const cleanPath = u.pathname.replace(/\/application\b|\/apply\b|\/thanks\b/i, "");
-    return `${u.hostname}${cleanPath}`;
+    return `${u.hostname.toLowerCase()}${cleanPath.replace(/\/+$/, "")}`;
   } catch {
     return url || "";
   }
@@ -486,7 +486,7 @@ function mergeApplicationEvent(applications, p) {
   const now = Date.now();
   const list = Array.isArray(applications) ? [...applications] : [];
   const key = p.jobKey || normalizeJobKey(p.url);
-  let entry = list.find((a) => a.source === "extension" && a.jobKey && a.jobKey === key);
+  let entry = list.find((a) => (a.jobKey || normalizeJobKey(a.jobUrl || "")) === key);
   if (!entry) {
     entry = {
       id: `app_${crypto.randomUUID()}`,
@@ -510,16 +510,14 @@ function mergeApplicationEvent(applications, p) {
       { id: `evt_${crypto.randomUUID()}`, date: now, type: "autofill", note: "Autofill ran on this application." },
     ];
   } else if (p.kind === "submitted") {
-    const wasSaved = entry.status === "saved";
-    entry.status = "applied";
-    if (!entry.appliedDate) entry.appliedDate = now;
+
     entry.events = [
       ...entry.events,
       {
         id: `evt_${crypto.randomUUID()}`,
         date: now,
-        type: "status_change",
-        note: wasSaved ? "Submitted — status changed from Saved to Applied." : "Submit detected on the job site form.",
+        type: "note",
+        note: "Submit detected on the job site form. Confirm the employer accepted your application in the tracker before marking Applied.",
       },
     ];
   }
@@ -609,8 +607,9 @@ async function applyApplicationEventToDeviceWorkspace(appUrl, p) {
             // Keep in sync with mergeApplicationEvent() in background.js.
             const now = Date.now();
             const list = Array.isArray(snapshot.workspace.applications) ? [...snapshot.workspace.applications] : [];
-            const key = payload.jobKey || payload.url;
-            let entry = list.find((a) => a.source === "extension" && a.jobKey && a.jobKey === key);
+            const normalizeJobKey = (value) => { try { const u = new URL(value); return u.hostname.toLowerCase() + u.pathname.replace(/\/(?:application|apply|thanks)\b/i, "").replace(/\/+$/, ""); } catch { return ""; } };
+            const key = payload.jobKey || normalizeJobKey(payload.url);
+            let entry = list.find((a) => (a.jobKey || normalizeJobKey(a.jobUrl || "")) === key);
             if (!entry) {
               entry = {
                 id: `app_${crypto.randomUUID()}`,
@@ -634,16 +633,14 @@ async function applyApplicationEventToDeviceWorkspace(appUrl, p) {
                 { id: `evt_${crypto.randomUUID()}`, date: now, type: "autofill", note: "Autofill ran on this application." },
               ];
             } else if (payload.kind === "submitted") {
-              const wasSaved = entry.status === "saved";
-              entry.status = "applied";
-              if (!entry.appliedDate) entry.appliedDate = now;
+
               entry.events = [
                 ...entry.events,
                 {
                   id: `evt_${crypto.randomUUID()}`,
                   date: now,
-                  type: "status_change",
-                  note: wasSaved ? "Submitted — status changed from Saved to Applied." : "Submit detected on the job site form.",
+                  type: "note",
+                  note: "Submit detected on the job site form. Confirm the employer accepted your application in the tracker before marking Applied.",
                 },
               ];
             }

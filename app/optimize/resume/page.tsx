@@ -395,6 +395,13 @@ function OptimizeResumeInner() {
 
   const [step, setStep] = useState<1 | 2 | 3>(1);
   const [jd, setJd] = useState("");
+  const seededJd = useRef("");
+  useEffect(() => {
+    if (baseDoc?.jd && seededJd.current !== baseId && !resumeOptimizations[baseId]) {
+      seededJd.current = baseId;
+      setJd(baseDoc.jd);
+    }
+  }, [baseDoc, baseId, resumeOptimizations]);
   const [busy, setBusy] = useState(false);
   const [pdfBusy, setPdfBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);

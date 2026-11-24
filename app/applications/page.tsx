@@ -104,10 +104,13 @@ export default function ApplicationsPage() {
         title="Applications"
         description="Every job you're tracking, from saved to offer. The Chrome extension logs entries here automatically when it autofills a real application."
         actions={
+          <>
+          <Link href="/jobs" className={buttonPrimary}>Find jobs</Link>
           <Link href="/applications/new" className={buttonPrimary}>
             <Plus size={14} />
             New application
           </Link>
+          </>
         }
       />
 
