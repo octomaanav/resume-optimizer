@@ -16,7 +16,7 @@ Implemented locally; no employer applications submitted, no deployment or Git pu
 ## Freshness, bounds and failure behavior
 
 - Roles absent from a successfully refreshed employer feed become closed. A failed feed marks cached roles unverified; neither enters the active queue. Cached roles older than 24 hours require refresh.
-- Provider endpoints and HTTPS application-link domains are fixed. Reject URL/path board injection, redirects, credentials in links, unsupported providers, extra request fields and unauthenticated requests.
+- Provider endpoints and HTTPS application-link domains are fixed. Application links include the two default boards’ official employer hosts (`careers.datadoghq.com` and `www.mongodb.com`); an unsupported or partially parsed feed is unverified rather than silently interpreted as an empty/closed board. Reject URL/path board injection, redirects, credentials in links, unsupported providers, extra request fields and unauthenticated requests.
 - At most six feeds, two at a time; 12-second timeout per feed; 20 MB response limit and 2,000 input postings per feed. Cloudflare's actual feed exceeded the initial 8 MB limit; the bounded limit was corrected after live verification.
 - Persist at most 500 roles and 4 MB of job JSON; prioritize current postings and local skill overlap, deduplicate normalized URLs. Descriptions have an 8,000-character limit. The employer website remains authoritative for full requirements; this is a bounded source-specific queue, not a comprehensive job search engine.
 - Employer HTML is converted to plain text and rendered as React text, never executable HTML. Job content remains untrusted when handed to existing tailoring flows.
@@ -32,3 +32,12 @@ Live reads: Cloudflare 504 postings (~9 MB), Datadog 382 (~4.8 MB), MongoDB 417 
 Lint, TypeScript and `git diff --check` passed. Production build compiled all routes; the first build stopped after generation with a Next.js dependency security reminder, and the retry passed (exit 0) with that warning. `npm audit --omit=dev` reports one moderate direct Next.js dependency finding (16.4.3, advisory ranges through 16.4.4; fix available). A Next.js security upgrade is recommended before deployment. Dependency versions were not changed by this feature. Existing Node `module.register()` deprecation warnings are nonfatal.
 
 Provider references: https://docs.greenhouse.io/job-board.html and https://github.com/lever/postings-api .
+
+## Local handoff — November 23, 2026
+
+- Queue implementation committed on `feature/applications-tracker` (`14663b3`).
+- Default-board handoff verification found that Datadog and MongoDB publish official employer-hosted application links. Added those two specific HTTPS hosts to the application-link allowlist; unsupported/partially parsed feeds now fail verification rather than falsely closing cached postings.
+- Re-ran eight queue/extension tests, lint, TypeScript and whitespace checks successfully.
+- Authenticated browser refresh of the default sources returned Cloudflare 504, Datadog 383, MongoDB 421 usable postings, with no feed errors; queue remained usable after reload. Counts are live observations only.
+- Started local TailR at `http://localhost:3000/jobs`. Anonymous visitors redirect to `/login?next=%2Fjobs`; synthetic account sign-in and local persistence verified without inspecting private user profile values. The test browser/account is isolated from the user's browser workspace; the user should sign in with their own account and refresh postings.
+- No push, deployment, or employer submission performed. The existing Next.js dependency security warning remains documented above.

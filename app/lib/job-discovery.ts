@@ -10,7 +10,7 @@ export const DEFAULT_JOB_SOURCES: JobSource[] = [
 export function safeJobUrl(value: unknown): string {
     try {
         const u = new URL(String(value));
-        return u.protocol === 'https:' && !u.username && !u.password && (['boards.greenhouse.io', 'job-boards.greenhouse.io', 'jobs.lever.co'].includes(u.hostname)) ? u.href : '';
+        return u.protocol === 'https:' && (!u.port || u.port === '443') && !u.username && !u.password && (['boards.greenhouse.io', 'job-boards.greenhouse.io', 'jobs.lever.co', 'careers.datadoghq.com', 'www.mongodb.com'].includes(u.hostname)) ? u.href : '';
     }
     catch {
         return '';
@@ -58,6 +58,8 @@ export function normalizeFeed(source: JobSource, data: unknown, now = Date.now()
         if (parsed.success)
             result.push(parsed.data);
     }
+    // A partially parsed feed cannot prove that a missing cached posting closed.
+    if (result.length !== rows.length) throw new Error('Employer feed contains unsupported or invalid postings');
     return [...new Map(result.map(j => [j.url, j])).values()];
 }
 export function reconcileJobs(previous: DiscoveredJob[], fresh: DiscoveredJob[], successful: string[], now = Date.now()): DiscoveredJob[] {

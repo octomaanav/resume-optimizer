@@ -19,7 +19,12 @@ test('normalizes, deduplicates and rejects unsafe sources and links', () => {
     expect(boundJobCache([...jobs,...jobs])).toHaveLength(3);
     expect(boundJobCache(Array.from({length:700},(_,i)=>({...jobs[0],id:String(i),url:`https://jobs.lever.co/test/${i}`,description:'界'.repeat(8000)}))).length).toBeLessThan(200);
     expect(jobs[0].description).toBe('TypeScript React PostgreSQL');
-    expect(normalizeFeed(source, { jobs: [{ id: 1, title: 'bad', absolute_url: 'http://127.0.0.1', content: 'bad' }] })).toEqual([]);
+    expect(() => normalizeFeed(source, { jobs: [{ id: 1, title: 'bad', absolute_url: 'http://127.0.0.1', content: 'bad' }] })).toThrow();
+    for (const url of ['https://careers.datadoghq.com/detail/test', 'https://www.mongodb.com/careers/jobs/test']) {
+        expect(normalizeFeed(source,{jobs:[{id:123,title:'Software Engineer',absolute_url:url,content:'React',location:{name:'US'}}]})[0].url).toBe(url);
+    }
+    expect(safeJobUrl('https://careers.datadoghq.com.evil.test/detail/test')).toBe('');
+    expect(safeJobUrl('https://www.mongodb.com:8443/careers/jobs/test')).toBe('');
     expect(() => normalizeFeed(source, { wrong: [] })).toThrow();
     expect(canonicalJobKey('https://jobs.lever.co/test/123/apply?source=x')).toBe(canonicalJobKey('https://jobs.lever.co/test/123'));
 });
