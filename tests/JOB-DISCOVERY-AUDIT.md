@@ -41,3 +41,9 @@ Provider references: https://docs.greenhouse.io/job-board.html and https://githu
 - Authenticated browser refresh of the default sources returned Cloudflare 504, Datadog 383, MongoDB 421 usable postings, with no feed errors; queue remained usable after reload. Counts are live observations only.
 - Started local TailR at `http://localhost:3000/jobs`. Anonymous visitors redirect to `/login?next=%2Fjobs`; synthetic account sign-in and local persistence verified without inspecting private user profile values. The test browser/account is isolated from the user's browser workspace; the user should sign in with their own account and refresh postings.
 - No push, deployment, or employer submission performed. The existing Next.js dependency security warning remains documented above.
+
+## Dependency re-check — December 1, 2026
+
+- Installed/locked `next` is 16.4.3. `npm audit --omit=dev` now reports 2 moderate findings: `next` (7 advisories, all ranged `<=16.4.4`: GHSA-mfr8-8qww-v76h, GHSA-vc7v-qv4w-wrv8, GHSA-7qx7-33qx-rqx2, GHSA-f3mh-rxg3-f5g2, GHSA-pc58-hwjq-p385, GHSA-rhh4-g77r-r9qj, GHSA-vvgp-ww4w-46vf) and `next-auth`, flagged only because it depends on the vulnerable `next`.
+- Patch releases 16.4.5 and 16.4.6 are published and sit outside every advisory range, so a `next`/`eslint-config-next` bump to `^16.4.6` is a patch-level fix. `npm audit fix --force` instead proposes `next-auth@3.29.10` (a breaking major downgrade from 5.0.0-beta.32) — do not use it.
+- Not upgraded in this pass: the audit worktree shares a read-only `node_modules` with other workers on a nearly full disk, so the new version could not be installed and verified with build/lint/typecheck. Apply the 16.4.6 patch bump in a worktree with its own install and re-run build, lint, typecheck and e2e before deployment.
