@@ -39,6 +39,31 @@ test('submit toast reports a logged note only when tracking writes an applicatio
   expect(toasts).toHaveLength(3);
 });
 
+test('device tracker verifies the chosen tab origin before reading a session', async () => {
+  const background = fs.readFileSync('chrome-extension/background.js', 'utf8');
+  const start = background.indexOf('async function applyApplicationEventToDeviceWorkspace(');
+  const end = background.indexOf('async function handleGenerateFieldAnswer(', start);
+  const sandbox = vm.createContext({
+    URL,
+    location: { origin: 'https://unrelated.example.test' },
+    fetch: () => { throw new Error('Tracker should not fetch from this tab'); },
+    chrome: {
+      tabs: { query: async () => [{ id: 42 }] },
+      storage: { local: { get: async () => ({ workspaceOwner: 'synced-owner' }) } },
+      scripting: {
+        executeScript: async ({ args, func }: {
+          args: [object, string, string];
+          func: (payload: object, owner: string, origin: string) => Promise<object>;
+        }) => [{ result: await func(...args) }],
+      },
+    },
+  });
+  const apply = vm.runInContext(background.slice(start, end) + '\napplyApplicationEventToDeviceWorkspace', sandbox);
+  await expect(apply('https://app.example.test', { kind: 'autofill' })).resolves.toMatchObject({
+    error: 'The app tab navigated away before logging applications.',
+  });
+});
+
 test('extension autofill stays in its originating tab after active tab changes', async () => {
   const extension = path.resolve('chrome-extension');
   const context = await chromium.launchPersistentContext(test.info().outputPath('tab-boundary'), { channel: 'chromium', headless: true, args: [`--disable-extensions-except=${extension}`, `--load-extension=${extension}`] });

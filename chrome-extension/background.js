@@ -585,8 +585,11 @@ async function applyApplicationEventToDeviceWorkspace(appUrl, p) {
   const stored = await chrome.storage.local.get(["workspaceOwner"]);
   const [result] = await chrome.scripting.executeScript({
     target: { tabId: tabs[0].id },
-    args: [p, stored.workspaceOwner ?? null],
-    func: async (payload, expectedOwner) => {
+    args: [p, stored.workspaceOwner ?? null, url.origin],
+    func: async (payload, expectedOwner, expectedOrigin) => {
+      if (location.origin !== expectedOrigin) {
+        return { error: "The app tab navigated away before logging applications." };
+      }
       const session = await (await fetch("/api/auth/session", { credentials: "include", cache: "no-store" })).json();
       const owner = session.user?.id;
       if (!owner) return { error: "Sign in to the app before logging applications." };
