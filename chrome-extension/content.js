@@ -2417,6 +2417,8 @@ async function autofill(answers) {
   return { filled, skipped };
 }
 
+const observedSubmitForms = new WeakSet();
+
 /**
  * Attach a one-time, passive, OBSERVE-ONLY submit listener to each form that
  * was just autofilled. `{ once: true, passive: true }` means this can never
@@ -2434,11 +2436,12 @@ async function autofill(answers) {
  */
 function observeFormSubmit(forms) {
   for (const form of forms) {
-    if (!form || form.dataset.tailrSubmitObserved) continue;
-    form.dataset.tailrSubmitObserved = "1";
+    if (observedSubmitForms.has(form)) continue;
+    observedSubmitForms.add(form);
     form.addEventListener(
       "submit",
       () => {
+        observedSubmitForms.delete(form);
         try {
           const meta = extractJobMeta();
           chrome.runtime

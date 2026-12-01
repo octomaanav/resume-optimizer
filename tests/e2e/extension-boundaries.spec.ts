@@ -5,7 +5,7 @@ import vm from 'node:vm';
 
 test('submit toast reports a logged note only when tracking writes an application', async () => {
   const content = fs.readFileSync('chrome-extension/content.js', 'utf8');
-  const start = content.indexOf('function observeFormSubmit(');
+  const start = content.indexOf('const observedSubmitForms');
   const end = content.indexOf('function showTailrToast(', start);
   const toasts: string[] = [];
   let result: { applicationId?: string; skipped?: boolean };
@@ -20,9 +20,8 @@ test('submit toast reports a logged note only when tracking writes an applicatio
     showTailrToast: (text: string) => toasts.push(text),
   });
   const observe = vm.runInContext(content.slice(start, end) + '\nobserveFormSubmit', sandbox);
-  async function submit() {
-    const form = new EventTarget();
-    observe([Object.assign(form, { dataset: {} })]);
+  async function submit(form = new EventTarget()) {
+    observe([form]);
     expect(form.dispatchEvent(new Event('submit', { cancelable: true }))).toBe(true);
     await new Promise<void>(resolve => setImmediate(resolve));
   }
@@ -32,6 +31,12 @@ test('submit toast reports a logged note only when tracking writes an applicatio
   result = { applicationId: 'app_test' };
   await submit();
   expect(toasts).toEqual(['✓ Submit detected and logged to Tailr']);
+
+  const reusedForm = new EventTarget();
+  observe([reusedForm]);
+  await submit(reusedForm);
+  await submit(reusedForm);
+  expect(toasts).toHaveLength(3);
 });
 
 test('extension autofill stays in its originating tab after active tab changes', async () => {
