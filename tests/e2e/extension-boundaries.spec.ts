@@ -59,7 +59,7 @@ test('device tracker verifies the chosen tab origin before reading a session', a
     },
   });
   const apply = vm.runInContext(background.slice(start, end) + '\napplyApplicationEventToDeviceWorkspace', sandbox);
-  await expect(apply('https://app.example.test', { kind: 'autofill' })).resolves.toMatchObject({
+  expect(await apply('https://app.example.test', { kind: 'autofill' })).toMatchObject({
     error: 'The app tab navigated away before logging applications.',
   });
 });
