@@ -2429,9 +2429,8 @@ async function autofill(answers) {
  * intercept their submit button with a JS click handler and post via
  * fetch/XHR directly, so the wrapping <form> never fires a native `submit`
  * event. Those sites still get the "autofill ran" log entry (sent separately,
- * from the AUTOFILL message handler below) — just not the automatic flip to
- * "Applied" this listener provides. Not solved here; a URL-pattern heuristic
- * on the existing SPA-navigation poller is the reasonable follow-up.
+ * from the AUTOFILL message handler) without a submit-detected note.
+ * The tracker leaves the status unchanged until the user confirms submission.
  */
 function observeFormSubmit(forms) {
   for (const form of forms) {
@@ -2456,8 +2455,8 @@ function observeFormSubmit(forms) {
               },
             })
             .then((result) => {
-              if (result && !result.error) {
-                showTailrToast("✓ Logged to Tailr — status set to Applied");
+              if (result?.applicationId) {
+                showTailrToast("✓ Submit detected and logged to Tailr");
               }
             })
             .catch(() => {});

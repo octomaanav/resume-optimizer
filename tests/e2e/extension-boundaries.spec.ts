@@ -1,5 +1,38 @@
 import { test, expect, chromium } from '@playwright/test';
 import path from 'node:path';
+import fs from 'node:fs';
+import vm from 'node:vm';
+
+test('submit toast reports a logged note only when tracking writes an application', async () => {
+  const content = fs.readFileSync('chrome-extension/content.js', 'utf8');
+  const start = content.indexOf('function observeFormSubmit(');
+  const end = content.indexOf('function showTailrToast(', start);
+  const toasts: string[] = [];
+  let result: { applicationId?: string; skipped?: boolean };
+  const sandbox = vm.createContext({
+    chrome: { runtime: { sendMessage: async () => result } },
+    location: { href: 'https://example.test/job/apply' },
+    document: { title: 'Job' },
+    extractJobMeta: () => ({}),
+    getJobKey: () => 'example.test/job',
+    detectSite: () => 'generic',
+    cachedScrape: null,
+    showTailrToast: (text: string) => toasts.push(text),
+  });
+  const observe = vm.runInContext(content.slice(start, end) + '\nobserveFormSubmit', sandbox);
+  async function submit() {
+    const form = new EventTarget();
+    observe([Object.assign(form, { dataset: {} })]);
+    expect(form.dispatchEvent(new Event('submit', { cancelable: true }))).toBe(true);
+    await new Promise<void>(resolve => setImmediate(resolve));
+  }
+  result = { skipped: true };
+  await submit();
+  expect(toasts).toEqual([]);
+  result = { applicationId: 'app_test' };
+  await submit();
+  expect(toasts).toEqual(['✓ Submit detected and logged to Tailr']);
+});
 
 test('extension autofill stays in its originating tab after active tab changes', async () => {
   const extension = path.resolve('chrome-extension');
