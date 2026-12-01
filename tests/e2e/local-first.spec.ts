@@ -1,7 +1,7 @@
 import { test, expect, request, chromium, type APIRequestContext, type BrowserContext } from '@playwright/test';
 import path from 'node:path';
 import { encryptBackup, decryptBackup } from '../../app/lib/workspace-backup';
-import { emptyLocalSnapshot } from '../../app/lib/local-workspace';
+import { emptyLocalSnapshot, parseLocalSnapshot } from '../../app/lib/local-workspace';
 
 let api: APIRequestContext;
 let cookies: Awaited<ReturnType<BrowserContext['cookies']>>;
@@ -44,6 +44,18 @@ test('encrypted backup round trip excludes provider keys and rejects tampering',
   const restored=await decryptBackup(file,'Long backup passphrase 123!');expect(restored.profile.name).toBe(snapshot.profile.name);expect(restored.workspace.settings.groqApiKey).toBe('');
   await expect(decryptBackup(file,'A wrong passphrase 123!')).rejects.toThrow('No data was changed');
   const bad=JSON.parse(file);bad.ciphertext='AAAA'+bad.ciphertext.slice(4);await expect(decryptBackup(JSON.stringify(bad),'Long backup passphrase 123!')).rejects.toThrow('No data was changed');
+});
+
+test('device snapshots from before the tracker keep existing data', () => {
+  const snapshot = emptyLocalSnapshot();
+  snapshot.profile.name = 'Existing Device Profile';
+  const legacy = {
+    ...snapshot,
+    workspace: Object.fromEntries(
+      Object.entries(snapshot.workspace).filter(([key]) => key !== 'applications'),
+    ),
+  };
+  expect(parseLocalSnapshot(legacy)).toEqual(snapshot);
 });
 
 test('backup UI previews before restoring and wrong passwords do not change data',async({page})=>{
