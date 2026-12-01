@@ -1,4 +1,4 @@
-import { test, expect, request, chromium, type APIRequestContext, type BrowserContext } from '@playwright/test';
+import { test, expect, request, chromium, type APIRequestContext, type BrowserContext, type Page } from '@playwright/test';
 import path from 'node:path';
 import { encryptBackup, decryptBackup } from '../../app/lib/workspace-backup';
 import { emptyLocalSnapshot, parseLocalSnapshot } from '../../app/lib/local-workspace';
@@ -21,12 +21,22 @@ test.beforeAll(async()=>{
 test.beforeEach(async({context})=>{await context.addCookies(cookies);await context.addInitScript(id=>localStorage.setItem(`resume-storage-mode:${id}`,'local'),owner);});
 test.afterAll(async()=>{await api?.dispose();});
 
+async function createTrackedApplication(page: Page, role: string) {
+  await page.goto('/applications/new');
+  await page.getByLabel('Role', { exact: true }).fill(role);
+  await page.getByRole('button', { name: 'Create application', exact: true }).click();
+  await page.waitForURL(/\/applications\/app_/);
+}
+
 test('local profile and documents persist without sending workspace requests',async({page})=>{
   const traffic:string[]=[];page.on('request',r=>{if(r.url().includes('/api/database/'))traffic.push(r.url());});
   await page.goto('/profile');await page.getByLabel('Name',{exact:true}).fill('Device Only Candidate');await page.getByRole('button',{name:'Save',exact:true}).first().click();
   await expect(page.getByText(/^Saved /)).toBeVisible();await page.reload();await expect(page.getByLabel('Name',{exact:true})).toHaveValue('Device Only Candidate');
   await page.goto('/resumes/new');await page.locator('input').first().fill('Private base resume');await page.getByRole('button',{name:'Create resume',exact:true}).click();await page.waitForURL(/\/resumes\/(?!new)/);
   await page.reload();await expect(page.getByLabel('Title',{exact:true})).toHaveValue('Private base resume');
+  await createTrackedApplication(page, 'Device Only Role');
+  await page.reload();
+  await expect(page.getByLabel('Role', { exact: true })).toHaveValue('Device Only Role');
   await page.goto('/');await expect(page.getByLabel('Workspace summary')).toContainText('01Base documents');expect(traffic).toEqual([]);
 });
 
@@ -74,9 +84,14 @@ test('browser database failures pause editing rather than replacing saved data',
 
 test('switching accounts never displays the previous account’s device workspace',async({page,context})=>{
   await page.goto('/profile');await page.getByLabel('Name',{exact:true}).fill('First Account Private Name');await page.getByRole('button',{name:'Save',exact:true}).first().click();await expect(page.getByText(/^Saved /)).toBeVisible();
+  await createTrackedApplication(page, 'First Account Private Role');
   const other=await account(`isolated-local-${Date.now()}@example.com`);
-  try{await context.clearCookies();await context.addCookies(other.cookies);await page.evaluate(id=>localStorage.setItem(`resume-storage-mode:${id}`,"local"),other.owner);await page.reload();await page.waitForLoadState('networkidle');await expect(page.getByLabel('Name',{exact:true})).toHaveValue('');
-    await context.clearCookies();await context.addCookies(cookies);await page.reload();await page.waitForLoadState('networkidle');await expect(page.getByLabel('Name',{exact:true})).toHaveValue('First Account Private Name');
+  try{await context.clearCookies();await context.addCookies(other.cookies);await page.evaluate(id=>localStorage.setItem(`resume-storage-mode:${id}`,"local"),other.owner);await page.goto('/profile');await page.waitForLoadState('networkidle');await expect(page.getByLabel('Name',{exact:true})).toHaveValue('');
+    await page.goto('/applications');
+    await expect(page.getByText('No applications tracked yet', { exact: true })).toBeVisible();
+    await context.clearCookies();await context.addCookies(cookies);await page.goto('/profile');await page.waitForLoadState('networkidle');await expect(page.getByLabel('Name',{exact:true})).toHaveValue('First Account Private Name');
+    await page.goto('/applications');
+    await expect(page.getByRole('link', { name: 'First Account Private Role', exact: true })).toBeVisible();
   }finally{await other.client.dispose();}
 });
 
