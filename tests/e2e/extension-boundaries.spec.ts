@@ -1,5 +1,68 @@
 import { test, expect, chromium } from '@playwright/test';
 import path from 'node:path';
+import fs from 'node:fs';
+import vm from 'node:vm';
+
+test('submit toast reports a logged note only when tracking writes an application', async () => {
+  const content = fs.readFileSync('chrome-extension/content.js', 'utf8');
+  const start = content.indexOf('const observedSubmitForms');
+  const end = content.indexOf('function showTailrToast(', start);
+  const toasts: string[] = [];
+  let result: { applicationId?: string; skipped?: boolean };
+  const sandbox = vm.createContext({
+    chrome: { runtime: { sendMessage: async () => result } },
+    location: { href: 'https://example.test/job/apply' },
+    document: { title: 'Job' },
+    extractJobMeta: () => ({}),
+    getJobKey: () => 'example.test/job',
+    detectSite: () => 'generic',
+    cachedScrape: null,
+    showTailrToast: (text: string) => toasts.push(text),
+  });
+  const observe = vm.runInContext(content.slice(start, end) + '\nobserveFormSubmit', sandbox);
+  async function submit(form = new EventTarget()) {
+    observe([form]);
+    expect(form.dispatchEvent(new Event('submit', { cancelable: true }))).toBe(true);
+    await new Promise<void>(resolve => setImmediate(resolve));
+  }
+  result = { skipped: true };
+  await submit();
+  expect(toasts).toEqual([]);
+  result = { applicationId: 'app_test' };
+  await submit();
+  expect(toasts).toEqual(['✓ Submit noted in Tailr — confirm in the tracker to mark Applied']);
+
+  const reusedForm = new EventTarget();
+  observe([reusedForm]);
+  await submit(reusedForm);
+  await submit(reusedForm);
+  expect(toasts).toHaveLength(3);
+});
+
+test('device tracker verifies the chosen tab origin before reading a session', async () => {
+  const background = fs.readFileSync('chrome-extension/background.js', 'utf8');
+  const start = background.indexOf('async function applyApplicationEventToDeviceWorkspace(');
+  const end = background.indexOf('async function handleGenerateFieldAnswer(', start);
+  const sandbox = vm.createContext({
+    URL,
+    location: { origin: 'https://unrelated.example.test' },
+    fetch: () => { throw new Error('Tracker should not fetch from this tab'); },
+    chrome: {
+      tabs: { query: async () => [{ id: 42 }] },
+      storage: { local: { get: async () => ({ workspaceOwner: 'synced-owner' }) } },
+      scripting: {
+        executeScript: async ({ args, func }: {
+          args: [object, string, string];
+          func: (payload: object, owner: string, origin: string) => Promise<object>;
+        }) => [{ result: await func(...args) }],
+      },
+    },
+  });
+  const apply = vm.runInContext(background.slice(start, end) + '\napplyApplicationEventToDeviceWorkspace', sandbox);
+  expect(await apply('https://app.example.test', { kind: 'autofill' })).toMatchObject({
+    error: 'The app tab navigated away before logging applications.',
+  });
+});
 
 test('extension autofill stays in its originating tab after active tab changes', async () => {
   const extension = path.resolve('chrome-extension');
