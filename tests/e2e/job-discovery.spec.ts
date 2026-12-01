@@ -66,6 +66,19 @@ test('extension submit detection keeps saved until user confirms and deduplicate
     expect(content).not.toContain('status set to Applied');
     expect(content).toContain('if (result?.applicationId) {\n                showTailrToast("✓ Submit noted in Tailr');
 });
+test('extension content and background job keys agree, including trailing slashes', () => {
+    const bg = fs.readFileSync('chrome-extension/background.js', 'utf8');
+    const content = fs.readFileSync('chrome-extension/content.js', 'utf8');
+    const extract = (code: string, name: string) => { const start = code.indexOf(`function ${name}(`); return code.slice(start, code.indexOf('\n}\n', start) + 3); };
+    const ctx = vm.createContext({ URL, location: null as URL | null });
+    vm.runInContext(extract(bg, 'normalizeJobKey') + extract(content, 'getJobKey'), ctx);
+    for (const url of ['https://jobs.lever.co/demo/123', 'https://jobs.lever.co/demo/123/', 'https://jobs.lever.co/demo/123/apply/', 'https://job-boards.greenhouse.io/test/jobs/1/application?gh_jid=1']) {
+        ctx.location = new URL(url);
+        const contentKey = vm.runInContext('getJobKey()', ctx);
+        expect(contentKey).toBe(vm.runInContext(`normalizeJobKey(${JSON.stringify(url)})`, ctx));
+        expect(contentKey).toBe(canonicalJobKey(url));
+    }
+});
 test('browser queue filters, skips, tailors and confirms through tracker without sharing profile', async ({ page, context, baseURL }) => {
     const api = await request.newContext({ baseURL });
     const email = `jobs-${Date.now()}@example.com`;

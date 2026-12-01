@@ -613,9 +613,10 @@ function extractJobMeta() {
 let persistentJdCache = "";
 let isFetchingRootJd = false;
 
+/** Must match background.js normalizeJobKey() and canonicalJobKey() in app/lib/job-discovery.ts. */
 function getJobKey() {
   const cleanPath = location.pathname.replace(/\/application\b|\/apply\b|\/thanks\b/i, "");
-  return `${location.hostname}${cleanPath}`;
+  return `${location.hostname.toLowerCase()}${cleanPath.replace(/\/+$/, "")}`;
 }
 
 function getRootJobUrl() {
