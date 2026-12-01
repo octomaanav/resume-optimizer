@@ -70,6 +70,8 @@ test('browser queue filters, skips, tailors and confirms through tracker without
     await api.post('/api/auth/callback/credentials', { form: { csrfToken: csrf.csrfToken, email, password: 'AuditPassword123!' }, headers: { 'X-Auth-Return-Redirect': '1' } });
     const owner = (await (await api.get('/api/auth/session')).json()).user.id;
     await context.addCookies((await api.storageState()).cookies);
+    // Job discovery requires device storage; pin it so the test also holds on cloud-default builds.
+    await context.addInitScript(id => localStorage.setItem(`resume-storage-mode:${id}`, 'local'), owner);
     await page.goto('/jobs');
     await expect(page.getByRole('heading', { name: 'Find jobs', exact: true })).toBeVisible();
     await page.evaluate(async ({ owner, workspace }) => {
