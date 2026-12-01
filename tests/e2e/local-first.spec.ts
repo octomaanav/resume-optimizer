@@ -114,6 +114,21 @@ test('cloud API never persists personal API keys when optional cloud mode is ena
   expect(JSON.stringify(await(await api.get('/api/database/workspace/me')).json())).not.toContain('FORBIDDEN_CLOUD_SECRET');
 });
 
+test('cloud tracker requests stay bound to the synced account', async () => {
+  const endpoint = '/api/database/workspace/me';
+  const read = await api.get(endpoint, { headers: { 'x-tailr-workspace-owner': owner } });
+  test.skip(read.status() === 403, 'Cloud storage is unavailable on this deployment');
+  expect(read.status()).toBe(200);
+  const other = await account(`cloud-tracker-switch-${Date.now()}@example.com`);
+  try {
+    const headers = { 'x-tailr-workspace-owner': owner };
+    expect((await other.client.get(endpoint, { headers })).status()).toBe(409);
+    expect((await other.client.put(endpoint, { headers, data: { applications: [] } })).status()).toBe(409);
+  } finally {
+    await other.client.dispose();
+  }
+});
+
 test('generated resume project URLs cannot inject executable TeX',async()=>{
   const { renderJakeResumeTex }=await import('../../app/lib/jake-latex');
   const { ProfileSchema }=await import('../../app/lib/profile-model');

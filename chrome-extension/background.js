@@ -213,7 +213,9 @@ async function syncProfileFromApp(appUrl) {
   }
 
   if (device?.snapshot) settings = { ...settings, geminiApiKey: device.snapshot.workspace.settings.geminiApiKey, groqApiKey: device.snapshot.workspace.settings.groqApiKey };
-  await chrome.storage.local.set({ workspaceStorageMode: "cloud", workspaceOwner: device?.owner ?? null });
+  const sessionRes = await fetch(`${base}/api/auth/session`, { credentials: "include", cache: "no-store" });
+  const session = sessionRes.ok ? await sessionRes.json() : null;
+  await chrome.storage.local.set({ workspaceStorageMode: "cloud", workspaceOwner: session?.user?.id ?? null });
   return { profile, settings, applicationAnswerDocs };
 }
 
@@ -533,9 +535,10 @@ function mergeApplicationEvent(applications, p) {
  * already uses, since this writes into the same workspace.
  */
 async function logApplicationEvent(p) {
-  const { appUrl, workspaceStorageMode, autoLogApplications } = await chrome.storage.local.get([
+  const { appUrl, workspaceStorageMode, workspaceOwner, autoLogApplications } = await chrome.storage.local.get([
     "appUrl",
     "workspaceStorageMode",
+    "workspaceOwner",
     "autoLogApplications",
   ]);
   if (autoLogApplications === false) return { skipped: true, reason: "disabled" };
@@ -545,16 +548,21 @@ async function logApplicationEvent(p) {
     return applyApplicationEventToDeviceWorkspace(base, p);
   }
 
-  const getRes = await fetch(`${base}/api/database/workspace/me`, { credentials: "include" });
+  if (!workspaceOwner) throw new Error("Connect & Sync before logging applications.");
+  // Bind both requests to the synced account, including switches between GET and PUT.
+  const ownerHeader = { "x-tailr-workspace-owner": workspaceOwner };
+  const getRes = await fetch(`${base}/api/database/workspace/me`, { credentials: "include", headers: ownerHeader });
+  if (getRes.status === 409) throw new Error("The app account changed. Connect & Sync again.");
   if (!getRes.ok) throw new Error(`Could not read workspace (${getRes.status}).`);
   const { workspace } = await getRes.json();
   const merged = mergeApplicationEvent(workspace.applications || [], p);
   const putRes = await fetch(`${base}/api/database/workspace/me`, {
     method: "PUT",
     credentials: "include",
-    headers: { "Content-Type": "application/json" },
+    headers: { "Content-Type": "application/json", ...ownerHeader },
     body: JSON.stringify({ applications: merged.applications }),
   });
+  if (putRes.status === 409) throw new Error("The app account changed. Connect & Sync again.");
   if (!putRes.ok) throw new Error(`Save failed (${putRes.status}).`);
   return { applicationId: merged.entry.id, status: merged.entry.status };
 }

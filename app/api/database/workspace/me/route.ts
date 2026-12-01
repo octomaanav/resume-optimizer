@@ -14,6 +14,13 @@ import { WorkspacePatchSchema } from "@/app/lib/document-schemas";
 
 export const runtime = "nodejs";
 
+function checkExpectedOwner(request: Request, userId: string) {
+  const expectedOwner = request.headers.get("x-tailr-workspace-owner");
+  return expectedOwner !== null && expectedOwner !== userId
+    ? NextResponse.json({ error: "The app account changed. Connect & Sync again." }, { status: 409 })
+    : null;
+}
+
 /** Reads the user's workspace row, creating an empty one on first access. */
 async function loadOrCreateRow(client: DbOrTx, userId: string) {
   let row = await client.query.userWorkspace.findFirst({
@@ -38,7 +45,7 @@ async function loadOrCreateRow(client: DbOrTx, userId: string) {
 /**
  * GET /api/database/workspace/me — settings, documents, optimizations JSON.
  */
-export async function GET() {
+export async function GET(request: Request) {
   const userId = await currentUserId();
   if (!userId) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
@@ -46,6 +53,8 @@ export async function GET() {
   if (process.env.NEXT_PUBLIC_CLOUD_WORKSPACES_ENABLED !== "true") {
     return NextResponse.json({ error: "Cloud workspaces are disabled. Your data stays in device storage." }, { status: 403 });
   }
+  const ownerMismatch = checkExpectedOwner(request, userId);
+  if (ownerMismatch) return ownerMismatch;
 
   const row = await loadOrCreateRow(db, userId);
   if (!row) {
@@ -66,6 +75,8 @@ export async function PUT(request: Request) {
   if (process.env.NEXT_PUBLIC_CLOUD_WORKSPACES_ENABLED !== "true") {
     return NextResponse.json({ error: "Cloud workspaces are disabled. Your data stays in device storage." }, { status: 403 });
   }
+  const ownerMismatch = checkExpectedOwner(request, userId);
+  if (ownerMismatch) return ownerMismatch;
 
   let body: unknown;
   try {
