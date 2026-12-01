@@ -61,6 +61,10 @@ test('extension submit detection keeps saved until user confirms and deduplicate
     expect(result.entry.id).toBe('existing');
     expect(result.entry.status).toBe('saved');
     expect(result.entry.appliedDate).toBeUndefined();
+    // The page toast must not claim a status change the tracker never made, nor fire when logging is disabled.
+    const content = fs.readFileSync('chrome-extension/content.js', 'utf8');
+    expect(content).not.toContain('status set to Applied');
+    expect(content).toContain('if (result?.applicationId) {\n                showTailrToast("✓ Submit noted in Tailr');
 });
 test('browser queue filters, skips, tailors and confirms through tracker without sharing profile', async ({ page, context, baseURL }) => {
     const api = await request.newContext({ baseURL });

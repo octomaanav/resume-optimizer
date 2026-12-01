@@ -2456,8 +2456,9 @@ function observeFormSubmit(forms) {
               },
             })
             .then((result) => {
-              if (result && !result.error) {
-                showTailrToast("✓ Logged to Tailr — status set to Applied");
+              // Submit detection never changes status; the user confirms Applied in the tracker.
+              if (result?.applicationId) {
+                showTailrToast("✓ Submit noted in Tailr — confirm in the tracker to mark Applied");
               }
             })
             .catch(() => {});
