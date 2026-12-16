@@ -6,6 +6,7 @@ import {
   profileSkillsFlat,
   usesSkillCategories,
 } from "../../lib/profile-skills";
+import { ChevronDown, ChevronUp } from "lucide-react";
 import type {
   ResumeEducationEntryOverride,
   ResumeExperienceEntryOverride,
@@ -53,7 +54,71 @@ type Props = {
   includedExperience: Profile["experience"];
   includedProjects: Profile["projects"];
   onSave: () => void;
+  /** True when this resume orders rows manually rather than by date. */
+  manualOrder?: boolean;
+  /** Switches the resume into manual ordering, seeding the order lists. */
+  onEnableManualOrder?: () => void;
+  onMoveExperience?: (id: string, delta: -1 | 1) => void;
+  onMoveProject?: (id: string, delta: -1 | 1) => void;
 };
+
+/**
+ * Up/down controls for a card. When the resume is still date-ordered, the
+ * first click switches it to manual ordering rather than doing nothing.
+ */
+function ReorderControls({
+  index,
+  total,
+  manualOrder,
+  onEnableManualOrder,
+  onMove,
+}: {
+  index: number;
+  total: number;
+  manualOrder: boolean;
+  onEnableManualOrder?: () => void;
+  onMove?: (delta: -1 | 1) => void;
+}) {
+  if (!onMove) return null;
+
+  const base =
+    "flex h-6 w-6 items-center justify-center rounded border border-border text-muted transition-colors hover:bg-surface-sunken hover:text-foreground disabled:cursor-not-allowed disabled:opacity-30";
+
+  const click = (delta: -1 | 1) => {
+    if (!manualOrder) onEnableManualOrder?.();
+    onMove(delta);
+  };
+
+  return (
+    <span className="flex items-center gap-1">
+      {!manualOrder && (
+        <span className="text-[10px] text-faint" title="Currently ordered by date">
+          by date
+        </span>
+      )}
+      <button
+        type="button"
+        aria-label="Move up"
+        title={manualOrder ? "Move up" : "Move up (switches to manual order)"}
+        disabled={index <= 0}
+        onClick={() => click(-1)}
+        className={base}
+      >
+        <ChevronUp size={13} />
+      </button>
+      <button
+        type="button"
+        aria-label="Move down"
+        title={manualOrder ? "Move down" : "Move down (switches to manual order)"}
+        disabled={index >= total - 1}
+        onClick={() => click(1)}
+        className={base}
+      >
+        <ChevronDown size={13} />
+      </button>
+    </span>
+  );
+}
 
 export function ResumeCustomizePanel({
   profile,
@@ -63,6 +128,10 @@ export function ResumeCustomizePanel({
   includedExperience,
   includedProjects,
   onSave,
+  manualOrder = false,
+  onEnableManualOrder,
+  onMoveExperience,
+  onMoveProject,
 }: Props) {
   function clearExp(id: string) {
     setOverrides((o) => {
@@ -296,7 +365,7 @@ export function ResumeCustomizePanel({
           </p>
         ) : (
           <div className="mt-3 space-y-6">
-            {includedExperience.map((exp) => {
+            {includedExperience.map((exp, idx) => {
               const base = profile.experience.find((e) => e.id === exp.id) ?? exp;
               const m = mergedProfile.experience.find((e) => e.id === exp.id) ?? exp;
               return (
@@ -305,8 +374,19 @@ export function ResumeCustomizePanel({
                   className="rounded-md border border-border p-3"
                 >
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="text-xs font-medium text-muted">
+                    <span className="flex items-center gap-2 text-xs font-medium text-muted">
                       Role card
+                      <ReorderControls
+                        index={idx}
+                        total={includedExperience.length}
+                        manualOrder={manualOrder}
+                        onEnableManualOrder={onEnableManualOrder}
+                        onMove={
+                          onMoveExperience
+                            ? (d) => onMoveExperience(exp.id, d)
+                            : undefined
+                        }
+                      />
                     </span>
                     {overrides.experience[exp.id] ? (
                       <button
@@ -406,7 +486,7 @@ export function ResumeCustomizePanel({
           </p>
         ) : (
           <div className="mt-3 space-y-6">
-            {includedProjects.map((proj) => {
+            {includedProjects.map((proj, idx) => {
               const base = profile.projects.find((p) => p.id === proj.id) ?? proj;
               const m = mergedProfile.projects.find((p) => p.id === proj.id) ?? proj;
               return (
@@ -415,8 +495,17 @@ export function ResumeCustomizePanel({
                   className="rounded-md border border-border p-3"
                 >
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="text-xs font-medium text-muted">
+                    <span className="flex items-center gap-2 text-xs font-medium text-muted">
                       Project card
+                      <ReorderControls
+                        index={idx}
+                        total={includedProjects.length}
+                        manualOrder={manualOrder}
+                        onEnableManualOrder={onEnableManualOrder}
+                        onMove={
+                          onMoveProject ? (d) => onMoveProject(proj.id, d) : undefined
+                        }
+                      />
                     </span>
                     {overrides.projects[proj.id] ? (
                       <button

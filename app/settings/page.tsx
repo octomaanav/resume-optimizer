@@ -16,6 +16,10 @@ import {
 import { formatSavedBannerTime } from "../lib/format-date";
 import { useHydratedSettings } from "../lib/use-hydrated-storage";
 import {
+  DEFAULT_OLLAMA_BASE_URL,
+  DEFAULT_OLLAMA_MODEL,
+} from "../lib/constants";
+import {
   Bento,
   ChoiceCard,
   Field,
@@ -172,17 +176,17 @@ export default function SettingsPage() {
               <div className="grid gap-3 sm:grid-cols-2">
                 <Field label="Base URL">
                   <input
-                    value={settings.ollamaBaseUrl ?? "http://127.0.0.1:11434"}
+                    value={settings.ollamaBaseUrl ?? DEFAULT_OLLAMA_BASE_URL}
                     onChange={(e) =>
                       setSettings((s) => ({ ...s, ollamaBaseUrl: e.target.value }))
                     }
                     className={inputMonoClass}
-                    placeholder="http://127.0.0.1:11434"
+                    placeholder={DEFAULT_OLLAMA_BASE_URL}
                   />
                 </Field>
                 <Field label="Model">
                   <input
-                    value={settings.ollamaModel ?? "llama3.2"}
+                    value={settings.ollamaModel ?? DEFAULT_OLLAMA_MODEL}
                     onChange={(e) =>
                       setSettings((s) => ({ ...s, ollamaModel: e.target.value }))
                     }
@@ -224,7 +228,7 @@ export default function SettingsPage() {
                 </span>
               ) : (
                 <span className="truncate font-mono text-[11px]">
-                  {provider === "groq" ? settings.groqModel : settings.ollamaModel ?? "llama3.2"}
+                  {provider === "groq" ? settings.groqModel : settings.ollamaModel ?? DEFAULT_OLLAMA_MODEL}
                 </span>
               )}
             </div>

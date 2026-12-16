@@ -1,5 +1,11 @@
 import { z } from "zod";
+
+import { RESUME_TEMPLATE_IDS } from "./resume-templates";
 import { ProfileSchema, SkillCategorySchema, type Profile } from "./profile-model";
+import {
+  DEFAULT_OLLAMA_BASE_URL,
+  DEFAULT_OLLAMA_MODEL,
+} from "./constants";
 
 export { ProfileSchema, type Profile };
 
@@ -86,9 +92,19 @@ export const ResumeDocSchema = z.object({
   title: z.string().trim().min(1),
   createdAt: z.number(),
   updatedAt: z.number(),
-  template: z.literal("jake").default("jake"),
+  /** Built-in template id (see app/lib/resume-templates). Unknown ids fall back to "jake". */
+  template: z
+    .enum(RESUME_TEMPLATE_IDS)
+    .catch("jake")
+    .default("jake"),
   /** When true, empty experience/project id lists mean “none”. When false, empty lists mean “all” (legacy). */
   subsetEnabled: z.boolean().default(false),
+  /**
+   * When true, experience/project rows follow the order of
+   * `defaults.experienceIds` / `defaults.projectIds` instead of being sorted
+   * by date. Off by default so existing resumes keep chronological output.
+   */
+  manualOrder: z.boolean().default(false),
   /** `generated`: Jake TeX from profile + defaults. `custom`: use customLatex as the full document source. */
   latexMode: z.enum(["generated", "custom"]).default("generated"),
   customLatex: z.string().default(""),
@@ -107,7 +123,6 @@ export const ResumeDocSchema = z.object({
       projectIds: z.array(z.string()).default([]),
     })
     .optional(),
-  outputMarkdown: z.string().optional(),
   outputLatex: z.string().optional(),
 });
 
@@ -163,8 +178,8 @@ export const SettingsSchema = z.object({
   geminiApiKey: z.string().trim().optional().default(""),
   groqApiKey: z.string().trim().optional().default(""),
   groqModel: z.string().trim().default("openai/gpt-oss-120b"),
-  ollamaBaseUrl: z.string().trim().optional().default("http://127.0.0.1:11434"),
-  ollamaModel: z.string().trim().optional().default("llama3.2"),
+  ollamaBaseUrl: z.string().trim().optional().default(DEFAULT_OLLAMA_BASE_URL),
+  ollamaModel: z.string().trim().optional().default(DEFAULT_OLLAMA_MODEL),
   skillsMd: z.string().default(""),
   // Free-form "about me" context the résumé can't hold: interests, values,
   // goals, and richer project narratives. Fed to AI answer generation.

@@ -41,7 +41,7 @@ if (process.env.NODE_ENV === "development") applyEnvRecord(parseDotEnvFile(path.
 
 const nextConfig: NextConfig = {
   output: "standalone",
-  experimental: { cpus: 1, webpackMemoryOptimizations: true },
+  experimental: { cpus: 1, webpackMemoryOptimizations: true, agentUpgrade: "security" },
   // Container builds run tsc in a separate process first to release its memory.
   typescript: { ignoreBuildErrors: process.env.TYPECHECK_ALREADY_PASSED === "true" },
   outputFileTracingExcludes: { "/*": ["./.env*", "./app/.env*", "./env.example.local", "./.npmrc", "./tests/**", "./artifacts/**", "./.git/**"] },

@@ -14,6 +14,7 @@ import {
 } from "../lib/use-hydrated-storage";
 import { useWorkspace } from "../lib/workspace-context";
 import { OptimizationModal } from "../components/optimization-modal";
+import { StoryMetaEditor } from "../components/story-meta-editor";
 
 function chipSplit(value: string): string[] {
   return value
@@ -726,6 +727,16 @@ export default function ProfilePage() {
                         />
                       </Field>
                     </div>
+                    <div className="sm:col-span-2">
+                      <StoryMetaEditor
+                        value={exp.story}
+                        onChange={(story) => {
+                          const next = [...profile.experience];
+                          next[idx] = { ...exp, story };
+                          setProfile({ ...profile, experience: next });
+                        }}
+                      />
+                    </div>
                   </div>
                 ) : null}
             </div>
@@ -978,6 +989,16 @@ export default function ProfilePage() {
                           className="font-mono text-xs"
                         />
                       </Field>
+                    </div>
+                    <div className="sm:col-span-2">
+                      <StoryMetaEditor
+                        value={proj.story}
+                        onChange={(story) => {
+                          const next = [...profile.projects];
+                          next[idx] = { ...proj, story };
+                          setProfile({ ...profile, projects: next });
+                        }}
+                      />
                     </div>
                   </div>
                 ) : null}

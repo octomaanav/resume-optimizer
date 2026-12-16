@@ -3,7 +3,7 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import { currentUserId } from "@/auth";
 
-import { renderJakeResumeTex } from "@/app/lib/jake-latex";
+import { RESUME_TEMPLATE_IDS } from "@/app/lib/resume-templates";
 import { ProfileSchema } from "@/app/lib/profile-model";
 import { fitResumeToPageLimit } from "@/app/lib/resume-pdf-fit";
 
@@ -17,10 +17,12 @@ const BodySchema = z.object({
   selectedExperienceIds: z.array(z.string()).default([]),
   selectedProjectIds: z.array(z.string()).default([]),
   subsetEnabled: z.boolean().optional().default(false),
+  manualOrder: z.boolean().optional().default(false),
   title: z.string().optional(),
+  template: z.enum(RESUME_TEMPLATE_IDS).catch("jake").default("jake"),
 });
 
-/** Build a Jake-style PDF from profile + optimized bullets (Chrome extension). */
+/** Build a one-page PDF (any built-in template) from profile + optimized bullets (Chrome extension). */
 export async function POST(req: Request) {
   if (!(await currentUserId())) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   let json: unknown;
@@ -45,23 +47,11 @@ export async function POST(req: Request) {
     selectedExperienceIds,
     selectedProjectIds,
     subsetEnabled,
+    manualOrder,
     title,
+    template,
   } = parsed.data;
 
-  const preview = renderJakeResumeTex({
-    profile,
-    experienceIds: selectedExperienceIds,
-    projectIds: selectedProjectIds,
-    subsetEnabled,
-    title,
-    experienceBulletsById,
-    projectBulletsById,
-    highlightMetrics: true,
-  });
-
-  if (!preview.trim()) {
-    return NextResponse.json({ error: "Empty LaTeX output" }, { status: 400 });
-  }
 
   try {
     const fitted = await fitResumeToPageLimit({
@@ -69,6 +59,8 @@ export async function POST(req: Request) {
       experienceIds: selectedExperienceIds,
       projectIds: selectedProjectIds,
       subsetEnabled,
+      manualOrder,
+      template,
       title,
       experienceBulletsById,
       projectBulletsById,

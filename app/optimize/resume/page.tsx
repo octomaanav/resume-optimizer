@@ -7,7 +7,7 @@ import { buildAiHeaders } from "../../lib/ai-client";
 import type { ResumeDoc } from "../../lib/document-schemas";
 import type { Profile } from "../../lib/profile-model";
 import { mergeProfileForResume } from "../../lib/merge-profile-for-resume";
-import { renderJakeResumeTex } from "../../lib/jake-latex";
+import { renderResumeTex } from "../../lib/resume-templates";
 import { compileGeneratedResume } from "../../lib/resume-pdf-client";
 import { JakeResumePreview } from "../../resumes/[id]/jake-preview";
 import {
@@ -453,7 +453,7 @@ function OptimizeResumeInner() {
   const outputLatex = useMemo(() => {
     const hasPick =
       selectedExperienceIds.length > 0 || selectedProjectIds.length > 0;
-    return renderJakeResumeTex({
+    return renderResumeTex(baseDoc?.template ?? "jake", {
       profile: resumeProfile,
       experienceIds: selectedExperienceIds,
       projectIds: selectedProjectIds,
@@ -468,6 +468,7 @@ function OptimizeResumeInner() {
     selectedExperienceIds,
     selectedProjectIds,
     baseDoc?.title,
+    baseDoc?.template,
     experienceBulletsById,
     projectBulletsById,
   ]);
@@ -613,7 +614,7 @@ function OptimizeResumeInner() {
       setProjectBulletsById({});
       setStep(2);
 
-      const snapshotLatex = renderJakeResumeTex({
+      const snapshotLatex = renderResumeTex(baseDoc.template ?? "jake", {
         profile: resumeProfile,
         experienceIds: selExp,
         projectIds: selProj,
@@ -736,6 +737,7 @@ function OptimizeResumeInner() {
         experienceIds: selectedExperienceIds,
         projectIds: selectedProjectIds,
         subsetEnabled: hasPick,
+        template: baseDoc?.template ?? "jake",
         title: baseDoc?.title ?? "resume",
         experienceBulletsById,
         projectBulletsById,

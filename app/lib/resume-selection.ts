@@ -1,12 +1,17 @@
 import type { Profile } from './profile-model';
 import { segmentJd } from './jd-sections';
 import { extractJdKeywordsDeterministic } from './jd-keyword-extract';
+import { findConcept } from './jd-keyword-concepts';
 
 const normalize = (text: string) => text.toLowerCase()
   .replace(/node\.js/g, 'nodejs').replace(/next\.js/g, 'nextjs')
   .replace(/ci\s*\/\s*cd/g, 'cicd').replace(/accessibility/g, 'accessible')
   .replace(/\bpostgres\b/g, 'postgresql').replace(/[^a-z0-9+#]+/g, ' ').trim();
-const contains = (text: string, term: string) => (` ${normalize(text)} `).includes(` ${normalize(term)} `);
+/** Known skills match under any spelling; free-form requirements match literally. */
+const contains = (text: string, term: string) =>
+  findConcept(term)?.patterns.some(re => text.search(re) !== -1) ||
+  (` ${normalize(text)} `).includes(` ${normalize(term)} `);
+const canonical = (term: string) => findConcept(term)?.label ?? normalize(term);
 
 /** Ground automatic selection in explicit required qualifications. Role-title
  * technologies get extra weight; model ordering breaks ties. With unstructured
@@ -22,10 +27,10 @@ export function selectByRequiredEvidence(profile: Pick<Profile, 'experience' | '
     const match = line.match(/^\s*[-*•]\s+(.+?)\s*$/);
     return match && match[1].length <= 40 && match[1].split(/\s+/).length <= 4 ? [match[1]] : [];
   });
-  const required = [...new Set([...extractJdKeywordsDeterministic(requiredText), ...conciseTerms].map(normalize))].filter(Boolean);
+  const required = [...new Set([...extractJdKeywordsDeterministic(requiredText), ...conciseTerms].map(canonical))].filter(Boolean);
   if (!required.length) return { experienceIds: modelExperienceIds, projectIds: modelProjectIds };
   const title = jd.split('\n').find(line => line.trim()) || '';
-  const primary = extractJdKeywordsDeterministic(title).map(normalize);
+  const primary = extractJdKeywordsDeterministic(title);
   const covered = new Set<string>();
   function pick(entries: Array<{ id: string; bullets: string[]; tech?: string[] }>, modelIds: string[], count: number) {
     const candidates = entries.map((entry, order) => {

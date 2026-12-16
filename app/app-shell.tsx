@@ -7,6 +7,7 @@ import {
   FolderOpen,
   Home,
   MessageSquareText,
+  ScrollText,
   Settings,
   Sparkles,
   User,
@@ -24,6 +25,7 @@ const dockItems: Array<{
 }> = [
   { href: "/", label: "Home", icon: Home },
   { href: "/profile", label: "Profile", icon: User },
+  { href: "/resume-builder", label: "Resume", icon: ScrollText },
   { href: "/documents", label: "Documents", icon: FolderOpen },
   { href: "/application-questions", label: "Q&A", icon: MessageSquareText },
   { href: "/optimize", label: "Optimize", icon: Sparkles },

@@ -7,7 +7,7 @@ import { buttonPrimary, buttonSecondary } from "./components/ui";
 import { formatListTimestamp } from "./lib/format-date";
 
 const workflows = [
-  { href: "/optimize/resume", title: "Resume", detail: "Select the experience that fits the role.", icon: FileText },
+  { href: "/resume-builder", title: "Resume", detail: "Select the experience that fits the role.", icon: FileText },
   { href: "/optimize/cover-letter", title: "Cover letter", detail: "Connect your experience to the company.", icon: Mail },
   { href: "/optimize/application-question", title: "Application answer", detail: "Give a specific, grounded response.", icon: MessageSquareText },
 ];

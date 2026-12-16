@@ -1,7 +1,7 @@
 import { PDFDocument } from "pdf-lib";
 
 import type { Profile } from "./profile-model";
-import { renderJakeResumeTex } from "./jake-latex";
+import { renderResumeTex } from "./resume-templates";
 import {
   resumeFilteredExperience,
   resumeFilteredProjects,
@@ -22,6 +22,10 @@ export interface FitResumeParams {
   experienceBulletsById?: Record<string, string[]>;
   projectBulletsById?: Record<string, string[]>;
   highlightMetrics?: boolean;
+  /** When true, rows follow the id-list order instead of being sorted by date. */
+  manualOrder?: boolean;
+  /** Template id from the resume-templates registry. Default "jake". */
+  template?: string;
   /** Compiles LaTeX source to a PDF's raw bytes. Throws (or rejects) on failure. */
   compile: (tex: string) => Promise<Uint8Array>;
   /** Resumes stop shrinking once they're at or under this page count. Default 1. */
@@ -58,6 +62,8 @@ export async function fitResumeToPageLimit(
     experienceIds = [],
     projectIds = [],
     subsetEnabled = false,
+    manualOrder = false,
+    template = "jake",
     title,
     experienceBulletsById = {},
     projectBulletsById = {},
@@ -67,10 +73,22 @@ export async function fitResumeToPageLimit(
     maxIterations = 12,
   } = params;
 
-  const exp = [...resumeFilteredExperience(profile, subsetEnabled, experienceIds)].sort(
+  const rawExp = resumeFilteredExperience(
+    profile,
+    subsetEnabled,
+    experienceIds,
+    manualOrder,
+  );
+  const rawProj = resumeFilteredProjects(
+    profile,
+    subsetEnabled,
+    projectIds,
+    manualOrder,
+  );
+  const exp = manualOrder ? rawExp : [...rawExp].sort(
     (a, b) => experienceSortKey(b) - experienceSortKey(a),
   );
-  const proj = [...resumeFilteredProjects(profile, subsetEnabled, projectIds)].sort(
+  const proj = manualOrder ? rawProj : [...rawProj].sort(
     (a, b) => projectSortKey(b) - projectSortKey(a),
   );
 
@@ -117,11 +135,12 @@ export async function fitResumeToPageLimit(
   let lastPages = Number.POSITIVE_INFINITY;
 
   for (let attempt = 0; attempt < maxIterations; attempt++) {
-    const latex = renderJakeResumeTex({
+    const latex = renderResumeTex(template, {
       profile,
       experienceIds,
       projectIds,
       subsetEnabled,
+      manualOrder,
       title,
       experienceBulletsById: workingExp,
       projectBulletsById: workingProj,

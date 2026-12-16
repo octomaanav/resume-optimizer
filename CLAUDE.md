@@ -14,45 +14,54 @@ npm run lint     # ESLint
 
 No test framework is configured.
 
-## Database migrations
+## Database
 
-The project uses the Supabase CLI (installed as a devDependency) for schema management. The remote project ref is `kkrdvqecmhfcoyajjkjl`.
-
-### One-time setup (per machine)
+Local Postgres in Docker + Drizzle ORM. No cloud dependency.
 
 ```bash
-npm run db:link          # Links local CLI to the remote project — prompts for DB password
+npm run db:up        # Start Postgres (docker compose); host port 5433 by default
+npm run db:down      # Stop it
+npm run db:reset     # Destroy the volume and start clean
+npm run db:generate  # Emit a migration from schema changes
+npm run db:migrate   # Apply pending migrations
+npm run db:push      # Push schema straight to the DB (dev shortcut)
+npm run db:studio    # Drizzle Studio
 ```
 
-The DB password is in Supabase dashboard → Project Settings → Database → Connection string.
-The link state is stored in `supabase/.temp/` (gitignored).
+### First-time setup
 
-### Daily workflow
-
-```bash
-npm run db:status        # Show which migrations are applied locally vs remotely
-npm run db:push          # Apply all pending local migrations to the remote DB
-npm run db:pull          # Pull schema changes made in Supabase dashboard into a new migration file
-npm run db:diff          # Preview the SQL diff between local schema and remote (dry-run)
-```
-
-### Creating a new migration
-
-```bash
-npm run db:new -- <name>
-# example: npm run db:new -- add_cover_letter_table
-# Creates: supabase/migrations/<timestamp>_<name>.sql
-```
-
-Edit the generated file, then run `npm run db:push` to apply it.
+1. Start Docker Desktop.
+2. `cp .env.example .env.local`, then set `AUTH_SECRET` (`npx auth secret`).
+3. `npm run db:up && npm run db:migrate`
 
 ### Rules
 
-- **Never edit an already-pushed migration file.** Create a new one instead.
-- All migrations must be idempotent (`CREATE TABLE IF NOT EXISTS`, `ADD COLUMN IF NOT EXISTS`) so they survive accidental re-runs.
-- Every migration file starts with `-- migration: <filename>` and a one-line description.
-- Run `npm run db:status` before `db:push` to confirm what will be applied.
-- If you changed the DB schema directly in the Supabase SQL editor (outside a migration), run `npm run db:pull` immediately to capture it as a migration file.
+- Schema lives in `app/lib/db/schema.ts` — it is the single source of truth.
+- Never hand-edit an applied file in `drizzle/`. Change the schema and run
+  `npm run db:generate` to emit a new migration.
+- `DATABASE_URL` is required; `drizzle.config.ts` throws without it rather than
+  falling back to a default, so a missing env can't silently target the wrong DB.
+- Port 5433 avoids clashing with any Postgres already on 5432. Every
+  docker-compose value is overridable via env (see `.env.example`).
+
+### Importing legacy Supabase data
+
+`npm run db:import-supabase -- --list | --dry-run` copies profile and workspace
+rows from the old Supabase project into local Postgres, remapping the owning
+user id. Reads credentials from `app/.env`.
+
+## Auth
+
+Auth.js v5 (`auth.ts`), three sign-in paths, all against the local DB:
+
+- Google OAuth — only registered when `AUTH_GOOGLE_ID`/`AUTH_GOOGLE_SECRET` are set
+- GitHub OAuth — only registered when `AUTH_GITHUB_ID`/`AUTH_GITHUB_SECRET` are set
+- Email + password — always available; bcrypt hash in `users.password_hash`
+
+Session strategy is JWT, because the Credentials provider cannot use database
+sessions in Auth.js v5. Route handlers get the current user via
+`currentUserId()` from `auth.ts`. Middleware redirects unauthenticated users to
+`/login`; public paths are `/`, `/login`, `/signup`, `/api/*`, `/_next/*`.
 
 ## Architecture
 
@@ -67,14 +76,13 @@ Next.js 16 App Router application (React 19, Tailwind CSS v4) for creating and A
 
 ### Storage layer
 
-- When Supabase is configured (env vars), data persists to the database via `/api/database/workspace/me` (full workspace JSON in a `workspace` JSONB column) and `/api/database/profiles/me`.
-- When Supabase is not configured, the app still works — `WorkspaceProvider` falls back gracefully (guests get defaults).
-- `app/lib/use-hydrated-storage.ts` provides React hooks (`useHydratedResumes`, `useHydratedCoverLetters`, etc.) that read from the workspace context.
-
-### Auth
-
-- Optional Supabase + Google OAuth. Middleware (`middleware.ts`) redirects unauthenticated users to `/login` for non-public paths. Public paths: `/`, `/login`, `/auth/*`, `/api/*`, `/_next/*`.
-- When Supabase is not configured (`isSupabaseConfigured()` returns false), auth is skipped entirely.
+- Data persists to local Postgres through `/api/database/workspace/me` (the
+  whole `WorkspacePayload` as JSONB columns) and `/api/database/profiles/me`,
+  both using Drizzle.
+- Guests (no session) get defaults — `WorkspaceProvider` falls back gracefully.
+- `app/lib/use-hydrated-storage.ts` provides React hooks
+  (`useHydratedResumes`, `useHydratedCoverLetters`, `useWorkspaceOptimizations`,
+  …) that read from the workspace context.
 
 ### AI integration
 
@@ -83,18 +91,25 @@ Next.js 16 App Router application (React 19, Tailwind CSS v4) for creating and A
 
 ### Resume rendering
 
-- Resumes use the "Jake" LaTeX template. `app/lib/jake-latex.ts` generates `.tex` from profile data.
+- Four built-in LaTeX templates (`jake`, `modern`, `compact`, `classic`) live in
+  `app/lib/resume-templates/`; the registry there drives the schema enum, the
+  picker and the PDF routes. `latexMode: "custom"` uses hand-written `.tex`
+  instead, seeded from `BLANK_LATEX_STARTER`.
+- `manualOrder` on a resume makes `defaults.experienceIds`/`projectIds` order
+  authoritative; otherwise rows sort newest-first by date.
 - Per-resume overrides (`ResumeOverrides` in `document-schemas.ts`) allow customizing text for a specific resume without editing the global profile.
 - Subset selection: resumes can include only specific experience/project entries from the profile (`subsetEnabled` + ID lists).
 - PDF compilation via `node-latex-compiler` at `/api/latex/pdf`.
 
 ### Navigation
 
-- Bottom dock nav bar in `app/app-shell.tsx` with routes: Home, Profile, Documents, Q&A, Optimize, Settings.
+- Floating bottom dock in `app/app-shell.tsx`: Home, Profile, Resume, Documents, Q&A, Optimize, Settings. Labels hide below `sm`. Shared layout primitives are in `app/components/ui`.
 
 ### Key conventions
 
 - All Zod schemas live in `app/lib/document-schemas.ts` and `app/lib/profile-model.ts`. Use `z.parse()` for validation.
 - `app/lib/storage.ts` is deprecated — it re-exports from `document-schemas.ts`.
-- Supabase env vars can be placed in `app/.env` (merged by `next.config.ts`) or project root `.env`.
-- Supabase migrations are in `supabase/migrations/`. Use `npm run db:new` to create them, `npm run db:push` to apply. Never copy-paste SQL manually into the Supabase SQL editor for schema changes.
+- Env vars load from `.env.local`; `app/.env` is also merged by `next.config.ts`.
+- Tunables (answer length, context budget, model candidates, Ollama defaults)
+  live in `app/lib/ai-config.ts` and `app/lib/constants.ts`, not inline at call
+  sites. Add new knobs there and document them in `.env.example`.

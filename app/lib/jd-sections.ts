@@ -22,43 +22,43 @@ export type JdSection = {
 
 /** Sections that state what the job needs or involves. */
 const INCLUDE_PATTERNS: RegExp[] = [
-  /^what (you'?ll|you will|youll) (do|be doing|work on|build|own)/,
+  /^what (you'?ll|you will) (do|be doing|work on|build|own|need|bring)/,
+  /^(what )?(we|we'?re|we are) (look|looking) for/,
   /^what (we|we'?re|we are) (look|looking) for/,
-  /^what (you'?ll|you will|you) (bring|need|have)/,
-  /^(key )?responsibilities/,
-  /^(the |your |about (the |this )?)?(role|position|job|opportunity)$/,
-  /^in this role/,
+  /^what you('?ll)? (bring|need|have|do)/,
+  /^(your |key |core |primary |main )?(responsibilities|duties|accountabilities)/,
+  /^essential (functions|duties|skills)/,
+  /^(job |position |role )?(description|summary|requirements|responsibilities|duties|qualifications)$/,
+  /^(the |your |about (the |this |your )?)?(role|position|job|opportunity)$/,
+  /^(in this role|your (role|impact|mission))/,
   /^day[-\s]?to[-\s]?day/,
-  /^(basic|minimum|preferred|required|desired)?\s*(qualifications|requirements)/,
-  /^requirements/,
-  /^qualifications/,
+  /^((basic|minimum|preferred|required|desired|additional|key|technical)\s+)*(qualifications|requirements|skills|experience|competencies)\b/,
   /^nice[-\s]to[-\s]haves?/,
-  /^bonus( points)?/,
-  /^(preferred|desired)\b/,
-  /^(required |technical |core )?skills/,
-  /^(who you are|about you|you are|you have)/,
-  /^(our |the )?(tech |technology )?stack/,
-  /^experience( required| we look for)?$/,
+  /^(bonus|plus(es)?)( points| if| skills)?\b/,
+  /^must[-\s]haves?/,
+  /^(preferred|desired|required)(,|$| (but|not)\b)/,
+  /^(who you are|about you$|you are\b|you have\b|you might be|you may be)/,
+  /^(our |the |your )?(tech |technology |technical )?(stack|tools|toolkit)$/,
   /^what success looks like/,
 ];
 
 /** Sections that describe the company, perks, or legal boilerplate. */
 const EXCLUDE_PATTERNS: RegExp[] = [
   /^about (us|the company|our (company|team|mission))/,
-  /^about\b(?!.*\b(role|position|job|opportunity|you)\b)/,
-  /^(who we are|our (mission|story|values|culture|team))/,
-  /^why (join|work|us)/,
-  /^what we offer/,
-  /^(benefits|perks|compensation|salary|pay)\b/,
-  /^pay transparency/,
+  // "About Acme" — but not "About 5 years of…" or "About the role".
+  /^about\b(?!\s+\d)(?!.*\b(role|position|job|opportunity|you|years?)\b)/,
+  /^(who we are|our (mission|story|values|culture|team|benefits))/,
+  /^why (join|work|us|you'?ll love)/,
+  /^what (we|we'?ll) offer/,
+  /^(benefits|perks|compensation|salary|pay)(\s+(and|&|\/)\s+\w+|\s+(range|package|transparency|details))*$/,
   /^equal (employment )?opportunity/,
   /^eeo\b/,
-  /^(diversity|inclusion|belonging)/,
-  /^(legal|disclosure|disclaimer|notice)/,
-  /^(how to apply|application|interview|hiring) process/,
+  /^(diversity|inclusion|belonging)(,|\s+(and|&)|$)/,
+  /^(legal|disclosure|disclaimer|privacy|notice)( (notice|statement|policy))?$/,
+  /^((how to|the) apply|(our )?(application|interview|hiring) process)/,
   /^how to apply/,
   /^life at\b/,
-  /^company overview/,
+  /^company (overview|description)/,
   /^overview$/,
   /^e-?verify/,
 ];
@@ -67,9 +67,11 @@ const EXCLUDE_PATTERNS: RegExp[] = [
 function normalizeHeading(line: string): string {
   return line
     .trim()
-    .replace(/[:：]\s*$/, "")
-    .replace(/^[#*\-–—•\s]+/, "")
+    // Most postings use typographic apostrophes: "What you’ll do".
+    .replace(/[\u2018\u2019\u02bc]/g, "'")
+    .replace(/^[^\p{L}\p{N}]+/u, "")
     .replace(/[*_]+/g, "")
+    .replace(/[\s:：]+$/, "")
     .replace(/\s+/g, " ")
     .toLowerCase();
 }
@@ -83,8 +85,10 @@ function looksLikeHeading(line: string): boolean {
   const raw = line.trim();
   if (!raw || raw.length > 80) return false;
   if (/^[-–—•*]\s/.test(raw)) return false; // list item
-  if (/[.!?,;]$/.test(raw)) return false; // sentence
-  return true;
+  if (/[.!,;]$/.test(raw)) return false; // sentence
+  // Headings are short. Scraped list items have no bullet, so "Required to
+  // work across time zones with…" must not open a section.
+  return raw.split(/\s+/).length <= 8;
 }
 
 function classify(heading: string): SectionRelevance {
@@ -129,20 +133,26 @@ export function segmentJd(jd: string): JdSection[] {
   return sections;
 }
 
+/** Below this, an "included" section is too thin to trust on its own. */
+const MIN_INCLUDED_CHARS = 120;
+
 /**
  * The portion of a JD worth mining for keywords.
  *
- * Falls back to the entire text when no requirement section is recognised, so
- * an unstructured posting still produces keywords rather than none.
+ * Uses the requirement-bearing sections when they're recognised. Otherwise
+ * everything except the sections known to be boilerplate, so an unusually
+ * headed posting still produces keywords rather than none.
  */
 export function relevantJdText(jd: string): string {
   const text = jd ?? "";
   if (!text.trim()) return "";
 
   const sections = segmentJd(text);
-  const included = sections.filter((s) => s.relevance === "include");
+  const join = (list: JdSection[]) =>
+    list.map((s) => `${s.heading}\n${s.body}`).join("\n\n").trim();
 
-  if (included.length === 0) return text;
+  const included = join(sections.filter((s) => s.relevance === "include"));
+  if (included.length >= MIN_INCLUDED_CHARS) return included;
 
-  return included.map((s) => `${s.heading}\n${s.body}`).join("\n\n").trim();
+  return join(sections.filter((s) => s.relevance !== "exclude")) || text;
 }

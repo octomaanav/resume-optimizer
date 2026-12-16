@@ -15,6 +15,12 @@ import {
   getOllamaConfig,
 } from "@/app/lib/ollama-config";
 import type { Profile } from "@/app/lib/profile-model";
+import { AI_CONFIG, GEMINI_MODEL_CANDIDATES } from "@/app/lib/ai-config";
+import { DEFAULT_OLLAMA_BASE_URL } from "@/app/lib/constants";
+import {
+  formatStoryBriefing,
+  selectStories,
+} from "@/app/lib/story-selection";
 
 export const runtime = "nodejs";
 export const maxDuration = 300;
@@ -291,7 +297,7 @@ async function ollamaCompleteJson(
         "Try:",
         "- Exact name from `ollama list` (e.g. qwen2.5:latest, not just qwen).",
         "- `ollama pull qwen2.5` (or your variant).",
-        "- Base URL `http://127.0.0.1:11434` if localhost fails.",
+        `- Base URL \`${DEFAULT_OLLAMA_BASE_URL}\` if localhost fails.`,
       ].join("\n")
     );
   }
@@ -352,6 +358,91 @@ function buildProfileBulletPrompt(input: GenerateInput) {
   ].join("\n");
 }
 
+/**
+ * Trims a long personal-context blob down to the sections most relevant to the
+ * question. Splits on markdown headings and scores each section by word overlap
+ * with the question; returns whole text when it already fits the budget.
+ */
+function selectRelevantContext(
+  context: string,
+  question: string,
+  budget: number,
+): string {
+  const text = context.trim();
+  if (!text || text.length <= budget) return text;
+
+  const sections = text
+    .split(/\n(?=#{1,6}\s)/g)
+    .map((s) => s.trim())
+    .filter(Boolean);
+
+  if (sections.length <= 1) return text.slice(0, budget) + "\n[...trimmed]";
+
+  const stop = new Set([
+    "what", "the", "a", "an", "and", "or", "you", "your", "have", "has",
+    "is", "are", "was", "were", "about", "most", "that", "this", "with",
+    "of", "to", "in", "on", "for", "it", "its", "tell", "us", "me", "describe",
+  ]);
+  const qWords = new Set(
+    question
+      .toLowerCase()
+      .split(/[^a-z0-9+#]+/)
+      .filter((w) => w.length > 2 && !stop.has(w)),
+  );
+
+  const scored = sections.map((sec) => {
+    const lower = sec.toLowerCase();
+    let score = 0;
+    for (const w of qWords) if (lower.includes(w)) score += 1;
+    return { sec, score };
+  });
+
+  scored.sort((a, b) => b.score - a.score);
+
+  const kept: string[] = [];
+  let used = 0;
+  for (const { sec } of scored) {
+    if (used + sec.length > budget) continue;
+    kept.push(sec);
+    used += sec.length + 1;
+  }
+
+  // Nothing scored or everything oversized — fall back to a hard trim.
+  if (kept.length === 0) return text.slice(0, budget) + "\n[...trimmed]";
+
+  return kept.join("\n\n");
+}
+
+/**
+ * Strips trailing self-assessment sentences from a generated answer.
+ *
+ * The prompt forbids closers like "this demonstrates my ability to..." but
+ * smaller local models ignore the rule often enough that it is worth enforcing
+ * deterministically. Only trailing sentences are removed, and only while
+ * something substantive remains.
+ */
+const SLOP_CLOSER_RE =
+  /^(this|that|it|the (project|experience|work))\b[^.]*\b(demonstrat|showcas|highlight|reflect|underscore|illustrat|taught me|showed me|reinforc|prov(?:es|ed)|speaks to|is a testament)/i;
+
+function stripSlopCloser(answer: string): string {
+  const text = (answer ?? "").trim();
+  if (!text) return text;
+
+  // Split on sentence ends, keeping the punctuation attached.
+  const parts = text.match(/[^.!?]+[.!?]+(?:\s|$)|[^.!?]+$/g);
+  if (!parts || parts.length < 2) return text;
+
+  const kept = [...parts];
+  while (kept.length > 1) {
+    const last = kept[kept.length - 1].trim();
+    if (!SLOP_CLOSER_RE.test(last)) break;
+    kept.pop();
+  }
+
+  const out = kept.join("").trim();
+  return out.length >= 40 ? out : text;
+}
+
 function buildApplicationAnswerPrompt(input: GenerateInput) {
   const q = (input.applicationQuestion ?? "").trim();
   const draft = (input.draftAnswer ?? "").trim();
@@ -363,6 +454,36 @@ function buildApplicationAnswerPrompt(input: GenerateInput) {
   const maxChars = input.maxChars ?? 0;
   const maxWords = input.maxWords ?? 0;
 
+  /*
+   * Always enforce a ceiling. With no form-supplied limit the prompt used to
+   * carry only a soft "keep it tight" hint at the very end, which smaller
+   * models ignore — the result was thousand-word answers that restated the
+   * personal-context blob instead of answering the question.
+   */
+  const DEFAULT_MAX_WORDS = AI_CONFIG.answerDefaultMaxWords;
+
+  /*
+   * A 7KB "about me" blob is mostly irrelevant to any single question, and
+   * handing all of it to a small model invites it to summarise the blob rather
+   * than answer. Keep it whole when it is short; otherwise pick the markdown
+   * sections that overlap the question and drop the rest.
+   */
+  const budgetedContext = selectRelevantContext(
+    personalContext,
+    q,
+    AI_CONFIG.personalContextBudget,
+  );
+
+  /*
+   * Rank which experience/project actually answers this question before the
+   * model writes anything, so the choice is driven by story metadata rather
+   * than by whichever bullet happens to carry the loudest metric.
+   */
+  const storyBriefing = formatStoryBriefing(
+    selectStories(input.profile as Profile, q),
+    AI_CONFIG.storyCandidateLimit,
+  );
+
   // Build the length instruction. Aim slightly under the hard cap for safety.
   let lengthRule: string | null = null;
   if (maxChars > 0) {
@@ -371,6 +492,8 @@ function buildApplicationAnswerPrompt(input: GenerateInput) {
   } else if (maxWords > 0) {
     const target = Math.max(15, Math.floor(maxWords * 0.9));
     lengthRule = `- LENGTH LIMIT (hard): the answer MUST be at most ${maxWords} words — aim for about ${target} words. Be concise; do not pad.`;
+  } else {
+    lengthRule = `- LENGTH LIMIT (hard): the answer MUST be at most ${DEFAULT_MAX_WORDS} words. Most strong answers are 120-180 words. Do not pad, and do not write an essay.`;
   }
 
   const lines: Array<string | null> = [
@@ -404,6 +527,13 @@ function buildApplicationAnswerPrompt(input: GenerateInput) {
     lengthRule,
     "- Profile bullets are factual source material. For experience answers without extra context, a concise paraphrase of those facts is preferable to an invented story. Never merge details across different roles. Forward-looking answers should focus on the candidate’s stated interests and goals.",
     "- Ground each experience story in ONE role/project. Do not combine a dashboard problem from one employer with latency results from another. Never invent implementation decisions (such as a cache TTL or invalidation policy), personal motivations, difficulties, or lessons absent from the profile/personal context. When those details are missing, describe only the stated problem, actions, and outcome.",
+    "- Pick exactly ONE entry (project or role) from the profile and name it explicitly — \"I built CarbonProxy\", not \"a project where I built a system\". Never blend facts from two different entries; every detail must come from the entry you chose.",
+    "- Use ALL the bullets of the entry you picked, not just the first one. They describe different facets of the same system — combine them into one coherent picture of what the thing IS and what it does.",
+    "- Lead with what the thing IS at a systems level (what it does, for whom, and why that is hard) BEFORE any metric. A metric with no system description around it is meaningless to a reader.",
+    "- Never open with hedging like \"I recall a project where\", \"One thing I built was\", or \"I would say that\". State it directly.",
+    "- Never close with a self-assessment sentence — no \"this demonstrates my ability to...\", \"this showcases my skills in...\", \"this taught me the importance of...\". End on something concrete: what it enabled, what you would do next, or what you actually learned that was specific and surprising.",
+    "- NEVER reproduce sentences from the personal context verbatim or near-verbatim. If your answer could be assembled by copying from it, start over and write a real answer to the question instead.",
+    "- Answer ONLY the question asked. Do not append your background, strengths, communication style, long-term goals or motivations unless the question explicitly asks for them.",
     "- Use AT MOST ONE number/metric, and only if it genuinely strengthens the point. Prefer plain narrative over metric lists ('saved 100+ hours, cut costs $1,000, reduced overhead 70%').",
     "- Copy any metric exactly as stated in the profile; do not calculate percentages or convert units. For motivation or forward-looking questions, omit past-project metrics unless the question explicitly asks for measured results.",
     "- Avoid resume-speak and buzzwords (spearheaded, leveraged, utilized, robust, seamless, fully featured). Write plainly and specifically.",
@@ -428,12 +558,17 @@ function buildApplicationAnswerPrompt(input: GenerateInput) {
     "Candidate template answer (base draft; may be empty):",
     draft,
     "",
+    storyBriefing
+      ? "STORY SELECTION (computed from the candidate's own story metadata — trust this ranking):\n" +
+        storyBriefing
+      : null,
+    "",
     "Candidate profile JSON (experiences, projects, skills, education — factual source of truth):",
     JSON.stringify(input.profile),
     "",
     personalContext
-      ? "Personal context / about me (the candidate's own words — interests, values, goals, motivations, and the stories behind their work. PREFER this for forward-looking, motivation, and idea questions, and use it to add depth and voice to experience answers):\n" +
-        personalContext
+      ? "Personal context / about me — REFERENCE MATERIAL ONLY, in the candidate's own words. Use it to learn their voice, values and motivations, and to pick WHICH story to tell. It is NOT a draft answer: never copy sentences or paragraphs out of it, and never summarise the whole thing. Most of it is irrelevant to any one question — take only the part that answers THIS question:\n" +
+        budgetedContext
       : "Personal context: (none provided — rely on the profile and template.)",
     "",
     "skills.md (optional extra context):",
@@ -442,6 +577,9 @@ function buildApplicationAnswerPrompt(input: GenerateInput) {
     hasJd
       ? "Job description (use to choose emphasis and vocabulary):\n" + jd
       : "Job description: (none provided.)",
+    "",
+    "REMINDER — the question you must answer, and nothing else:",
+    q,
     "",
     "Now produce the JSON result.",
   );
@@ -719,17 +857,7 @@ export async function POST(req: Request) {
     }
 
     const genAI = new GoogleGenerativeAI(apiKey);
-    const preferredModel = (process.env.GEMINI_MODEL?.trim() || "").trim();
-    const modelCandidates = [
-      preferredModel,
-      "gemini-2.5-flash",
-      "gemini-2.5-flash-lite",
-      "gemini-2.5-pro",
-      "gemini-flash-latest",
-      "gemini-pro-latest",
-      "gemini-3-flash-preview",
-      "gemini-3.1-pro-preview",
-    ].filter(Boolean);
+    const modelCandidates = GEMINI_MODEL_CANDIDATES();
 
     const errors: string[] = [];
     for (const modelId of modelCandidates) {
@@ -874,6 +1002,16 @@ export async function POST(req: Request) {
         rat,
       );
       delete o.bulletRationaleByKey;
+    }
+    if (
+      input.kind === "applicationAnswer" &&
+      json &&
+      typeof json === "object"
+    ) {
+      const o = json as Record<string, unknown>;
+      if (typeof o.optimizedAnswer === "string") {
+        o.optimizedAnswer = stripSlopCloser(o.optimizedAnswer);
+      }
     }
     return Response.json(json);
   } catch {

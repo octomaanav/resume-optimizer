@@ -1,3 +1,6 @@
+import { OLLAMA_DEFAULTS } from "./ai-config";
+import { DEFAULT_OLLAMA_BASE_URL } from "./constants";
+
 /** Shared Ollama URL/model resolution for API routes. */
 export function normalizeOllamaBaseUrl(url: string): string {
   let u = url.trim().replace(/\/$/, "");
@@ -10,12 +13,10 @@ export function normalizeOllamaBaseUrl(url: string): string {
 export function getOllamaConfig(req: Request) {
   const raw =
     req.headers.get("x-ollama-base-url")?.trim() ||
-    process.env.OLLAMA_HOST?.trim() ||
-    "http://127.0.0.1:11434";
+    OLLAMA_DEFAULTS.baseUrl;
   const model =
     req.headers.get("x-ollama-model")?.trim() ||
-    process.env.OLLAMA_MODEL?.trim() ||
-    "llama3.2";
+    OLLAMA_DEFAULTS.model;
   return { baseUrl: normalizeOllamaBaseUrl(raw), model };
 }
 
@@ -31,7 +32,7 @@ export function formatOllamaConnectionError(
     "",
     "1. Start Ollama:  ollama serve",
     `2. Pull the model: ollama pull ${model}`,
-    "3. In web app Settings, confirm Ollama base URL is http://127.0.0.1:11434",
+    `3. In web app Settings, confirm Ollama base URL is ${DEFAULT_OLLAMA_BASE_URL}`,
     "",
     `(${detail})`,
   ].join("\n");

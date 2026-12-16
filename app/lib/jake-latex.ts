@@ -6,7 +6,7 @@ import {
 } from "./resume-filter";
 import { experienceSortKey, projectSortKey } from "./sort-profile";
 
-function latexEscape(input: string) {
+export function latexEscape(input: string) {
   return input
     .replaceAll("\\", "\\textbackslash{}")
     .replaceAll("{", "\\{")
@@ -20,7 +20,7 @@ function latexEscape(input: string) {
     .replaceAll("^", "\\textasciicircum{}");
 }
 
-function joinNonEmpty(parts: Array<string | undefined>) {
+export function joinNonEmpty(parts: Array<string | undefined>) {
   return parts.map((p) => (p ?? "").trim()).filter(Boolean).join(" • ");
 }
 
@@ -30,7 +30,7 @@ const METRIC_RE =
 
 // Escapes a bullet string for LaTeX, wrapping detected metrics in \textbf{}.
 // Must operate on raw text BEFORE latexEscape so the regex patterns still match.
-function latexBullet(text: string): string {
+export function latexBullet(text: string): string {
   const re = new RegExp(METRIC_RE.source, METRIC_RE.flags);
   let result = "";
   let lastIndex = 0;
@@ -45,7 +45,7 @@ function latexBullet(text: string): string {
   return result;
 }
 
-function normalizeUrl(url: string) {
+export function normalizeUrl(url: string) {
   const u = url.trim();
   if (!u) return "";
   if (u.startsWith("http://") || u.startsWith("https://")) return u;
@@ -67,6 +67,8 @@ export function renderJakeResumeTex(args: {
   projectBulletsById?: Record<string, string[]>;
   /** When true, metrics and numbers in bullet points are wrapped in \textbf{}. */
   highlightMetrics?: boolean;
+  /** When true, rows follow experienceIds/projectIds order instead of dates. */
+  manualOrder?: boolean;
 }) {
   const {
     profile,
@@ -78,10 +80,18 @@ export function renderJakeResumeTex(args: {
     highlightMetrics = false,
   } = args;
 
-  let exp = resumeFilteredExperience(profile, subsetEnabled, experienceIds);
-  let proj = resumeFilteredProjects(profile, subsetEnabled, projectIds);
-  exp = [...exp].sort((a, b) => experienceSortKey(b) - experienceSortKey(a));
-  proj = [...proj].sort((a, b) => projectSortKey(b) - projectSortKey(a));
+  const manualOrder = args.manualOrder ?? false;
+  let exp = resumeFilteredExperience(
+    profile,
+    subsetEnabled,
+    experienceIds,
+    manualOrder,
+  );
+  let proj = resumeFilteredProjects(profile, subsetEnabled, projectIds, manualOrder);
+  if (!manualOrder) {
+    exp = [...exp].sort((a, b) => experienceSortKey(b) - experienceSortKey(a));
+    proj = [...proj].sort((a, b) => projectSortKey(b) - projectSortKey(a));
+  }
 
   const contactParts: string[] = [];
   if ((profile.phone ?? "").trim()) contactParts.push(latexEscape(profile.phone ?? ""));

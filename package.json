@@ -14,6 +14,7 @@
     "db:migrate": "dotenv -e .env.local -- drizzle-kit migrate",
     "db:push": "dotenv -e .env.local -- drizzle-kit push",
     "db:studio": "dotenv -e .env.local -- drizzle-kit studio",
+    "db:import-supabase": "node scripts/import-from-supabase.mjs",
     "test:e2e": "dotenv -e .env.local -- playwright test",
     "typecheck": "tsc --noEmit"
   },
@@ -23,7 +24,7 @@
     "bcryptjs": "^3.0.3",
     "drizzle-orm": "^0.45.2",
     "lucide-react": "^1.8.0",
-    "next": "^16.4.3",
+    "next": "^16.5.2",
     "next-auth": "^5.0.0-beta.32",
     "node-latex-compiler": "^1.0.5",
     "pdf-lib": "^1.17.1",
@@ -42,7 +43,7 @@
     "dotenv-cli": "^11.0.0",
     "drizzle-kit": "^0.31.10",
     "eslint": "^9",
-    "eslint-config-next": "^16.4.3",
+    "eslint-config-next": "^16.5.2",
     "tailwindcss": "^4",
     "typescript": "^5"
   }

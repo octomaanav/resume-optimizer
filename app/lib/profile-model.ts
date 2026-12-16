@@ -8,6 +8,45 @@ export const SkillCategorySchema = z.object({
 
 export type SkillCategory = z.infer<typeof SkillCategorySchema>;
 
+/**
+ * Narrative metadata for one experience or project.
+ *
+ * Resume bullets are compressed for a one-page document — they carry the
+ * outcome and the metric, but not the reasoning. Essay and behavioural answers
+ * need exactly what the bullet throws away: the real problem, the tradeoff, and
+ * an honest lesson. Without somewhere to store that, an answer generator can
+ * only paraphrase the bullet or invent the rest.
+ *
+ * Every field is optional; an entry with none behaves exactly as before.
+ */
+export const StoryMetaSchema = z.object({
+  /**
+   * Who started it. The single most useful signal for "describe an initiative"
+   * style questions, which a bullet can never express.
+   */
+  origin: z
+    .enum(["self-initiated", "assigned", "team-formed", "unspecified"])
+    .default("unspecified"),
+  /** Built from nothing vs extended or maintained something existing. */
+  fromScratch: z.boolean().default(false),
+  /** The real problem, in plain language — not the solution. */
+  problem: z.string().trim().default(""),
+  /** The decision or tradeoff that mattered, and what was deliberately not done. */
+  tradeoff: z.string().trim().default(""),
+  /** What was genuinely hard — the part that could have sunk it. */
+  hardest: z.string().trim().default(""),
+  /** An honest, specific takeaway. Not "I learned teamwork". */
+  lesson: z.string().trim().default(""),
+  /** Free-form tags the question matcher scores against, e.g. "ownership". */
+  themes: z.array(z.string().trim()).default([]),
+});
+
+export type StoryMeta = z.infer<typeof StoryMetaSchema>;
+
+export function emptyStoryMeta(): StoryMeta {
+  return StoryMetaSchema.parse({});
+}
+
 export const ProfileSchema = z.object({
   name: z.string().trim().default(""),
   email: z.string().trim().optional().default(""),
@@ -38,6 +77,7 @@ export const ProfileSchema = z.object({
         end: z.string().trim().optional().default(""),
         type: z.string().trim().optional().default(""),
         bullets: z.array(z.string().trim()).default([]),
+        story: StoryMetaSchema.optional(),
       }),
     )
     .default([]),
@@ -53,6 +93,7 @@ export const ProfileSchema = z.object({
         end: z.string().trim().optional().default(""),
         tech: z.array(z.string().trim()).default([]),
         bullets: z.array(z.string().trim()).default([]),
+        story: StoryMetaSchema.optional(),
       }),
     )
     .default([]),
