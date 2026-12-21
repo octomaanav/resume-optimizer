@@ -7,6 +7,7 @@
     "build": "next build --webpack",
     "start": "node scripts/start.mjs",
     "lint": "eslint",
+    "build:extension": "node scripts/build-extension.mjs",
     "db:up": "docker compose up -d",
     "db:down": "docker compose down",
     "db:reset": "docker compose down -v && docker compose up -d",
@@ -19,6 +20,7 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
+    "@anthropic-ai/sdk": "^1.23.0",
     "@auth/drizzle-adapter": "^1.11.3",
     "@google/generative-ai": "^0.24.1",
     "bcryptjs": "^3.0.3",
@@ -42,6 +44,7 @@
     "@types/react-dom": "^19",
     "dotenv-cli": "^11.0.0",
     "drizzle-kit": "^0.31.10",
+    "esbuild": "^0.25.12",
     "eslint": "^9",
     "eslint-config-next": "^16.5.2",
     "tailwindcss": "^4",

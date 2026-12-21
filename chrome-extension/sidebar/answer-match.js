@@ -1,0 +1,211 @@
+/**
+ * answer-match.js — decides which stored answer, if any, belongs to a form field.
+ *
+ * Pure functions, no DOM and no network. A field is answered only from the
+ * profile, the user's self-ID preferences or a saved Q&A answer. Anything else
+ * returns null and autofill skips it, so every rule here prefers skipping over
+ * putting the wrong answer on an application.
+ */
+// eslint-disable-next-line @typescript-eslint/no-unused-vars -- used by sidebar.js
+var TailrAnswers = (() => {
+  const normalize = (s) =>
+    String(s || "").toLowerCase().replace(/[’']/g, "").replace(/[^a-z0-9+#\s]/g, " ").replace(/\s+/g, " ").trim();
+
+  /** The question itself: first line, without "(optional)" or required marks. */
+  function questionLine(label) {
+    const line = String(label || "").split(/\n|\s\|\s/).map((s) => s.trim()).find(Boolean) || "";
+    return line.toLowerCase().replace(/’/g, "'").replace(/\([^)]*\)/g, " ").replace(/[*✱﹡·•:]/g, " ").replace(/\s+/g, " ").trim();
+  }
+
+  // "If you selected other, please explain" depends on another answer.
+  const FOLLOW_UP_RE = /^\W*(?:optional\W*)?if\b|\bif (?:yes|no|other|you (?:selected|answered|chose|checked|indicated|said|responded))\b/i;
+  const isFollowUp = (label) => FOLLOW_UP_RE.test(String(label || "").trim());
+
+  // ─── Profile facts ──────────────────────────────────────────────────────────
+
+  const ASKS_FOR_PROSE_OR_YES_NO = /^(?:are|is|do|does|did|have|has|had|can|could|will|would|should|may|why|how|describe|explain|tell|share|please (?:describe|explain|tell|share|elaborate|confirm)|i)\b/;
+  // Someone else's details, or a fact about the name rather than the name.
+  const NOT_THE_APPLICANT = /\b(?:emergency|references?|referr\w*|referral|manager|supervisor|recruiter|parent|spouse|guardian|friend|relative|pronounc\w*|pronunciation|user ?name|file name)\b/;
+
+  function profileAnswer(label, profile) {
+    if (!profile) return null;
+    const l = questionLine(label);
+    const words = l.split(" ").length;
+    if (!l || ASKS_FOR_PROSE_OR_YES_NO.test(l) || NOT_THE_APPLICANT.test(l)) return null;
+
+    const links = profile.links || [];
+    const link = (kw) => links.find((x) => `${x.label || ""} ${x.url || ""}`.toLowerCase().includes(kw))?.url || null;
+    const personalSite = () =>
+      link("portfolio") || link("website") || links.find((x) => x.url && !/linkedin\.com|github\.com/i.test(x.url))?.url || null;
+    if (words <= 14) {
+      if (/\blinked ?in\b/.test(l)) return link("linkedin");
+      if (/\bgit ?hub\b/.test(l)) return link("github");
+    }
+    if (/^(?:which|what) (?:school|university|college)\b/.test(l)) return profile.education?.[0]?.school || null;
+    if (words > 8) return null;
+
+    if (/\b(?:portfolio|website|personal site)\b/.test(l)) return personalSite();
+
+    const name = (profile.name || "").trim().split(/\s+/).filter(Boolean);
+    if (/\bmiddle (?:name|initial)\b/.test(l)) return null;
+    if (/\b(?:first|given|preferred) (?:first )?name\b/.test(l)) return name[0] || null;
+    if (/\b(?:last|family) name\b|\bsurname\b/.test(l)) return name.slice(1).join(" ") || null;
+    if (/\b(?:full|legal|your|candidate|applicant) name\b|^name$|^what is your name\b/.test(l)) return profile.name || null;
+
+    if (/\be-?mail\b/.test(l)) return profile.email || null;
+    if (/\b(?:phone|mobile|telephone|contact number|cell)\b/.test(l))
+      return /\b(?:country|code|extension|ext|type|device)\b/.test(l) ? null : profile.phone || null;
+
+    const place = (profile.location || "").split(",").map((s) => s.trim());
+    if (/^(?:current )?city$/.test(l)) return place[0] || null;
+    if (/^(?:current )?(?:state|province)(?: ?(?:\/|or) ?(?:state|province|region))?$/.test(l)) return place[1] || null;
+    if (/^(?:current )?country(?: of residence)?$/.test(l)) return place[2] || null;
+    if (/^(?:your |current |home )*location$|^city, ?state|^(?:where are you|what is your)(?: current(?:ly)?)? (?:located|based|location)/.test(l)) return profile.location || null;
+
+    const jobs = [...(profile.experience || [])].sort((a, b) => (Date.parse(b.start || "") || 0) - (Date.parse(a.start || "") || 0));
+    const current = jobs.find((e) => !e.end?.trim() || /^(?:present|current|now)$/i.test(e.end.trim()));
+    if (/^current (?:company|employer|organi[sz]ation)(?: name)?$/.test(l)) return current?.company || null;
+    if (/^(?:(?:most recent|latest) (?:company|employer)(?: name)?|company name)$/.test(l)) return jobs[0]?.company || null;
+    if (/^current (?:job )?(?:title|role|position)$/.test(l)) return current?.title || null;
+    if (/^(?:(?:most recent|latest) )?job title$|^(?:most recent|latest) (?:title|role|position)$/.test(l)) return jobs[0]?.title || null;
+
+    const school = profile.education?.[0];
+    if (!school) return null;
+    if (/^(?:overall |cumulative |current |undergraduate )*gpa$|grade point average/.test(l))
+      return (school.details || []).join(" ").match(/GPA\s*:?\s*(\d(?:\.\d+)?)/i)?.[1] || null;
+    if (/\bgraduation year\b|\byear of graduation\b/.test(l)) return school.end?.match(/\d{4}/)?.[0] || null;
+    if (/\bgraduation\b|\bgrad date\b/.test(l)) return school.end || null;
+    if (/\b(?:school|university|college)\b/.test(l)) return school.school || null;
+    if (/\b(?:major|field of study|discipline|area of study)\b/.test(l)) return school.major || school.degree?.split(/\s+in\s+/i)[1] || null;
+    if (/\bdegree\b|^(?:highest )?level of education/.test(l)) return school.degree || null;
+    return null;
+  }
+
+  const IDENTITY_RE = /\b(?:(?:first|last|full|legal|preferred|given|family|your) name|surname|e-?mail|phone|mobile|telephone|linked ?in|git ?hub)\b|^name$/;
+
+  // ─── Voluntary self-identification ──────────────────────────────────────────
+
+  const DEMOGRAPHIC_RE = /\b(?:gender|sex|race|racial|ethnic\w*|hispanic|latin[oax]|veteran|military|disab\w*|transgender|pronouns?|sexual orientation|lgbt\w*)\b/i;
+
+  /** Only ever what the user chose in Settings; blank leaves the question alone. */
+  function selfIdAnswer(field, demographics) {
+    const l = String(field.label || "").toLowerCase();
+    if (!DEMOGRAPHIC_RE.test(l) || /accommodat|spouse/.test(l)) return null;
+    const d = demographics || {};
+    const pick = (v) => String(v || "").trim() || null;
+    if (/pronouns?/.test(l)) return pick(d.pronouns);
+    if (field.kind === "text") return null; // "describe in your own words"
+    if (/sexual orientation|lgbt|transgender/.test(l)) return null;
+    if (/veteran|military/.test(l)) return pick(d.veteran);
+    if (/disab/.test(l)) return pick(d.disability);
+    if (/\brace\b|racial|ethnic/.test(l)) return pick(d.race);
+    if (/hispanic|latin/.test(l)) return pick(d.hispanic);
+    return pick(d.gender);
+  }
+
+  // ─── Saved answers ──────────────────────────────────────────────────────────
+
+  // Questions every board asks in its own words. Leave out any whose answer
+  // depends on a name, such as "have you worked for X before?".
+  const INTENTS = [
+    ["sponsorship", /\bsponsor/],
+    ["authorized", /\b(?:authori[sz]ed|eligible|permitted|legally able|legal right|right) to work\b|\bwork authori[sz]ation\b/],
+    ["source", /\b(?:how|where) (?:did |have )?you (?:first )?(?:hear|heard|find|found|learn|learned)\b.*\b(?:about|job|role|position|opportunity|opening|us)\b/],
+    ["notice", /\bnotice period\b/],
+    ["start", /\b(?:when|earliest|soonest)\b.*\b(?:start|available|join)\b|\b(?:earliest |available )?start date\b/],
+    ["pay", /\b(?:salary|compensation|pay)\b.*\b(?:expect\w*|requirements?|desired|range)\b|\b(?:expected|desired|target) (?:base )?(?:salary|compensation|pay)\b/],
+    ["relocate", /\brelocat/],
+    ["adult", /\b(?:at least|over|older than) (?:18|eighteen)\b|\b18 years\b/],
+    ["noncompete", /\bnon ?compete\b/],
+  ];
+  const intentOf = (norm) => INTENTS.find(([, re]) => re.test(norm))?.[0] || "";
+
+  const COUNTRIES = [
+    ["us", /\b(?:united states|usa|u s a?|america)\b|\bthe us\b|\bus (?:citizen|work)/], ["uk", /\b(?:united kingdom|uk|britain)\b/],
+    ["canada", /\bcanada\b/], ["india", /\bindia\b/], ["eu", /\b(?:eu|european union)\b/], ["germany", /\bgermany\b/],
+    ["france", /\bfrance\b/], ["ireland", /\bireland\b/], ["australia", /\baustralia\b/], ["singapore", /\bsingapore\b/],
+    ["netherlands", /\bnetherlands\b/], ["japan", /\bjapan\b/], ["spain", /\bspain\b/], ["mexico", /\bmexico\b/], ["brazil", /\bbrazil\b/],
+  ];
+  const countriesIn = (norm) => COUNTRIES.filter(([, re]) => re.test(norm)).map(([id]) => id);
+
+  const FILLER = new Set(
+    ("the and for are you have been with that this from not was were will can your our their its any all has had did does but what when who how why " +
+     "which would could should may might please select question answer about tell us me here there below above into they them than then also " +
+     "a an i in of on to at is it be do if or as by we my so up no yes").split(" "),
+  );
+  const SAME_WORD = { role: "job", position: "job", opportunity: "job", opening: "job", organization: "company", organisation: "company", employer: "company", heard: "hear", working: "work" };
+  const contentWords = (norm) => new Set(norm.split(" ").filter((w) => w.length > 1 && !FILLER.has(w)).map((w) => SAME_WORD[w] || w));
+  const questionWord = (norm) => {
+    const w = norm.match(/\b(?:why|how|when|where|who|what|which)\b/)?.[0] || (/^(?:are|is|do|does|did|have|has|can|could|will|would)\b/.test(norm) ? "yesno" : "");
+    return w === "which" ? "what" : w;
+  };
+
+  /** How well a saved question matches the one on the form, 0 to 1. */
+  function questionScore(saved, asked) {
+    if (!saved || !asked) return 0;
+    if (saved === asked) return 1;
+    // "able to work WITHOUT sponsorship" is the opposite question.
+    if (/\bwithout\b/.test(saved) !== /\bwithout\b/.test(asked)) return 0;
+    const numbers = (s) => (s.match(/\b\d+\b/g) || []).join();
+    if (numbers(saved) !== numbers(asked)) return 0;
+    // Authorised to work in the US says nothing about a job in Singapore, and
+    // "the country you are applying to" might be either.
+    if (countriesIn(saved).join() !== countriesIn(asked).join()) return 0;
+
+    const a = intentOf(saved), b = intentOf(asked);
+    if (a || b) return a === b ? 0.9 : 0;
+
+    const qa = questionWord(saved), qb = questionWord(asked);
+    if (qa && qb && qa !== qb) return 0;
+    const A = contentWords(saved), B = contentWords(asked);
+    const shared = [...A].filter((w) => B.has(w)).length;
+    // Each side naming something the other doesn't ("Python" / "Java") means
+    // they are different questions, however many words they share.
+    if (shared < 2 || (shared < A.size && shared < B.size)) return 0;
+    const ratio = shared / Math.max(A.size, B.size);
+    return ratio >= 0.6 ? ratio * 0.85 : 0;
+  }
+
+  function savedAnswer(label, docs, site, { exactOnly = false } = {}) {
+    const asked = normalize(label);
+    const askedLine = normalize(questionLine(label));
+    let best = null;
+    let bestRank = 0;
+    for (const doc of docs || []) {
+      const text = doc.templateAnswer?.trim();
+      if (!text) continue;
+      let score = 0;
+      for (const saved of new Set([normalize(doc.question), normalize(doc.title)])) {
+        if (!saved) continue;
+        if (saved === asked || saved === askedLine) score = 1;
+        else if (!exactOnly) score = Math.max(score, questionScore(saved, asked), questionScore(saved, askedLine));
+      }
+      if (score < 0.5) continue;
+      // The same question on another board is still the same question; this
+      // board's own wording only breaks ties.
+      const rank = score + ((doc.source || "").trim().toLowerCase() === (site || "").toLowerCase() ? 0.01 : 0) + (doc.updatedAt || 0) / 1e16;
+      if (rank > bestRank) { bestRank = rank; best = text; }
+    }
+    return best;
+  }
+
+  /**
+   * @param field {{label: string, kind?: string}}
+   * @param ctx {{profile, docs, demographics, site}}
+   * @returns {string|null} null means "nothing stored, leave it to the user"
+   */
+  function resolve(field, { profile, docs, demographics, site } = {}) {
+    const label = field?.label;
+    if (!label) return null;
+    const clean = (v) => String(v ?? "").trim() || null;
+    const exact = () => savedAnswer(label, docs, site, { exactOnly: true });
+
+    if (isFollowUp(label)) return exact();
+    const fromProfile = clean(profileAnswer(label, profile));
+    if (IDENTITY_RE.test(questionLine(label))) return fromProfile || exact();
+    if (DEMOGRAPHIC_RE.test(label)) return exact() || selfIdAnswer(field, demographics);
+    return savedAnswer(label, docs, site) || fromProfile;
+  }
+
+  return { resolve, normalize, questionScore };
+})();

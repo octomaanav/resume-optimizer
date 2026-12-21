@@ -30,7 +30,7 @@ export const AI_CONFIG = {
   },
   /** Characters of personal context sent with a single answer request. */
   get personalContextBudget() {
-    return intFromEnv("AI_CONTEXT_BUDGET_CHARS", 2500);
+    return intFromEnv("AI_CONTEXT_BUDGET_CHARS", 4000);
   },
   /** How many ranked story candidates are described to the model. */
   get storyCandidateLimit() {
@@ -39,6 +39,11 @@ export const AI_CONFIG = {
   /** Characters of a job description passed through to prompts. */
   get jdCharLimit() {
     return intFromEnv("AI_JD_CHAR_LIMIT", 12000);
+  },
+  /** Ollama sampling temperature for resume bullet rewrites (0-1). */
+  get bulletRewriteTemperature() {
+    const n = Number.parseFloat(process.env.AI_BULLET_TEMPERATURE ?? "");
+    return Number.isFinite(n) && n >= 0 && n <= 1 ? n : 0.6;
   },
 } as const;
 

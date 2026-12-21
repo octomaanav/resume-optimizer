@@ -207,6 +207,11 @@ export const ARCHETYPES: readonly Archetype[] = [
       /\bhope to (gain|get|learn)\b/,
       /\bcareer goal/,
       /\bwhere do you see yourself\b/,
+      /^why\s+[\w&.'-]+(?:\s+[\w&.'-]+)?\s*\??$/, // "Why Gauntlet?"
+      /\bwhat (?:kinds? of |sorts? of |types? of )?(?:problems?|work|things?|projects?|roles?|impact) (?:do|would) you (?:want|like|hope|wish)\b/,
+      /\bwhat do you (?:want|hope|wish) to (?:build|work on|learn|do|solve|achieve|get)\b/,
+      /\bwhat (?:motivates|inspires|drives) you\b/,
+      /\bwhat are you (?:looking for|hoping|most interested)\b/,
     ],
     needsStory: false,
   },

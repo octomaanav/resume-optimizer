@@ -23,7 +23,7 @@ export default function Home() {
   const tasks = [
     { href: "/profile", title: "Build your source profile", detail: "Experience, projects, education, and skills.", complete: Boolean(profile.name && profile.experience.length) },
     { href: "/documents", title: "Create a base document", detail: "A starting point you can reuse for every role.", complete: total > 0 },
-    { href: "/settings", title: "Choose your AI provider", detail: "Configure a hosted model or local Ollama.", complete: Boolean(workspace.settings.aiProvider === "ollama" || workspace.settings.aiProvider === "groq" || workspace.settings.geminiApiKey) },
+    { href: "/settings", title: "Choose your AI provider", detail: "Pick a hosted API, an open-weight host, or a local model.", complete: Boolean(workspace.settings.aiProvider !== "gemini" || workspace.settings.geminiApiKey) },
   ];
   return <div>
     <div className="workbench-intro">

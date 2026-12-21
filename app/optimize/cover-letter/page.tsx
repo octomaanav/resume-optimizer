@@ -4,6 +4,7 @@ import Link from "next/link";
 import { Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { buildAiHeaders } from "../../lib/ai-client";
+import { createCoverLetterDraft } from "../../lib/document-schemas";
 import {
   useHydratedCoverLetters,
   useHydratedProfile,
@@ -12,6 +13,11 @@ import {
 } from "../../lib/use-hydrated-storage";
 import { AiMagicIcon } from "../../components/ai-magic-icon";
 import { OptimizationModal } from "../../components/optimization-modal";
+
+/** A job description handed over by the extension, kept until a letter is picked. */
+const PENDING_JD_KEY = "tailr:pending-cover-letter-jd";
+
+type RemovedClaim = { sentence: string; unsupported: string[] };
 
 function downloadText(filename: string, text: string) {
   const blob = new Blob([text], { type: "text/plain;charset=utf-8" });
@@ -42,7 +48,7 @@ function OptimizeCoverLetterInner() {
 
   const [profile] = useHydratedProfile();
   const [settings] = useHydratedSettings();
-  const [letters, , ready] = useHydratedCoverLetters();
+  const [letters, , ready, persistCoverLetters] = useHydratedCoverLetters();
   const { coverLetterOptimizations, patchCoverLetterOptimizations } =
     useWorkspaceOptimizations();
   const baseDoc = useMemo(
@@ -55,6 +61,18 @@ function OptimizeCoverLetterInner() {
   const [error, setError] = useState<string | null>(null);
   const [outputMarkdown, setOutputMarkdown] = useState("");
   const [companyName, setCompanyName] = useState("");
+  const [removedClaims, setRemovedClaims] = useState<RemovedClaim[]>([]);
+
+  // The extension opens this page with the job in the URL fragment (never sent
+  // to the server). Keep it for this tab so it survives picking or creating a
+  // base letter, and take it out of the address bar.
+  useEffect(() => {
+    const fromHash = new URLSearchParams(window.location.hash.slice(1)).get("jd");
+    if (fromHash) {
+      sessionStorage.setItem(PENDING_JD_KEY, fromHash);
+      history.replaceState(null, "", window.location.pathname + window.location.search);
+    }
+  }, []);
   const [optModal, setOptModal] = useState<{
     before: string;
     after: string;
@@ -77,6 +95,25 @@ function OptimizeCoverLetterInner() {
     setOutputMarkdown(opt.outputMarkdown ?? "");
     setCompanyName(opt.companyName ?? "");
   }, [ready, baseId, coverLetterOptimizations]);
+
+  // A job from the extension replaces whatever job was last used here.
+  const pendingChecked = useRef(false);
+  useEffect(() => {
+    if (!ready || !baseDoc || pendingChecked.current) return;
+    pendingChecked.current = true;
+    const pending = sessionStorage.getItem(PENDING_JD_KEY);
+    if (!pending) return;
+    sessionStorage.removeItem(PENDING_JD_KEY);
+    // Read once from sessionStorage, which React can't subscribe to.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    setJd(pending);
+  }, [ready, baseDoc]);
+
+  async function startWithoutBase() {
+    const draft = createCoverLetterDraft("Cover letter");
+    await persistCoverLetters([draft, ...letters]);
+    router.push(`/optimize/cover-letter?baseId=${encodeURIComponent(draft.id)}`);
+  }
 
   async function onOptimize() {
     setError(null);
@@ -115,7 +152,9 @@ function OptimizeCoverLetterInner() {
       const data = (await res.json()) as {
         companyName?: string;
         outputMarkdown: string;
+        removedClaims?: RemovedClaim[];
       };
+      setRemovedClaims(data.removedClaims ?? []);
 
       const prevOutput = outputMarkdown;
       const newOutput = data.outputMarkdown ?? "";
@@ -167,15 +206,22 @@ function OptimizeCoverLetterInner() {
           </div>
           {sorted.length === 0 ? (
             <div className="rounded-lg border border-dashed border-border p-8 text-center text-sm text-muted">
-              No cover letters yet.{" "}
-              <Link href="/cover-letters/new" className="font-medium text-accent underline underline-offset-2">
-                Create one
-              </Link>{" "}
-              or go to{" "}
-              <Link href="/documents" className="font-medium text-accent underline underline-offset-2">
-                Documents
-              </Link>
-              .
+              <p>No cover letters yet.</p>
+              <button
+                type="button"
+                onClick={() => void startWithoutBase()}
+                className="mt-4 inline-flex items-center gap-2 rounded-md bg-accent px-4 py-2 text-sm font-medium text-on-accent shadow-sm hover:bg-accent-dark"
+              >
+                <AiMagicIcon size="sm" className="brightness-125 dark:brightness-100" />
+                Write one from your profile
+              </button>
+              <p className="mt-3 text-xs">
+                Or{" "}
+                <Link href="/cover-letters/new" className="font-medium text-accent underline underline-offset-2">
+                  create a base letter
+                </Link>{" "}
+                in your own words first.
+              </p>
             </div>
           ) : (
             <div className="flex flex-col gap-2">
@@ -250,6 +296,21 @@ function OptimizeCoverLetterInner() {
       {error ? (
         <div className="rounded-md border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-900 dark:border-red-900/50 dark:bg-red-900/20 dark:text-red-100">
           {error}
+        </div>
+      ) : null}
+
+      {removedClaims.length ? (
+        <div role="status" className="rounded-md border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-950 dark:border-amber-900/50 dark:bg-amber-900/20 dark:text-amber-100">
+          <p className="font-medium">
+            Removed {removedClaims.length === 1 ? "a sentence" : `${removedClaims.length} sentences`} that claimed
+            things your profile doesn&apos;t show ({[...new Set(removedClaims.flatMap((c) => c.unsupported))].join(", ")}).
+          </p>
+          <p className="mt-1 text-xs opacity-80">
+            If any of it is true, add it to your Profile and optimize again.
+          </p>
+          <ul className="mt-2 list-disc space-y-1 pl-5 text-xs opacity-80">
+            {removedClaims.map((c) => <li key={c.sentence}>{c.sentence}</li>)}
+          </ul>
         </div>
       ) : null}
 

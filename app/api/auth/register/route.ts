@@ -11,12 +11,14 @@ import { z } from "zod";
 
 import { db } from "@/app/lib/db";
 import { users } from "@/app/lib/db/schema";
+import { REGISTER_GLOBAL_RATE_LIMIT, REGISTER_RATE_LIMIT } from "@/app/lib/constants";
+import { clientIp, rateLimit, tooManyRequests } from "@/app/lib/rate-limit";
 
 export const runtime = "nodejs";
 
 const BodySchema = z.object({
   name: z.string().trim().min(1).max(120).optional(),
-  email: z.string().email(),
+  email: z.string().trim().email().max(254),
   password: z
     .string()
     .min(8, "Password must be at least 8 characters.")
@@ -26,6 +28,11 @@ const BodySchema = z.object({
 });
 
 export async function POST(req: Request) {
+  const wait =
+    rateLimit(`register:${clientIp(req)}`, REGISTER_RATE_LIMIT) ||
+    rateLimit("register:all", REGISTER_GLOBAL_RATE_LIMIT);
+  if (wait) return tooManyRequests(wait, "Too many sign-up attempts. Try again later.");
+
   let json: unknown;
   try {
     json = await req.json();
@@ -72,5 +79,5 @@ export async function POST(req: Request) {
     );
   }
 
-  return NextResponse.json({ ok: true, user: created }, { status: 201 });
+  return NextResponse.json({ ok: true }, { status: 201 });
 }

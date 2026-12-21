@@ -22,6 +22,8 @@ import {
   users,
   verificationTokens,
 } from "@/app/lib/db/schema";
+import { LOGIN_IP_RATE_LIMIT, LOGIN_RATE_LIMIT } from "@/app/lib/constants";
+import { clientIp, rateLimit } from "@/app/lib/rate-limit";
 
 const CredentialsSchema = z.object({
   email: z.string().email(),
@@ -41,10 +43,11 @@ const oauthProviders = [
     : []),
   ...(process.env.AUTH_GITHUB_ID && process.env.AUTH_GITHUB_SECRET
     ? [
+        // No automatic linking by email: GitHub can report a primary address
+        // its owner never verified, which would hand them someone else's account.
         GitHub({
           clientId: process.env.AUTH_GITHUB_ID,
           clientSecret: process.env.AUTH_GITHUB_SECRET,
-          allowDangerousEmailAccountLinking: true,
         }),
       ]
     : []),
@@ -67,11 +70,18 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
         email: { label: "Email", type: "email" },
         password: { label: "Password", type: "password" },
       },
-      async authorize(raw) {
+      async authorize(raw, request) {
         const parsed = CredentialsSchema.safeParse(raw);
         if (!parsed.success) return null;
 
         const { email, password } = parsed.data;
+        // Each attempt can cost a bcrypt compare; cap guesses per account and per address.
+        if (
+          rateLimit(`login:${email.toLowerCase()}`, LOGIN_RATE_LIMIT) ||
+          rateLimit(`login-ip:${clientIp(request)}`, LOGIN_IP_RATE_LIMIT)
+        ) {
+          return null;
+        }
         const row = await db.query.users.findFirst({
           where: eq(users.email, email.toLowerCase()),
         });
@@ -92,6 +102,11 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
     }),
   ],
   callbacks: {
+    signIn({ account, profile }) {
+      // Google links to an existing account by email, so the address must be verified.
+      if (account?.provider === "google") return profile?.email_verified === true;
+      return true;
+    },
     jwt({ token, user }) {
       if (user?.id) token.sub = user.id;
       return token;
@@ -99,6 +114,23 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
     session({ session, token }) {
       if (token.sub) session.user.id = token.sub;
       return session;
+    },
+  },
+  events: {
+    /**
+     * Sign-up never confirms the email address, so anyone could register a
+     * password under someone else's address before they first use Google.
+     * When a verified Google sign-in links to such an account, drop that
+     * unproven password so whoever set it is locked out.
+     */
+    async linkAccount({ user, account }) {
+      if (account.provider !== "google" || !user.id) return;
+      const row = await db.query.users.findFirst({ where: eq(users.id, user.id) });
+      if (!row || row.emailVerified) return;
+      await db
+        .update(users)
+        .set({ emailVerified: new Date(), ...(row.passwordHash ? { passwordHash: null } : {}) })
+        .where(eq(users.id, user.id));
     },
   },
 });

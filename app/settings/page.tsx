@@ -3,10 +3,11 @@
 import { useState } from "react";
 import { StorageSettings } from "../components/storage-settings";
 import {
+  Boxes,
   Check,
+  Cloud,
   Cpu,
   FileCode2,
-  KeyRound,
   Save,
   Sparkles,
   Upload,
@@ -18,7 +19,15 @@ import { useHydratedSettings } from "../lib/use-hydrated-storage";
 import {
   DEFAULT_OLLAMA_BASE_URL,
   DEFAULT_OLLAMA_MODEL,
+  DEFAULT_ANTHROPIC_MODEL,
 } from "../lib/constants";
+import {
+  AI_PROVIDERS,
+  AI_PROVIDER_GROUPS,
+  AI_PROVIDER_IDS,
+  DEFAULT_OPENAI_COMPATIBLE_BASE_URL,
+  type AiProviderGroup,
+} from "../lib/ai-providers";
 import {
   Bento,
   ChoiceCard,
@@ -30,6 +39,12 @@ import {
   inputClass,
   inputMonoClass,
 } from "../components/ui";
+
+const GROUP_ICONS: Record<AiProviderGroup, React.ReactNode> = {
+  hosted: <Cloud size={15} />,
+  "open-weight": <Boxes size={15} />,
+  local: <Cpu size={15} />,
+};
 
 function extractSkillsFromMarkdown(md: string): string[] {
   return md
@@ -73,6 +88,7 @@ export default function SettingsPage() {
   }
 
   const provider = settings.aiProvider ?? "gemini";
+  const info = AI_PROVIDERS[provider];
   const skillsMd = settings.skillsMd ?? "";
   const personalContext = settings.personalContext ?? "";
   const extracted = extractSkillsFromMarkdown(skillsMd);
@@ -120,24 +136,24 @@ export default function SettingsPage() {
           icon={<Sparkles size={15} />}
           description="Hosted providers receive the profile and job description through the app’s server. API keys are never included in prompts."
         >
-          <div className="mt-4 flex flex-col gap-2" role="radiogroup" aria-label="AI provider">
-            <ChoiceCard
-              selected={provider === "gemini"}
-              onSelect={() => setSettings((s) => ({ ...s, aiProvider: "gemini" }))}
-              icon={<KeyRound size={15} />}
-              title="Google Gemini"
-              description="Hosted. Needs an API key."
-            />
-            <ChoiceCard selected={provider === "groq"}
-              onSelect={() => setSettings((s) => ({ ...s, aiProvider: "groq" }))}
-              icon={<Sparkles size={15} />} title="Groq" description="Hosted. Uses a personal key or GROQ_API_KEY on the server." />
-            <ChoiceCard
-              selected={provider === "ollama"}
-              onSelect={() => setSettings((s) => ({ ...s, aiProvider: "ollama" }))}
-              icon={<Cpu size={15} />}
-              title="Ollama"
-              description="Runs on the app server’s machine. Self-host locally for device-local AI."
-            />
+          <div className="mt-4 flex flex-col gap-4" role="radiogroup" aria-label="AI provider">
+            {AI_PROVIDER_GROUPS.map((group) => (
+              <div key={group.id} className="flex flex-col gap-2">
+                <p className="text-[11px] font-medium uppercase tracking-wide text-faint">{group.label}</p>
+                <div className="grid gap-2 sm:grid-cols-2">
+                  {AI_PROVIDER_IDS.filter((id) => AI_PROVIDERS[id].group === group.id).map((id) => (
+                    <ChoiceCard
+                      key={id}
+                      selected={provider === id}
+                      onSelect={() => setSettings((s) => ({ ...s, aiProvider: id }))}
+                      icon={GROUP_ICONS[group.id]}
+                      title={AI_PROVIDERS[id].label}
+                      description={AI_PROVIDERS[id].blurb}
+                    />
+                  ))}
+                </div>
+              </div>
+            ))}
           </div>
 
           <div className="mt-4 border-t border-border pt-4">
@@ -161,15 +177,61 @@ export default function SettingsPage() {
                   type="password"
                 />
               </Field>
+            ) : provider === "anthropic" ? (
+              <div className="flex flex-col gap-3">
+                <Field label="Anthropic API key" hint="Leave blank to use ANTHROPIC_API_KEY on the server. Get one at console.anthropic.com.">
+                  <input type="password" autoComplete="off" value={settings.anthropicApiKey ?? ""} placeholder="sk-ant-…"
+                    onChange={(e) => setSettings((s) => ({ ...s, anthropicApiKey: e.target.value }))} className={inputClass} />
+                </Field>
+                <Field label="Claude model" hint="For example claude-opus-5-5, claude-sonnet-5-5 or claude-haiku-5-5.">
+                  <input value={settings.anthropicModel ?? DEFAULT_ANTHROPIC_MODEL}
+                    onChange={(e) => setSettings((s) => ({ ...s, anthropicModel: e.target.value }))} className={inputMonoClass} />
+                </Field>
+              </div>
             ) : provider === "groq" ? (
               <div className="flex flex-col gap-3">
                 <Field label="Groq API key" hint="Leave blank to use GROQ_API_KEY on the server.">
-                  <input type="password" autoComplete="off" value={settings.groqApiKey ?? ""}
+                  <input type="password" autoComplete="off" value={settings.groqApiKey ?? ""} placeholder={AI_PROVIDERS.groq.keyPlaceholder}
                     onChange={(e) => setSettings((s) => ({ ...s, groqApiKey: e.target.value }))} className={inputClass} />
                 </Field>
-                <Field label="Groq model">
-                  <input value={settings.groqModel ?? "openai/gpt-oss-120b"}
+                <Field label="Groq model" hint={AI_PROVIDERS.groq.modelHint}>
+                  <input value={settings.groqModel ?? AI_PROVIDERS.groq.defaultModel}
                     onChange={(e) => setSettings((s) => ({ ...s, groqModel: e.target.value }))} className={inputMonoClass} />
+                </Field>
+              </div>
+            ) : info.openAi ? (
+              <div className="flex flex-col gap-3">
+                {provider === "openai-compatible" && (
+                  <Field label="Base URL" hint="The server's OpenAI-compatible root, ending in /v1. LM Studio uses port 1234, vLLM 8000, llama.cpp 8080.">
+                    <input value={settings.openAiCompatibleBaseUrl ?? DEFAULT_OPENAI_COMPATIBLE_BASE_URL}
+                      onChange={(e) => setSettings((s) => ({ ...s, openAiCompatibleBaseUrl: e.target.value }))}
+                      className={inputMonoClass} placeholder={DEFAULT_OPENAI_COMPATIBLE_BASE_URL} />
+                  </Field>
+                )}
+                <Field
+                  label={`${info.label} API key${info.openAi.keyRequired ? "" : " (optional)"}`}
+                  hint={
+                    <>
+                      Leave blank to use <code className="font-mono">{info.openAi.envKey}</code> on the server.
+                      {info.keyUrl && (
+                        <>
+                          {" "}Get one at{" "}
+                          <a href={info.keyUrl} target="_blank" rel="noreferrer" className="underline">
+                            {new URL(info.keyUrl).hostname}
+                          </a>.
+                        </>
+                      )}
+                    </>
+                  }
+                >
+                  <input type="password" autoComplete="off" value={settings.aiProviderKeys?.[provider] ?? ""} placeholder={info.keyPlaceholder}
+                    onChange={(e) => setSettings((s) => ({ ...s, aiProviderKeys: { ...s.aiProviderKeys, [provider]: e.target.value } }))}
+                    className={inputClass} />
+                </Field>
+                <Field label="Model" hint={info.modelHint}>
+                  <input value={settings.aiProviderModels?.[provider] ?? info.defaultModel}
+                    onChange={(e) => setSettings((s) => ({ ...s, aiProviderModels: { ...s.aiProviderModels, [provider]: e.target.value } }))}
+                    className={inputMonoClass} placeholder={info.defaultModel || "model-name"} />
                 </Field>
               </div>
             ) : (
@@ -214,7 +276,7 @@ export default function SettingsPage() {
           <div className="mt-5 flex flex-col gap-2 border-t border-border pt-4">
             <div className="flex items-center justify-between gap-2 text-xs">
               <span className="text-muted">Provider</span>
-              <span className="font-medium capitalize">{provider}</span>
+              <span className="font-medium">{info.label}</span>
             </div>
             <div className="flex items-center justify-between gap-2 text-xs">
               <span className="text-muted">
@@ -228,7 +290,7 @@ export default function SettingsPage() {
                 </span>
               ) : (
                 <span className="truncate font-mono text-[11px]">
-                  {provider === "groq" ? settings.groqModel : settings.ollamaModel ?? DEFAULT_OLLAMA_MODEL}
+                  {provider === "groq" ? settings.groqModel : provider === "anthropic" ? settings.anthropicModel || DEFAULT_ANTHROPIC_MODEL : provider === "ollama" ? settings.ollamaModel ?? DEFAULT_OLLAMA_MODEL : settings.aiProviderModels?.[provider] || info.defaultModel || "Not set"}
                 </span>
               )}
             </div>

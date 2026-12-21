@@ -13,7 +13,7 @@ import {
   type SetStateAction,
 } from "react";
 import { useSession } from "next-auth/react";
-import { defaultStorageMode, cloudStorageAvailable, withoutApiKeys, type StorageMode } from "./storage-policy";
+import { defaultStorageMode, cloudStorageAvailable, withoutApiKeys, deviceKeySettings, type StorageMode } from "./storage-policy";
 import { readLocalWorkspace, saveLocalProfile, patchLocalWorkspace, replaceLocalWorkspace, parseLocalSnapshot, saveDeviceSettings, type LocalSnapshot } from "./local-workspace";
 import { saveDatabaseProfile } from "@/app/lib/database-profiles-api";
 import { fetchDatabaseProfile } from "@/app/lib/database-profiles-api";
@@ -99,7 +99,7 @@ function OwnedWorkspace({ children, owner }: { children: ReactNode; owner: strin
         }),
       ]);
       const device = await readLocalWorkspace(owner);
-      ws.settings = { ...ws.settings, geminiApiKey: device.workspace.settings.geminiApiKey, groqApiKey: device.workspace.settings.groqApiKey };
+      ws.settings = { ...ws.settings, ...deviceKeySettings(device.workspace.settings) };
       }
       if (version !== refreshVersion.current) return;
       setLoadError(null);
@@ -145,7 +145,7 @@ function OwnedWorkspace({ children, owner }: { children: ReactNode; owner: strin
         const cloudPatch = p.settings ? { ...p, settings: withoutApiKeys(p.settings) } : p;
         next = await patchWorkspaceMe(cloudPatch);
         const device = await readLocalWorkspace(owner);
-        next.settings = { ...next.settings, geminiApiKey: device.workspace.settings.geminiApiKey, groqApiKey: device.workspace.settings.groqApiKey };
+        next.settings = { ...next.settings, ...deviceKeySettings(device.workspace.settings) };
       }
       if (revision !== modeRevision.current) return;
       ++refreshVersion.current; // Ignore refreshes that began before this save.

@@ -95,17 +95,12 @@ test("Groq: complete CS profile, real extension autofill, tailored PDF and ATS c
     })).toEqual({ name: "Jordan Patel", provider: "groq" });
     log("extension synced authenticated profile and Groq", { name: "Jordan Patel", provider: "groq" });
     await frame.locator("#btn-hero-autofill").click();
-    await expect.poll(async () => {
-      if (await frame.locator("#af-error").isVisible()) throw new Error(await frame.locator("#af-error").innerText());
-      return application.locator("#why").inputValue();
-    }, { timeout: 180_000 }).not.toBe("");
-    await expect(frame.locator("#btn-hero-autofill")).toBeEnabled({ timeout: 180_000 });
+    await expect(frame.locator("#autofill-result")).toContainText("Filled", { timeout: 60_000 });
     const expected: Record<string, string> = { first: "Jordan", last: "Patel", email: profile.email, phone: profile.phone, city: "Boston", state: "Massachusetts", country: "US", linkedin: profile.links[0].url, github: profile.links[1].url, portfolio: profile.links[2].url, school: profile.education[0].school, degree: profile.education[0].degree, major: "Computer Science", grad: "2026", gpa: "3.80", company: profile.experience[0].company, jobtitle: profile.experience[0].title, authorized: "yes", sponsorship: "no", relocate: "yes" };
     const values: Record<string, string> = {};
     for (const [id, value] of Object.entries(expected)) { await expect(application.locator("#" + id), id).toHaveValue(value); values[id] = await application.locator("#" + id).inputValue(); }
-    for (const [id, max] of [["why", 500], ["challenge", 800]] as const) { const value = await application.locator("#" + id).inputValue(); expect(value.length).toBeGreaterThan(30); expect(value.length).toBeLessThanOrEqual(max); values[id] = value; }
-    expect(values.challenge).not.toMatch(/\bTTL\b|invalidat/i);
-    expect(values.why).not.toMatch(/(?:internship|worked|work|employment) (?:here|at your company)/i);
+    // Essays with no stored answer are the applicant's to write; autofill never drafts them.
+    for (const id of ["why", "challenge"]) await expect(application.locator("#" + id)).toHaveValue("");
     await expect(application.locator("#privacy")).toBeChecked();
     expect(await application.evaluate(() => (window as unknown as { submissions: number }).submissions)).toBe(0);
     log("autofill reviewed", values);

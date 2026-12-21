@@ -87,7 +87,49 @@ Next.js 16 App Router application (React 19, Tailwind CSS v4) for creating and A
 ### AI integration
 
 - Single API route at `app/api/ai/generate/route.ts` handles all AI generation (resume, cover letter, Q&A, profile bullet rewriting).
-- Supports Google Gemini (API key) or local Ollama. Provider choice + credentials sent via request headers (`x-ai-provider`, `x-gemini-api-key`, `x-ollama-*`), built by `buildAiHeaders()` in `app/lib/ai-client.ts`.
+- Resume tailoring: `rankEntriesForJd()` in `app/lib/resume-selection.ts` picks
+  the entries (code, not the model); the model only rewrites their bullets, and
+  `guardResumeBulletFacts()` in `app/lib/resume-fact-guard.ts` reverts any
+  rewrite that adds a skill, result or number its entry doesn't already state.
+  Tune what rewrites may say there, not in the prompt.
+- Cover letters: instructions live in `app/lib/cover-letter-prompt.ts` (edit
+  wording there); the prompt gets only the best-fitting entries, notes about
+  motivation, and the posting via `jdForLetter()` (no legal, benefits or
+  AI-screening text). Validation: `app/lib/cover-letter-guard.ts` flags claims
+  the candidate's material doesn't show (or a fact pinned on the wrong entry),
+  and `letterStyleProblems()` flags stock openings, number stacking,
+  self-grading and dangling "I also". The model revises its letter once; only
+  claims that still fail are cut (`removedClaims`). `finishLetter()` fills
+  placeholders and guarantees the sign-off.
+- Application answers get only the entries, notes sections and posting text
+  the question needs (`buildApplicationAnswerPrompt`), then the same claim check
+  plus `polishAnswer()` in `app/lib/answer-style.ts` (em dashes, stock phrases,
+  self-grading filler). Forward-looking questions are detected in
+  `story-selection.ts`; add patterns there if one gets forced into a past story.
+  The extension sends the label plus the description under it
+  (`fieldQuestionText()` in content.js); `questionParts()` in
+  `app/lib/answer-question.ts` makes each part get answered, and
+  `entriesUsedIn()` keeps stories the form's other answers told out of the
+  prompt. The instructions live in `app/lib/answer-prompt.ts` (edit wording
+  there); the route only adds the data blocks. Validation flags unsupported
+  claims, sentences copied from the prompt's fictional example, and question
+  parts left unanswered (`unansweredParts()`); the model then revises its own
+  answer once, and only what still fails is cut.
+- Providers are listed in `app/lib/ai-providers.ts` (ids, labels, defaults,
+  Settings grouping). Gemini, Anthropic Claude (`app/lib/anthropic.ts`, official
+  SDK, default `claude-opus-5-5`) and Ollama have their own clients; every
+  entry with an `openAi` block (OpenAI, xAI Grok, Mistral, DeepSeek, Groq,
+  OpenRouter, Together, Fireworks, Cerebras, Hugging Face, a self-hosted
+  OpenAI-compatible server) uses `app/lib/openai-compatible.ts`, so a new
+  OpenAI-compatible provider is one registry entry plus its id in
+  `AI_PROVIDER_IDS` in `chrome-extension/sidebar/sidebar.js`. Provider choice +
+  credentials go in request headers (`x-ai-provider`, `x-ai-api-key`,
+  `x-ai-model`, `x-ai-base-url`, plus legacy `x-gemini-api-key`, `x-groq-*`,
+  `x-anthropic-*`, `x-ollama-*`), built by `buildAiHeaders()` in
+  `app/lib/ai-client.ts` (and its copy in `chrome-extension/background.js`).
+  Keys for registry providers live in `settings.aiProviderKeys`, models in
+  `settings.aiProviderModels`. API keys live only on the device:
+  `deviceKeySettings()` / `withoutApiKeys()` in `storage-policy.ts` list them.
 
 ### Resume rendering
 
@@ -100,6 +142,28 @@ Next.js 16 App Router application (React 19, Tailwind CSS v4) for creating and A
 - Per-resume overrides (`ResumeOverrides` in `document-schemas.ts`) allow customizing text for a specific resume without editing the global profile.
 - Subset selection: resumes can include only specific experience/project entries from the profile (`subsetEnabled` + ID lists).
 - PDF compilation via `node-latex-compiler` at `/api/latex/pdf`.
+
+### Chrome extension
+
+- `chrome-extension/` is loaded unpacked; plain JS, no build step except
+  `sidebar/keyword-engine.js`, which is generated from
+  `app/lib/jd-keyword-extract.ts`. After changing any `app/lib/jd-*.ts` file run
+  `npm run build:extension` (a test fails if the bundle is stale).
+- Autofill never calls AI. `sidebar/answer-match.js` picks a stored answer
+  (profile, saved Q&A, self-ID settings) or returns null, and null means skip.
+  `content.js` finds questions once in `collectQuestions()` and scores options
+  only in `optionScore()`; fix matching there rather than per job board.
+- Autofill attaches the primary résumé (`settings.primaryResumeId`, set on the
+  Resume page; else the most recently edited, see `app/lib/primary-resume.ts`),
+  built by `/api/extension/resume-pdf` from its `resumeDoc` exactly like
+  Download PDF. A tailored résumé is attached only by its own button.
+- The sidebar's Cover letter card writes a letter (same route and guard as the
+  app) and attaches it as a PDF from `/api/extension/cover-letter-pdf`
+  (`app/lib/cover-letter-latex.ts`), or pastes it into a cover-letter text box.
+- Upload fields are found in `extractResumeFileInputs()` (content.js), which
+  also reads the section text around label-less inputs such as Workday's.
+- Add a skill in `jd-keyword-allowlist.ts`; add its other spellings, label casing
+  or ambiguity rules in `jd-keyword-concepts.ts`.
 
 ### Navigation
 

@@ -17,7 +17,16 @@ export function latexEscape(input: string) {
     .replaceAll("_", "\\_")
     .replaceAll("%", "\\%")
     .replaceAll("~", "\\textasciitilde{}")
-    .replaceAll("^", "\\textasciicircum{}");
+    .replaceAll("^", "\\textasciicircum{}")
+    // Smart punctuation (common in AI and pasted text) has no glyph in the T1
+    // fonts and is silently dropped ("I’m" → "Im"); use the LaTeX spellings.
+    .replace(/[‘’‛′]/g, "'")
+    .replace(/“/g, "``")
+    .replace(/[”″]/g, "''")
+    .replaceAll("—", "---")
+    .replaceAll("–", "--")
+    .replaceAll("…", "\\ldots{}")
+    .replaceAll(" ", "~");
 }
 
 export function joinNonEmpty(parts: Array<string | undefined>) {

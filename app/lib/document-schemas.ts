@@ -1,3 +1,4 @@
+import { AI_PROVIDER_IDS, DEFAULT_OPENAI_COMPATIBLE_BASE_URL } from "./ai-providers";
 import { z } from "zod";
 
 import { RESUME_TEMPLATE_IDS } from "./resume-templates";
@@ -5,6 +6,7 @@ import { ProfileSchema, SkillCategorySchema, type Profile } from "./profile-mode
 import {
   DEFAULT_OLLAMA_BASE_URL,
   DEFAULT_OLLAMA_MODEL,
+  DEFAULT_ANTHROPIC_MODEL,
 } from "./constants";
 
 export { ProfileSchema, type Profile };
@@ -174,16 +176,25 @@ export const CoverLetterOptimizationSchema = z.object({
 export type CoverLetterOptimization = z.infer<typeof CoverLetterOptimizationSchema>;
 
 export const SettingsSchema = z.object({
-  aiProvider: z.enum(["gemini", "ollama", "groq"]).default("gemini"),
+  aiProvider: z.enum(AI_PROVIDER_IDS).default("gemini"),
+  /** API keys for the registry providers without a field of their own, by provider id. Device-only. */
+  aiProviderKeys: z.record(z.string(), z.string()).default({}),
+  /** Chosen model per registry provider id ("" or missing = the provider's default). */
+  aiProviderModels: z.record(z.string(), z.string()).default({}),
+  openAiCompatibleBaseUrl: z.string().trim().default(DEFAULT_OPENAI_COMPATIBLE_BASE_URL),
   geminiApiKey: z.string().trim().optional().default(""),
   groqApiKey: z.string().trim().optional().default(""),
   groqModel: z.string().trim().default("openai/gpt-oss-120b"),
+  anthropicApiKey: z.string().trim().optional().default(""),
+  anthropicModel: z.string().trim().default(DEFAULT_ANTHROPIC_MODEL),
   ollamaBaseUrl: z.string().trim().optional().default(DEFAULT_OLLAMA_BASE_URL),
   ollamaModel: z.string().trim().optional().default(DEFAULT_OLLAMA_MODEL),
   skillsMd: z.string().default(""),
   // Free-form "about me" context the résumé can't hold: interests, values,
   // goals, and richer project narratives. Fed to AI answer generation.
   personalContext: z.string().default(""),
+  /** The saved résumé the extension attaches when autofilling ("" = the most recently edited one). */
+  primaryResumeId: z.string().default(""),
 });
 
 export type Settings = z.infer<typeof SettingsSchema>;
@@ -192,13 +203,19 @@ export type Settings = z.infer<typeof SettingsSchema>;
 // otherwise a one-field settings patch silently resets every other setting.
 const SettingsPatchSchema = z.object({
   aiProvider: SettingsSchema.shape.aiProvider.removeDefault().optional(),
+  aiProviderKeys: SettingsSchema.shape.aiProviderKeys.removeDefault().optional(),
+  aiProviderModels: SettingsSchema.shape.aiProviderModels.removeDefault().optional(),
+  openAiCompatibleBaseUrl: SettingsSchema.shape.openAiCompatibleBaseUrl.removeDefault().optional(),
   geminiApiKey: SettingsSchema.shape.geminiApiKey.removeDefault().optional(),
   groqApiKey: SettingsSchema.shape.groqApiKey.removeDefault().optional(),
   groqModel: SettingsSchema.shape.groqModel.removeDefault().optional(),
+  anthropicApiKey: SettingsSchema.shape.anthropicApiKey.removeDefault().optional(),
+  anthropicModel: SettingsSchema.shape.anthropicModel.removeDefault().optional(),
   ollamaBaseUrl: SettingsSchema.shape.ollamaBaseUrl.removeDefault().optional(),
   ollamaModel: SettingsSchema.shape.ollamaModel.removeDefault().optional(),
   skillsMd: SettingsSchema.shape.skillsMd.removeDefault().optional(),
   personalContext: SettingsSchema.shape.personalContext.removeDefault().optional(),
+  primaryResumeId: SettingsSchema.shape.primaryResumeId.removeDefault().optional(),
 }).strict();
 
 export const ApplicationQuestionSchema = z.object({

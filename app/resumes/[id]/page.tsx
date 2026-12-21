@@ -27,6 +27,9 @@ import { JakeResumePreview } from "./jake-preview";
 import { sortedExperience, sortedProjects } from "../../lib/sort-profile";
 import { ResumeCustomizePanel } from "./resume-customize-panel";
 
+/** Wait after the last edit before rebuilding the preview PDF. */
+const PREVIEW_DEBOUNCE_MS = 700;
+
 function downloadText(filename: string, text: string) {
   const blob = new Blob([text], { type: "text/plain;charset=utf-8" });
   const url = URL.createObjectURL(blob);
@@ -360,6 +363,34 @@ export default function ResumeDetailPage() {
     return [...set];
   }
 
+  // The Preview tab shows the same PDF that Download produces. An HTML imitation
+  // drifted from it (fonts, spacing, bold numbers, bullets the one-page fit
+  // drops), so it only stands in while the first build runs or if one fails.
+  const buildRef = useRef(buildFittedPdf);
+  useEffect(() => { buildRef.current = buildFittedPdf; });
+  const [previewBusy, setPreviewBusy] = useState(false);
+  const [previewError, setPreviewError] = useState<string | null>(null);
+  const [previewTrimmed, setPreviewTrimmed] = useState(0);
+  useEffect(() => {
+    if (view !== "preview" || !effectiveLatex.trim()) return;
+    let stale = false;
+    const timer = setTimeout(async () => {
+      setPreviewBusy(true);
+      try {
+        const { bytes, bulletsDropped } = await buildRef.current();
+        if (stale) return;
+        replacePdfUrl(URL.createObjectURL(new Blob([new Uint8Array(bytes)], { type: "application/pdf" })));
+        setPreviewTrimmed(bulletsDropped);
+        setPreviewError(null);
+      } catch (e) {
+        if (!stale) setPreviewError(e instanceof Error ? e.message : "Could not build the PDF preview.");
+      } finally {
+        if (!stale) setPreviewBusy(false);
+      }
+    }, PREVIEW_DEBOUNCE_MS);
+    return () => { stale = true; clearTimeout(timer); };
+  }, [view, effectiveLatex]);
+
   function selectAllProfileEntries() {
     setSelExp(profile.experience.map((e) => e.id));
     setSelProj(profile.projects.map((p) => p.id));
@@ -687,8 +718,32 @@ export default function ResumeDetailPage() {
         <div className="flex min-h-0 flex-col gap-3">
           {view === "preview" && previewDoc ? (
             <>
-              <div className="text-sm font-semibold">Preview</div>
-              <JakeResumePreview profile={displayProfile} doc={previewDoc} />
+              <div className="flex flex-wrap items-baseline justify-between gap-2">
+                <div className="text-sm font-semibold">Preview</div>
+                <div className="text-xs text-muted" aria-live="polite">
+                  {previewBusy ? "Updating PDF…" : previewTrimmed > 0
+                    ? `${previewTrimmed} bullet${previewTrimmed === 1 ? "" : "s"} left out to fit one page`
+                    : pdfObjectUrl ? "Exactly what Download PDF gives you" : ""}
+                </div>
+              </div>
+              {pdfObjectUrl && !previewError ? (
+                <iframe
+                  title="Resume PDF preview"
+                  src={`${pdfObjectUrl}#view=FitH&toolbar=0`}
+                  className="h-[80vh] min-h-[520px] w-full rounded-md border border-border bg-white"
+                />
+              ) : (
+                <>
+                  <p className="text-xs text-muted">
+                    {previewError
+                      ? `The PDF preview failed (${previewError.split("\n")[0]}). Showing an approximate layout instead.`
+                      : "Building the PDF… this approximate layout is shown until it's ready."}
+                  </p>
+                  <div className="opacity-70">
+                    <JakeResumePreview profile={displayProfile} doc={previewDoc} highlightMetrics />
+                  </div>
+                </>
+              )}
             </>
           ) : null}
 

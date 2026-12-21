@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Tailr",
-  "version": "1.0.0",
+  "version": "1.5.2",
   "description": "Scrape job descriptions, optimize resumes/cover letters/essays, and autofill applications with AI.",
   "permissions": [
     "activeTab",
@@ -37,7 +37,9 @@
       "resources": [
         "sidebar/sidebar.html",
         "sidebar/sidebar.css",
-        "sidebar/sidebar.js"
+        "sidebar/sidebar.js",
+        "sidebar/keyword-engine.js",
+        "sidebar/answer-match.js"
       ],
       "matches": [
         "<all_urls>"

@@ -40,6 +40,20 @@ function GitHubMark() {
   );
 }
 
+/**
+ * Where to go after signing in. Only a path on this site: "//evil.com",
+ * "/\\evil.com" or "https://evil.com" would send a fresh login to another site.
+ */
+function safeNextPath(raw: string | null): string {
+  if (!raw || !raw.startsWith("/") || raw.startsWith("//") || raw.includes("\\")) return "/";
+  try {
+    const url = new URL(raw, "http://local.invalid");
+    return url.origin === "http://local.invalid" ? url.pathname + url.search + url.hash : "/";
+  } catch {
+    return "/";
+  }
+}
+
 export function AuthForm({
   mode,
   oauth,
@@ -49,7 +63,7 @@ export function AuthForm({
 }) {
   const router = useRouter();
   const params = useSearchParams();
-  const next = params.get("next") || "/";
+  const next = safeNextPath(params.get("next"));
 
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");

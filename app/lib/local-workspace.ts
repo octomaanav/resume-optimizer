@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { ProfileSchema, WorkspacePayloadSchema, defaultWorkspacePayload, type Profile, type WorkspacePatch, type WorkspacePayload } from "./document-schemas";
 import { mergeWorkspacePatch } from "./database/workspace-row";
+import { deviceKeySettings } from "./storage-policy";
 
 const SnapshotSchema = z.object({ version: z.literal(1), profile: ProfileSchema, workspace: WorkspacePayloadSchema });
 export type LocalSnapshot = z.infer<typeof SnapshotSchema>;
@@ -42,5 +43,5 @@ export const saveLocalProfile = (owner: string, profile: Profile) => access(owne
 export const patchLocalWorkspace = (owner: string, patch: WorkspacePatch) => access(owner, previous => ({ ...previous, workspace: mergeWorkspacePatch(previous.workspace, patch) }));
 export const replaceLocalWorkspace = (owner: string, snapshot: LocalSnapshot) => access(owner, () => snapshot);
 export const saveDeviceSettings = (owner: string, settings: WorkspacePayload["settings"]) => patchLocalWorkspace(owner, {
-  settings: { geminiApiKey: settings.geminiApiKey, groqApiKey: settings.groqApiKey },
+  settings: deviceKeySettings(settings),
 });

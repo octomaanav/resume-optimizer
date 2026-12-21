@@ -4,7 +4,7 @@
  * Injected into every page. Handles three jobs:
  *  1. TOGGLE_OVERLAY / HIDE_OVERLAY — show/hide the floating panel iframe.
  *  2. SCRAPE  — extract JD text + application form fields.
- *  3. AUTOFILL — inject AI-generated answers into matched fields.
+ *  3. AUTOFILL — write stored answers into the fields they belong to.
  */
 
 (() => {
@@ -39,10 +39,16 @@
       }
       return;
     }
+    if (message.type === "GET_OPTIONS") {
+      oneAtATime(() => readOptions(message))
+        .then((result) => sendResponse({ ok: true, ...result }))
+        .catch((e) => sendResponse({ error: String(e?.message || e) }));
+      return true;
+    }
     if (message.type === "AUTOFILL") {
-      autofill(message.answers)
-        .then(({ filled, skipped }) => sendResponse({ ok: true, filled, skipped }))
-        .catch(() => sendResponse({ ok: true, filled: 0, skipped: (message.answers || []).length }));
+      oneAtATime(() => autofill(message.answers))
+        .then((result) => sendResponse({ ok: true, ...result }))
+        .catch((e) => sendResponse({ error: String(e?.message || e) }));
       return true; // keep port open for async response
     }
     if (message.type === "ATTACH_RESUME_PDF") {
@@ -68,6 +74,7 @@
     try {
       const scraped = scrapePage();
       cachedScrape = scraped;
+      if (!isTopFrame && !scraped.fields.length) return;
       chrome.runtime.sendMessage({
         type: "AUTO_DETECTED",
         payload: scraped,
@@ -172,7 +179,7 @@ function createPill() {
     width: ${PILL_SIZE}px !important;
     height: ${PILL_SIZE}px !important;
     border-radius: 50% !important;
-    background: #7c3aed !important;
+    background: #176b5b !important;
     color: #ffffff !important;
     z-index: 2147483647 !important;
     box-shadow: 0 8px 24px rgba(0,0,0,0.22) !important;
@@ -191,7 +198,7 @@ function createPill() {
     user-select: none !important;
     touch-action: none !important;
   `;
-  pill.textContent = "R";
+  pill.innerHTML = `<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M5 7h14M5 12h10M5 17h7"/></svg>`;
 
   // Restore persisted position, if any.
   const saved = loadPillPosition();
@@ -305,14 +312,14 @@ function createOverlay() {
     top: 12px !important;
     right: 12px !important;
     bottom: auto !important;
-    width: 380px !important;
-    height: min(80vh, 720px) !important;
-    max-height: calc(100vh - 24px) !important;
+    width: 392px !important;
+    max-width: calc(100vw - 24px) !important;
+    height: min(calc(100vh - 24px), 820px) !important;
     z-index: 2147483647 !important;
-    box-shadow: 0 12px 40px rgba(0,0,0,0.22) !important;
+    box-shadow: 0 0 0 1px rgba(125,140,150,0.28), 0 16px 48px rgba(0,0,0,0.28) !important;
     background: transparent !important;
     border: none !important;
-    border-radius: 14px !important;
+    border-radius: 12px !important;
     overflow: hidden !important;
     display: block !important;
     pointer-events: auto !important;
@@ -435,11 +442,13 @@ function runAutoScrape() {
   // Skip noisy updates: must have at least one field OR non-trivial JD.
   const fieldCount = result.fields?.length || 0;
   const jdLen = (result.jd || "").length;
-  const resumeFileCount = result.resumeFileInputs?.length || 0;
+  const resumeFileCount = (result.resumeFileInputs?.length || 0) + (result.coverLetterFileInputs?.length || 0);
   if (fieldCount === 0 && jdLen < 200 && resumeFileCount === 0) return;
 
   // Skip if nothing changed since last broadcast.
-  const sig = `${fieldCount}::${jdLen}::${resumeFileCount}::${result.url}`;
+  // Steps of one application can have equally many fields, so compare labels too.
+  const frames = document.querySelectorAll("iframe[src]").length;
+  const sig = [result.fields.map((f) => `${f.selector}|${f.label}`).join(), jdLen, resumeFileCount, frames, result.url].join("::");
   if (cachedScrape && cachedScrape.__sig === sig) return;
 
   result.__sig = sig;
@@ -538,86 +547,161 @@ startAutoDetection();
 
 // ─── Scraping ───
 
+// Company career pages often embed the real form in a frame. Ads and widgets
+// are frames too, so a frame only counts when it looks like an application.
+const isTopFrame = window.top === window;
+
 function scrapePage() {
+  const fields = extractFormFields();
+  const relevant = isTopFrame || isKnownAts() || looksLikeApplicationPage() || fields.length >= 3;
   const result = {
-    jd: extractJobDescription(),
-    fields: extractFormFields(),
+    jd: relevant ? extractJobDescription() : "",
+    fields: relevant ? fields : [],
     resumeFileInputs: extractResumeFileInputs(),
+    coverLetterFileInputs: extractCoverLetterFileInputs(),
     url: location.href,
     title: document.title,
     site: detectSite(),
+    jobKey: getJobKey(),
   };
-  console.log("[Tailr] Scraped:", result);
   return result;
 }
 
-let persistentJdCache = "";
-let isFetchingRootJd = false;
+const JD_MAX_CHARS = 12000;
+const fetchedJobKeys = new Set(); // one attempt per posting, not one per DOM mutation
+const jdCache = new Map(); // job key → JD, for pages that block sessionStorage
 
+// Boards that identify the job by query string rather than by path.
+const JOB_ID_PARAMS = ["gh_jid", "jk", "vjk", "currentJobId", "jobId", "job_id", "jobid", "job", "reqId", "pid"];
+const initialJobKey = getJobKey();
+
+/** The posting's path, with any application-step suffix removed. */
+function getJobPath() {
+  return location.pathname.replace(/\/(application|apply|thanks)(\/.*)?$/i, "").replace(/\/+$/, "");
+}
+
+/** Identifies one posting, shared by its description and application pages. */
 function getJobKey() {
-  const cleanPath = location.pathname.replace(/\/application\b|\/apply\b|\/thanks\b/i, "");
-  return `${location.hostname}${cleanPath}`;
+  const params = new URLSearchParams(location.search);
+  const ids = JOB_ID_PARAMS.filter((p) => params.get(p)).map((p) => `${p}=${params.get(p)}`);
+  return `${location.hostname}${getJobPath()}${ids.length ? `?${ids.join("&")}` : ""}`;
 }
 
 function getRootJobUrl() {
-  const cleanPath = location.pathname.replace(/\/application\b|\/apply\b|\/thanks\b/i, "");
-  return `${location.origin}${cleanPath}`;
+  return `${location.origin}${getJobPath()}${location.search}`;
 }
 
 function saveJdToStorage(jdText) {
   if (!jdText || jdText.length < 250) return;
-  persistentJdCache = jdText;
+  const key = getJobKey();
+  jdCache.set(key, jdText);
   try {
-    const key = `ro_jd_${getJobKey()}`;
-    sessionStorage.setItem(key, jdText);
-    sessionStorage.setItem("ro_last_jd", jdText);
+    sessionStorage.setItem(`ro_jd_v2_${key}`, jdText);
   } catch {}
 }
 
+/** Only ever returns the JD saved for THIS posting, never the last one viewed. */
 function loadJdFromStorage() {
+  const key = getJobKey();
   try {
-    const key = `ro_jd_${getJobKey()}`;
-    const cached = sessionStorage.getItem(key) || sessionStorage.getItem("ro_last_jd");
-    if (cached && cached.length > 200) return cached;
+    const cached = sessionStorage.getItem(`ro_jd_v2_${key}`);
+    if (cached) return cached;
   } catch {}
-  return persistentJdCache;
+  return jdCache.get(key) || "";
+}
+
+const JD_SKIP_TAGS = new Set([
+  "SCRIPT", "STYLE", "NOSCRIPT", "TEMPLATE", "SVG", "FORM", "INPUT", "TEXTAREA", "SELECT", "BUTTON", "NAV", "FOOTER", "IFRAME",
+]);
+const JD_BLOCK_TAGS = new Set([
+  "P", "DIV", "LI", "UL", "OL", "H1", "H2", "H3", "H4", "H5", "H6", "SECTION", "ARTICLE", "HEADER", "TR", "TABLE", "DT", "DD", "BLOCKQUOTE", "PRE", "MAIN",
+]);
+
+/**
+ * Text of a node with its line structure kept. `innerText` on a detached node
+ * is just `textContent`: it glues blocks together ("PythonReact") and loses the
+ * headings that separate requirements from the company blurb.
+ */
+function blockText(root) {
+  let out = "";
+  const walk = (node) => {
+    if (node.nodeType === Node.TEXT_NODE) {
+      out += node.nodeValue;
+      return;
+    }
+    if (node.nodeType !== Node.ELEMENT_NODE && node.nodeType !== Node.DOCUMENT_FRAGMENT_NODE) return;
+    const tag = (node.tagName || "").toUpperCase();
+    if (JD_SKIP_TAGS.has(tag)) return;
+    if (tag === "BR") {
+      out += "\n";
+      return;
+    }
+    const block = JD_BLOCK_TAGS.has(tag);
+    if (/^H[1-6]$/.test(tag)) out += "\n\n";
+    else if (block && !/\n\s*$/.test(out)) out += "\n";
+    node.childNodes.forEach(walk);
+    if (block && !/\n\s*$/.test(out)) out += "\n";
+  };
+  walk(root);
+  return out
+    .replace(/[ \t ]+/g, " ")
+    .replace(/ *\n */g, "\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+}
+
+/** Plain text from an HTML string, including entity-escaped HTML (Greenhouse). */
+function htmlToText(html) {
+  let source = String(html || "");
+  for (let i = 0; i < 2; i++) {
+    const doc = new DOMParser().parseFromString(source, "text/html");
+    const isMarkup = /<[a-z][^>]*>/i.test(source);
+    const text = isMarkup ? blockText(doc.body) : doc.body.textContent || "";
+    // Decoding may reveal another layer of markup; go round once more if so.
+    if (!/<\/?(p|div|ul|li|br|h\d|strong|span)\b[^>]*>/i.test(text)) {
+      return (isMarkup ? text : text.trim());
+    }
+    source = text;
+  }
+  return source.replace(/<[^>]+>/g, " ").trim();
+}
+
+/** Longest description-like string anywhere in a JSON blob. */
+function longestDescription(data) {
+  let best = "";
+  const visit = (node, depth) => {
+    if (!node || typeof node !== "object" || depth > 14) return;
+    for (const [key, value] of Object.entries(node)) {
+      if (typeof value === "string") {
+        if (/^(job)?(description|content)(html|plain|body)?$/i.test(key) && value.length > best.length) best = value;
+      } else {
+        visit(value, depth + 1);
+      }
+    }
+  };
+  visit(data, 0);
+  return best;
 }
 
 /** Extract JD directly from embedded JSON script tags (Next.js __NEXT_DATA__, JSON-LD, etc.) */
-function extractJdFromScriptTags() {
+function extractJdFromScriptTags(doc = document) {
+  // 1. Schema.org JobPosting: explicitly the job, so prefer it.
+  for (const script of doc.querySelectorAll('script[type="application/ld+json"]')) {
+    try {
+      const data = JSON.parse(script.textContent);
+      const nodes = [data, data?.["@graph"]].flat().filter(Boolean);
+      const posting = nodes.find((n) => [n["@type"]].flat().includes("JobPosting"));
+      const text = htmlToText(posting?.description);
+      if (text.length > 150) return truncate(text, JD_MAX_CHARS);
+    } catch {
+      // malformed JSON-LD is common; try the next one
+    }
+  }
+  // 2. Next.js page data.
   try {
-    // 1. Next.js data script (Ashby, Greenhouse Next apps)
-    const nextDataEl = document.getElementById("__NEXT_DATA__");
-    if (nextDataEl) {
-      const jsonStr = nextDataEl.textContent || "";
-      if (jsonStr.includes("description") || jsonStr.includes("jobPosting")) {
-        const matches = jsonStr.match(/"description(?:Html|Plain)?":"([^"]{200,12000})"/i);
-        if (matches && matches[1]) {
-          const cleanText = matches[1]
-            .replace(/\\n/g, "\n")
-            .replace(/\\r/g, "")
-            .replace(/\\"/g, '"')
-            .replace(/\\t/g, " ")
-            .replace(/<[^>]+>/g, " ");
-          if (cleanText.trim().length > 150) {
-            return truncate(cleanText.trim(), 8000);
-          }
-        }
-      }
-    }
-
-    // 2. Schema.org JobPosting JSON-LD
-    const jsonLdScripts = document.querySelectorAll('script[type="application/ld+json"]');
-    for (const script of jsonLdScripts) {
-      try {
-        const data = JSON.parse(script.textContent);
-        const obj = Array.isArray(data) ? data.find((x) => x && x["@type"] === "JobPosting") : (data && data["@type"] === "JobPosting" ? data : null);
-        if (obj && obj.description) {
-          const cleanText = String(obj.description).replace(/<[^>]+>/g, " ").trim();
-          if (cleanText.length > 150) return truncate(cleanText, 8000);
-        }
-      } catch {}
-    }
+    const raw = doc.getElementById("__NEXT_DATA__")?.textContent;
+    const text = raw ? htmlToText(longestDescription(JSON.parse(raw))) : "";
+    if (text.length > 150) return truncate(text, JD_MAX_CHARS);
   } catch {}
   return "";
 }
@@ -625,112 +709,84 @@ function extractJdFromScriptTags() {
 /** Background fetch root job posting HTML if viewing /application directly */
 function fetchRootJdBackground() {
   const rootUrl = getRootJobUrl();
-  if (isFetchingRootJd || !rootUrl || rootUrl === location.href) return;
-  isFetchingRootJd = true;
+  const requestedFor = getJobKey();
+  if (fetchedJobKeys.has(requestedFor) || rootUrl === location.href.split("#")[0]) return;
+  fetchedJobKeys.add(requestedFor);
 
   fetch(rootUrl, { credentials: "same-origin" })
-    .then((res) => res.text())
+    .then((res) => (res.ok ? res.text() : ""))
     .then((html) => {
+      if (!html || getJobKey() !== requestedFor) return; // navigated away meanwhile
       const doc = new DOMParser().parseFromString(html, "text/html");
-      let text = "";
-      const nextScript = doc.getElementById("__NEXT_DATA__");
-      if (nextScript) {
-        const jsonStr = nextScript.textContent || "";
-        const matches = jsonStr.match(/"description(?:Html|Plain)?":"([^"]{200,12000})"/i);
-        if (matches && matches[1]) {
-          text = matches[1].replace(/\\n/g, "\n").replace(/\\"/g, '"').replace(/<[^>]+>/g, " ");
-        }
-      }
-      if (!text || text.length < 150) {
-        const descEl = doc.querySelector('[class*="_description_"], [class*="description"], .job-post-container, .posting-description, main');
-        if (descEl) {
-          text = descEl.innerText.trim();
-        }
-      }
-      if (text && text.length > 150) {
-        const truncated = truncate(text.trim(), 8000);
-        saveJdToStorage(truncated);
-        scheduleAutoScrape(100);
-      }
+      const text = extractJdFromScriptTags(doc) || extractJdFromDom(doc);
+      if (text.length < 250) return;
+      saveJdToStorage(text);
+      scheduleAutoScrape(100);
     })
-    .catch(() => {})
-    .finally(() => {
-      isFetchingRootJd = false;
-    });
+    .catch(() => {});
+}
+
+// Specific containers first; the generic class match is a last resort.
+const JD_SELECTORS = [
+  '[data-automation-id="jobPostingDescription"]',
+  '[data-automation-id="jobPostingDescriptionText"]',
+  '[data-automation-id="job-posting-details"]',
+  ".jobs-description__content",
+  ".jobs-box__html-content",
+  "#jobDescriptionText",
+  ".jobsearch-jobDescriptionText",
+  ".job__description",
+  ".job-post-container",
+  ".posting-description",
+  ".posting-body",
+  ".posting-page .content",
+  "#content .posting-headline ~ div",
+  ".job-description",
+  "[data-job-description]",
+  '[id*="job-description"]',
+  '[id*="jobDescription"]',
+  '[class*="jobDescription"]',
+  '[class*="_description_"]',
+  '[class*="JobPosting"]',
+  'article[class*="job"]',
+  '[class*="job-detail"]',
+  '[class*="jobDetail"]',
+  '[class*="description"]',
+  '[class*="ashby"]',
+];
+
+function extractJdFromDom(doc = document) {
+  for (const sel of JD_SELECTORS) {
+    // Lever splits a posting across sibling blocks, so take every outermost match.
+    const matches = Array.from(doc.querySelectorAll(sel));
+    const outer = matches.filter((el) => !matches.some((o) => o !== el && o.contains(el)));
+    const text = outer.map(blockText).filter(Boolean).join("\n\n");
+    if (text.length >= 250) return truncate(text, JD_MAX_CHARS);
+  }
+  return "";
 }
 
 /**
- * Extract the job description text from the page.
- * Uses 4-level recovery: session cache -> embedded script tags (__NEXT_DATA__) -> DOM scan -> root URL fetch.
+ * Extract the job description text from the page: embedded data, then the DOM,
+ * then whatever was saved for this posting, then a fetch of the posting itself.
  */
 function extractJobDescription() {
-  const isAppPath = /\/(application|apply|submission)\b/i.test(location.pathname) || location.hash.includes("app");
+  const isAppPath = /\/(application|apply|submission)\b/i.test(location.pathname);
   const stored = loadJdFromStorage();
 
-  // 1. If stored session JD exists (>= 250 chars), use it immediately
-  if (stored && stored.length >= 250) {
-    return stored;
+  // A single-page app keeps the first job's script tags after navigating, so
+  // they only describe the posting the page was loaded on.
+  const scriptJd = getJobKey() === initialJobKey ? extractJdFromScriptTags() : "";
+  // On an application step, "description" blocks are usually field help text.
+  const found = scriptJd || (isAppPath && stored ? "" : extractJdFromDom());
+
+  if (found.length >= 250 && found.length >= stored.length * 0.6) {
+    saveJdToStorage(found);
+    return found;
   }
-
-  // 2. Extract directly from embedded script tags (__NEXT_DATA__ / JSON-LD)
-  const scriptJd = extractJdFromScriptTags();
-  if (scriptJd && scriptJd.length >= 200) {
-    saveJdToStorage(scriptJd);
-    return scriptJd;
-  }
-
-  // 3. Scan DOM containers for job posting text
-  const siteSelectors = [
-    '[class*="_description_"]',
-    '[class*="description"]',
-    '[class*="JobPosting"]',
-    '[class*="jobDescription"]',
-    '[class*="ashby"]',
-    ".job-post-container",
-    "#content .posting-headline ~ div",
-    ".posting-body",
-    ".posting-description",
-    ".posting-header",
-    '[data-automation-id="jobPostingDescription"]',
-    '[data-automation-id="jobPostingDescriptionText"]',
-    '[data-automation-id="job-posting-details"]',
-    ".jobs-description__content",
-    ".jobs-box__html-content",
-    "#jobDescriptionText",
-    ".jobsearch-jobDescriptionText",
-    ".job-description",
-    '[data-job-description]',
-    'article[class*="job"]',
-    '[class*="job-detail"]',
-    '[class*="jobDetail"]',
-    '[id*="job-description"]',
-    '[id*="jobDescription"]',
-  ];
-
-  for (const sel of siteSelectors) {
-    try {
-      const el = document.querySelector(sel);
-      if (el) {
-        const clone = el.cloneNode(true);
-        clone.querySelectorAll("form, input, textarea, select, button, nav, header, footer").forEach((node) => node.remove());
-        const text = clone.innerText.trim();
-        if (text.length >= 250) {
-          const truncated = truncate(text, 8000);
-          saveJdToStorage(truncated);
-          return truncated;
-        }
-      }
-    } catch {
-      // skip
-    }
-  }
-
-  // 4. If on an application subpage and no JD found yet, trigger background fetch of root posting URL
-  if (isAppPath) {
-    fetchRootJdBackground();
-  }
-
-  return stored || "";
+  if (stored) return stored;
+  if (isAppPath) fetchRootJdBackground();
+  return found;
 }
 
 /**
@@ -740,417 +796,302 @@ function extractJobDescription() {
  */
 // Labels that are basic PII / navigation, skipped during the wide ATS fallback
 // scan (but kept when scanning an explicit, trusted question container).
-function isPiiOrNavLabel(label) {
-  return /^(first name|last name|full name|middle name|preferred name|name|email|e-mail|phone|mobile|address|street|city|state|province|zip|postal|country|search|date of birth)\b/i.test(
-    (label || "").trim()
-  );
-}
+// ─── Finding the questions ───────────────────────────────────────────────────
 
-/**
- * Dynamically extract question field options from page JSON script tags (__NEXT_DATA__ / window JSON)
- * by matching key words of the question title. Zero hardcoded strings.
- */
-function extractOptionsFromPageJson(fieldLabel) {
-  if (!fieldLabel || fieldLabel.length < 3) return [];
-  try {
-    const nextDataEl = document.getElementById("__NEXT_DATA__");
-    if (!nextDataEl) return [];
-    const jsonStr = nextDataEl.textContent || "";
-    if (!jsonStr) return [];
-
-    const STOP = new Set([
-      "us", "usa", "candidates", "only", "please", "select", "one", "indicate",
-      "outlined", "the", "and", "you", "your", "are", "have", "with", "for", "in"
-    ]);
-    const getWords = (s) =>
-      String(s || "")
-        .toLowerCase()
-        .replace(/[^a-z0-9\s]/g, " ")
-        .split(/\s+/)
-        .filter((w) => w.length >= 3 && !STOP.has(w));
-
-    const targetWords = getWords(fieldLabel);
-    if (!targetWords.length) return [];
-
-    const jsonParsed = JSON.parse(jsonStr);
-    let foundOptions = [];
-
-    const findInObj = (obj) => {
-      if (!obj || typeof obj !== "object" || foundOptions.length > 0) return;
-      if (Array.isArray(obj)) {
-        for (const item of obj) findInObj(item);
-        return;
-      }
-
-      const rawOpts = obj.options || obj.selectableValues || obj.choices || obj.values || obj.items || obj.fieldOptions;
-      if (Array.isArray(rawOpts) && rawOpts.length >= 2) {
-        const title = String(obj.title || obj.label || obj.name || obj.prompt || obj.question || "").toLowerCase();
-        const objWords = new Set(getWords(title));
-
-        const overlap = targetWords.filter((w) => objWords.has(w)).length;
-        const matchRatio = overlap / Math.max(1, targetWords.length);
-
-        if (overlap >= 2 || (targetWords.length === 1 && overlap === 1) || matchRatio >= 0.35) {
-          const list = rawOpts
-            .map((opt) => (typeof opt === "string" ? opt : (opt?.label || opt?.text || opt?.value || opt?.title || "")))
-            .map((s) => String(s).trim())
-            .filter((s) => s && !isPlaceholderText(s) && s.length < 250);
-          if (list.length >= 2) {
-            foundOptions = list;
-            return;
-          }
-        }
-      }
-
-      for (const k of Object.keys(obj)) {
-        findInObj(obj[k]);
-      }
-    };
-
-    findInObj(jsonParsed);
-    if (foundOptions.length >= 2) return Array.from(new Set(foundOptions)).slice(0, 25);
-  } catch {}
-  return [];
-}
-
-/**
- * Get immediate field container for an input element, preventing over-climbing to
- * parent containers that hold multiple different question fields.
- */
 const CHOICE_SEL =
   'input[type="radio"], input[type="checkbox"], [role="radio"], [role="checkbox"]';
+const CONTROL_SEL =
+  'textarea, select, input, [contenteditable="true"], [contenteditable=""], [role="textbox"], [role="combobox"], [role="spinbutton"], ' +
+  'button[aria-haspopup="listbox"], [data-uxi-widget-type="selectinput"], [role="radio"], [role="checkbox"]';
+
+// Never answered from stored text: uploads, buttons, secrets, site search.
+const SKIP_INPUT_TYPES = new Set(["hidden", "file", "submit", "button", "image", "reset", "password", "search", "range", "color"]);
+const SKIP_REGION_SEL = [
+  "nav", "footer", '[role="search"]', '[role="listbox"]', '[aria-hidden="true"]',
+  '[id*="cookie" i]', '[class*="cookie" i]', '[id*="onetrust" i]', ".iti__dropdown-content", ".grecaptcha-badge",
+].join(", ");
+
+// Wrappers that hold exactly one question on the boards that mark them.
+const ENTRY_SEL = "[data-field-path], [data-field-entry-id], [class*='_fieldEntry_'], [data-automation-id^='formField']";
+const CHOICE_WRAPPER_SEL = `fieldset, [role='radiogroup'], [role='group'], ${ENTRY_SEL}`;
+const LABEL_SEL = "label, legend, h1, h2, h3, h4, h5, h6, [class*='label'], [class*='question'], [class*='title'], [class*='heading']";
 
 // Values a widget uses as its own default rather than as a real answer.
 const NOISE_VALUES = new Set(["on", "off", "true", "false", "value"]);
 
-// Wrappers that hold exactly one question (label + its control(s)).
-const FIELD_CONTAINER_SEL = [
-  "[data-field-path]",
-  "[data-field-entry-id]",
-  "fieldset",
-  "[role='radiogroup']",
-  "[role='group']",
-  "[class*='_fieldEntry_']",
-  "[class*='ashby-application-form-field-entry']",
-  "[class*='form-group']",
-  "[class*='formGroup']",
-  "[data-automation-id^='formField']",
-].join(", ");
+const isEditable = (el) => ["true", ""].includes(el?.getAttribute?.("contenteditable"));
+const selectControl = (el) => el?.closest?.('[class*="select__control"]') || null;
 
-/** The single-question wrapper `el` lives in, if any. */
-function getFieldContainer(el) {
-  return el?.closest?.(FIELD_CONTAINER_SEL) || null;
+/** A control the applicant can see and answer. */
+function isAskable(el) {
+  if (el.disabled || el.closest(SKIP_REGION_SEL)) return false;
+  if (el.tagName === "INPUT" && SKIP_INPUT_TYPES.has(el.type)) return false;
+  if (el.readOnly && !isDropdown(el)) return false;
+  if (isChoiceInput(el)) return isChoiceVisible(el);
+  // Read-only rich text is marked up as a text box too.
+  if (!el.matches("input, textarea, select, button") && !isDropdown(el) && !el.isContentEditable && !el.querySelector("input")) return false;
+  return isVisible(selectControl(el) || el);
 }
 
-function countChoiceInputsByName(name) {
-  if (!name) return 0;
-  try {
-    return document.querySelectorAll(`input${safeAttrSelector("name", name)}`).length;
-  } catch {
-    return 0;
-  }
-}
-
-/**
- * Identify the choice group an option belongs to, plus a stable selector for it.
- *
- * `name` groups radios, but Ashby names each checkbox after its own option text
- * ("East Asian", "South Asian", …), so there `name` identifies one option rather
- * than the group — fall back to the field container whenever it holds more.
- */
-function getChoiceGroupRef(el) {
-  const container = getFieldContainer(el);
-  const name = el.getAttribute?.("name") || "";
-  const byName = countChoiceInputsByName(name);
-  const byContainer = container ? container.querySelectorAll(CHOICE_SEL).length : 0;
-
-  if (container && byContainer > byName) {
-    const selector = getUniqueSelector(container);
-    return { key: `container:${selector}`, selector, container };
-  }
-  if (name && byName > 0) {
-    return { key: `name:${name}`, selector: `input${safeAttrSelector("name", name)}`, container };
-  }
-  const selector = getUniqueSelector(el);
-  return { key: `input:${selector}`, selector, container };
-}
-
-/** Every option belonging to the same choice group as `el`. */
-function getChoiceGroupInputs(el) {
-  const name = el.getAttribute?.("name") || "";
-  if (name) {
-    let byName = [];
-    try {
-      byName = Array.from(document.querySelectorAll(`input${safeAttrSelector("name", name)}`));
-    } catch {
-      byName = [];
-    }
-    if (byName.length > 1) return byName;
-  }
-
-  const container = getFieldContainer(el);
-  if (container) {
-    const inputs = Array.from(container.querySelectorAll(CHOICE_SEL));
-    if (inputs.length) return inputs;
-  }
-  return [el];
-}
-
-/**
- * Stable per-question key, so two scan passes describing the same field with
- * different selectors (id vs name vs container) collapse into one entry.
- * Returns null when the wrapper holds more than one question.
- */
-function getQuestionKey(el) {
-  const container = getFieldContainer(el);
-  if (!container) return null;
-  const controls = container.querySelectorAll(
-    'textarea, select, input:not([type="hidden"]):not([type="radio"]):not([type="checkbox"]), [role="combobox"], [role="textbox"]'
+/** Custom dropdowns and typeaheads: react-select, Workday buttons, ARIA comboboxes. */
+function isDropdown(el) {
+  if (el.tagName === "SELECT" || el.tagName === "TEXTAREA") return false;
+  if (selectControl(el)) return true;
+  const role = (el.getAttribute("role") || "").toLowerCase();
+  const popup = el.getAttribute("aria-haspopup");
+  const autocomplete = el.getAttribute("aria-autocomplete");
+  return (
+    role === "combobox" || role === "listbox" || (popup && popup !== "false") ||
+    (autocomplete && autocomplete !== "none") || el.getAttribute("data-uxi-widget-type") === "selectinput"
   );
-  const choices = container.querySelectorAll(CHOICE_SEL);
-  if (controls.length > 1) return null;
-  if (controls.length === 1 && choices.length > 0) return null;
-  // A wrapper holding two independent choice groups holds two questions.
-  if (choices.length > 1) {
-    const groups = new Set(Array.from(choices, (c) => getChoiceGroupRef(c).key));
-    if (groups.size > 1) return null;
-  }
-  return getUniqueSelector(container);
-}
-
-function getImmediateFieldContainer(inputEl) {
-  let curr = inputEl.parentElement;
-  while (curr && curr !== document.body && curr.tagName !== "FORM") {
-    const isFieldBlock = curr.matches(
-      "fieldset, [role='radiogroup'], [class*='_field_'], [class*='field'], [class*='question'], [class*='form-group'], [class*='formGroup']"
-    );
-    if (isFieldBlock) {
-      const otherInputs = curr.querySelectorAll("textarea, select, [role='textbox']");
-      if (otherInputs.length <= 1) {
-        return curr;
-      }
-    }
-    curr = curr.parentElement;
-  }
-  return inputEl.parentElement;
 }
 
 /**
- * Extract available option choices for a field dynamically from DOM or page JSON.
- * No hardcoded preset strings.
+ * Every question on the page, once each, in page order:
+ * { el, kind, label, options: [{ el, text }] }
+ * kind: text | select | dropdown | choice (pick one) | multi (pick several) | checkbox
  */
-function getFieldOptions(inputEl, explicitWrapper, fieldLabel = "") {
-  // Plain text controls have no choices. Scanning their enclosing form can
-  // misclassify unrelated consent labels or the Submit button as options.
-  if (inputEl?.tagName === "TEXTAREA" ||
-      (inputEl?.tagName === "INPUT" && !["radio", "checkbox"].includes(inputEl.type) &&
-        inputEl.getAttribute("role") !== "combobox" && !inputEl.hasAttribute("aria-haspopup"))) return [];
-  // 1. Try dynamic JSON extraction first (Ashby & Greenhouse embed full choice definitions in page JSON)
-  const jsonOptions = extractOptionsFromPageJson(fieldLabel);
+function collectQuestions() {
+  const questions = [];
+  const claimed = new Set();
+  for (const el of document.querySelectorAll(CONTROL_SEL)) {
+    if (claimed.has(el) || !isAskable(el)) continue;
+    // An ARIA wrapper and the input inside it are one control.
+    if (el.parentElement?.closest('[role="combobox"], button[aria-haspopup="listbox"]')) continue;
 
-  // 2. Native <select>
-  if (inputEl && inputEl.tagName === "SELECT") {
-    const options = [];
-    Array.from(inputEl.options).forEach((opt) => {
-      const txt = (opt.text || opt.value || "").trim();
-      if (txt && !isPlaceholderText(txt) && txt.length < 300) {
-        options.push(txt);
-      }
-    });
-    const selectOpts = Array.from(new Set(options));
-    if (selectOpts.length >= (jsonOptions.length || 2)) return selectOpts.slice(0, 25);
-  }
-
-  // 3. Immediate field wrapper container choice scan
-  const domOptions = [];
-  if (inputEl) {
-    const wrapper = explicitWrapper || getImmediateFieldContainer(inputEl);
-    if (wrapper) {
-      const heading = wrapper.querySelector(
-        "legend, h1, h2, h3, h4, [class*='question-label'], [class*='application-label'], [class*='label'], [class*='title'], [class*='heading']"
-      );
-
-      const items = wrapper.querySelectorAll(
-        'input[type="radio"], input[type="checkbox"], [role="radio"], [role="checkbox"], [role="option"], button, [class*="_option_"]'
-      );
-
-      for (const item of items) {
-        if (heading && heading.contains(item)) continue;
-
-        let txt = "";
-        if (item.tagName === "INPUT") {
-          txt = getChoiceOptionLabel(item);
-        } else {
-          const clone = item.cloneNode(true);
-          clone.querySelectorAll("input, select, textarea, svg").forEach((c) => c.remove());
-          txt = (clone.innerText || item.getAttribute("aria-label") || item.getAttribute("title") || "").trim();
-        }
-        if (
-          txt &&
-          !isPlaceholderText(txt) &&
-          !NOISE_VALUES.has(txt.toLowerCase()) &&
-          txt.length < 250
-        ) {
-          domOptions.push(txt);
-        }
-      }
+    let question;
+    if (isChoiceInput(el)) {
+      question = choiceQuestion(el);
+      for (const c of question.claims) claimed.add(c);
+    } else {
+      const kind = el.tagName === "SELECT" ? "select" : isDropdown(el) ? "dropdown" : "text";
+      const options = kind === "select"
+        ? Array.from(el.options).filter((o) => !o.disabled && !isPlaceholderText(o.text)).map((o) => ({ el: o, text: o.text.trim() }))
+        : [];
+      question = { el, kind, options, label: getFieldLabel(el) };
     }
+    if (question.label) questions.push(question);
   }
-
-  const uniqueDom = Array.from(new Set(domOptions));
-
-  // If JSON extraction found more choices than partial DOM buttons (e.g. 4 choices vs 2 partial buttons), use JSON!
-  if (jsonOptions.length > uniqueDom.length) {
-    return jsonOptions;
-  }
-  if (uniqueDom.length >= 2) {
-    return uniqueDom.slice(0, 25);
-  }
-
-  return jsonOptions.slice(0, 25);
+  return questions;
 }
 
-function extractQuestionsFromContainers(roots, seen, opts = {}) {
-  const { filterPii = false } = opts;
-  const fields = [];
+/** The radio, checkbox or yes/no-button question that `el` belongs to. */
+function choiceQuestion(el) {
+  const wrapper = el.closest(CHOICE_WRAPPER_SEL);
 
-  for (const root of roots) {
-    // 1. Text-like inputs + selects + custom dropdowns
-    const inputs = root.querySelectorAll(
-      'textarea, input[type="text"], input[type="search"], input[type="url"], input[type="tel"], input[type="email"], input[type="number"], input:not([type]), div[contenteditable="true"], div[contenteditable=""], [role="textbox"], [role="combobox"], [role="spinbutton"], select, button[aria-haspopup="listbox"], [data-automation-id="selectinput"], [data-uxi-widget-type="selectinput"]'
-    );
-
-    for (const input of inputs) {
-      if (!isVisible(input)) continue;
-
-      const label = getFieldLabel(input);
-      if (!label || label.length < 3) continue;
-      if (filterPii && isPiiOrNavLabel(label)) continue;
-
-      const selector = getUniqueSelector(input);
-      if (seen.has(selector)) continue;
-      seen.add(selector);
-
-      fields.push({
-        label: label.slice(0, 400),
-        selector,
-        tagName: input.tagName.toLowerCase(),
-        inputType: input.type || "",
-        maxChars: input.maxLength > 0 ? input.maxLength : 0,
-        questionKey: getQuestionKey(input),
-        currentValue: (input.value || input.innerText || "").trim(),
-        isContentEditable:
-          input.getAttribute?.("contenteditable") === "true" ||
-          input.getAttribute?.("contenteditable") === "",
-        options: getFieldOptions(input, null, label),
-      });
-    }
-
-    // 2. Choice / Radio / Checkbox / Option groups (EEOC, Demographics, Agreements, Visa, Country, etc.)
-    const choiceInputs = root.querySelectorAll(
-      'input[type="radio"], input[type="checkbox"], [role="radio"], [role="checkbox"], [role="option"]'
-    );
-    const choiceGroups = new Map();
-
-    for (const r of choiceInputs) {
-      // Ashby/Greenhouse hide the real input behind a styled span, so judge
-      // visibility by the on-screen stand-in rather than the input itself.
-      if (!isChoiceVisible(r)) continue;
-
-      const ref = getChoiceGroupRef(r);
-      if (!choiceGroups.has(ref.key)) {
-        choiceGroups.set(ref.key, { firstInput: r, wrapper: ref.container, selector: ref.selector });
-      }
-    }
-
-    for (const [, { firstInput, wrapper, selector }] of choiceGroups) {
-      const label = getGroupLabel(firstInput);
-      if (!label || label.length < 3) continue;
-      if (seen.has(selector)) continue;
-      seen.add(selector);
-
-      fields.push({
-        label: label.slice(0, 400),
-        selector,
-        questionKey: getQuestionKey(firstInput),
-        currentValue: "",
-        isContentEditable: false,
-        options: getFieldOptions(firstInput, wrapper, label),
-      });
-    }
-
-    // 3. Field Wrapper Sweep (detects EEOC, Demographics, and Custom Section blocks)
-    const wrappers = root.querySelectorAll(
-      "fieldset, [role='radiogroup'], [role='group'], div[class*='_field_'], div[class*='_question_'], div[class*='_container_'], div[class*='field'], div[class*='question'], div[class*='form-group'], div[class*='formGroup']"
-    );
-
-    for (const wrapper of wrappers) {
-      if (!isVisible(wrapper)) continue;
-      const heading = wrapper.querySelector(
-        "legend, h1, h2, h3, h4, [class*='question-label'], [class*='application-label'], [class*='label'], [class*='title'], [class*='heading'], label"
-      );
-      if (!heading) continue;
-      const clone = heading.cloneNode(true);
-      clone.querySelectorAll("input, select, textarea, button").forEach((c) => c.remove());
-      const label = clone.innerText?.trim();
-      if (!label || label.length < 3 || isPlaceholderText(label)) continue;
-      if (filterPii && isPiiOrNavLabel(label)) continue;
-
-      // Find primary input inside wrapper
-      const targetInput = wrapper.querySelector(
-        'textarea, input, select, [role="combobox"], [role="radio"], [role="checkbox"], [role="option"], button'
-      );
-      if (!targetInput) continue;
-
-      // Choice groups get the group's own selector, so this pass collapses into
-      // the one above rather than describing the same question a second way.
-      const selector = isChoiceInput(targetInput)
-        ? getChoiceGroupRef(targetInput).selector
-        : getUniqueSelector(targetInput);
-
-      if (seen.has(selector)) continue;
-      seen.add(selector);
-
-      fields.push({
-        label: label.slice(0, 400),
-        selector,
-        questionKey: getQuestionKey(targetInput),
-        currentValue: (targetInput.value || targetInput.innerText || "").trim(),
-        isContentEditable:
-          targetInput.getAttribute?.("contenteditable") === "true" ||
-          targetInput.getAttribute?.("contenteditable") === "",
-        options: getFieldOptions(targetInput, wrapper, label),
-      });
-    }
+  // Ashby's yes/no: two buttons, plus a checkbox that only mirrors them.
+  const buttons = Array.from(el.parentElement?.querySelectorAll(":scope > button, :scope > [role='button']") || []).filter(isVisible);
+  if (buttons.length >= 2) {
+    const options = buttons.map((b) => ({ el: b, text: b.innerText.trim() }));
+    return { el, kind: "choice", options, claims: [el], label: getGroupLabel([el, ...buttons], []) };
   }
 
-  return fields;
+  const isRadio = el.type === "radio" || el.getAttribute("role") === "radio";
+  const name = el.getAttribute("name");
+  const scope = el.form || document;
+  let inputs = name ? Array.from(scope.querySelectorAll(`input${safeAttrSelector("name", name)}`)).filter((i) => i.type === el.type) : [];
+  if (inputs.length < 2) {
+    // Some boards name each checkbox after its own option; the wrapper groups them.
+    const near = wrapper ? Array.from(wrapper.querySelectorAll(CHOICE_SEL)).filter((i) => (i.type === "radio" || i.getAttribute("role") === "radio") === isRadio) : [];
+    const otherControls = wrapper ? Array.from(wrapper.querySelectorAll("textarea, select, input")).filter((i) => !isChoiceInput(i) && isAskable(i)) : [];
+    inputs = near.length > 1 && otherControls.length <= 1 ? near : [el];
+  }
+
+  const options = inputs.filter(isChoiceVisible).map((i) => ({ el: i, text: cleanLabel(getChoiceOptionLabel(i)) }));
+  const texts = options.map((o) => o.text);
+  if (inputs.length === 1 && !isRadio) {
+    // A lone tick box: "I agree to the privacy policy" is itself the question.
+    const own = texts[0] || "";
+    const heading = own.length > 20 ? "" : getGroupLabel(inputs, texts);
+    return { el, kind: "checkbox", options, claims: inputs, label: heading || own };
+  }
+  return { el: inputs[0], kind: isRadio ? "choice" : "multi", options, claims: inputs, label: getGroupLabel(inputs, texts) };
+}
+
+/** What the applicant has already answered, or "" for an untouched question. */
+function currentAnswer({ el, kind, options }) {
+  if (kind === "select") {
+    const opt = el.selectedOptions[0];
+    // The browser preselects the first option; that isn't an answer.
+    return !opt || isPlaceholderText(opt.text) || (el.selectedIndex === 0 && !opt.defaultSelected) ? "" : opt.text.trim();
+  }
+  if (kind === "choice" || kind === "multi" || kind === "checkbox") return options.filter((o) => isChosen(o.el)).map((o) => o.text || "Yes").join(", ");
+  const control = selectControl(el);
+  if (control) {
+    return Array.from(control.querySelectorAll('[class*="single-value"], [class*="singleValue"], [class*="multi-value__label"]')).map((v) => v.innerText.trim()).join(", ");
+  }
+  const value = (el.tagName === "INPUT" || el.tagName === "TEXTAREA" ? el.value : el.innerText || "").trim();
+  if (kind === "dropdown" && el.tagName !== "INPUT" && isPlaceholderText(value)) return "";
+  return /^\+\d{0,3}$/.test(value) ? "" : value; // a phone box showing only its country code
+}
+
+const isChosen = (el) => Boolean(el.checked) || el.getAttribute("aria-checked") === "true" || el.getAttribute("aria-pressed") === "true";
+
+const MAX_OPTIONS = 400; // every country, and then some
+
+function extractFormFields() {
+  return collectQuestions().map((q) => ({
+    label: q.label.slice(0, 400),
+    selector: questionSelector(q),
+    kind: q.kind,
+    tagName: q.el.tagName.toLowerCase(),
+    maxChars: q.kind === "text" ? getFieldLimit(q.el, q.label).maxChars : 0,
+    currentValue: currentAnswer(q),
+    options: q.options.map((o) => o.text).filter(Boolean).slice(0, MAX_OPTIONS),
+  }));
+}
+
+/** A selector that resolves to this question's control and nothing else. */
+function questionSelector({ el }) {
+  const selector = getUniqueSelector(el);
+  if (selectorResolvesTo(selector, el)) return selector;
+  if (!el.dataset.tailrField) el.dataset.tailrField = Math.random().toString(36).slice(2, 10);
+  return safeAttrSelector("data-tailr-field", el.dataset.tailrField);
+}
+
+// ─── Labels ──────────────────────────────────────────────────────────────────
+
+const cleanLabel = (s) =>
+  String(s || "").replace(/ /g, " ").replace(/[ \t]+/g, " ").replace(/\s*\n\s*/g, "\n").replace(/[\s*✱﹡]+$/g, "").replace(/^[\s*✱﹡]+/g, "").trim();
+const usableLabel = (t) => t.length > 1 && t.length <= 600 && !isPlaceholderText(t);
+
+/** Visible text of `node`, stopping at `before` when given. */
+function textOf(node, before = null) {
+  const walker = document.createTreeWalker(node, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT, {
+    acceptNode(n) {
+      if (n.nodeType === Node.TEXT_NODE) return NodeFilter.FILTER_ACCEPT;
+      if (n.matches('script, style, svg, button, select, textarea, [aria-hidden="true"]')) return NodeFilter.FILTER_REJECT;
+      return NodeFilter.FILTER_ACCEPT;
+    },
+  });
+  let text = "";
+  for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+    if (before && !(n.compareDocumentPosition(before) & Node.DOCUMENT_POSITION_FOLLOWING)) break;
+    if (n.nodeType === Node.TEXT_NODE) text += n.data;
+    else if (JD_BLOCK_TAGS.has(n.tagName) || n.tagName === "BR") text += "\n";
+  }
+  return cleanLabel(text);
+}
+
+/** The question a control answers, or "" when the page doesn't say. */
+function getFieldLabel(el) {
+  // Workday's dropdown buttons carry their current value as their accessible
+  // name, so the wrapper's label has to come first.
+  const entry = el.closest("[data-automation-id^='formField'], [data-field-path]");
+  const entryLabel = entry?.querySelector("[data-automation-id='formLabel'], [class*='question-title'], legend, label");
+  if (entryLabel && !entryLabel.contains(el) && !isSomeoneElses(entryLabel, [el])) {
+    const text = textOf(entryLabel);
+    if (usableLabel(text)) return text;
+  }
+
+  const byIds = (attr) => cleanLabel((el.getAttribute(attr) || "").split(/\s+/).map((id) => id && document.getElementById(id)).filter(Boolean).map((n) => textOf(n)).join(" "));
+  const labelled = byIds("aria-labelledby");
+  if (usableLabel(labelled)) return labelled;
+
+  const control = selectControl(el);
+  for (const label of [...(el.labels || []), ...(control?.parentElement?.id ? document.querySelectorAll(`label[for="${escapeCssAttr(control.parentElement.id)}"]`) : [])]) {
+    const text = label.contains(el) ? textOf(label, el) || textOf(label) : textOf(label);
+    if (usableLabel(text)) return text;
+  }
+
+  const aria = cleanLabel(el.getAttribute("aria-label"));
+  if (usableLabel(aria)) return aria;
+
+  const nearby = precedingLabel(el, [el]);
+  if (nearby) return nearby;
+
+  const placeholder = cleanLabel(el.getAttribute("placeholder"));
+  if (usableLabel(placeholder) && !/@|\d{3}|^https?:|^e\.?g\b|^(?:type|start|enter) /i.test(placeholder)) return placeholder;
+  return AUTOCOMPLETE_LABELS[(el.getAttribute("autocomplete") || "").split(" ").pop()] || "";
+}
+
+const AUTOCOMPLETE_LABELS = {
+  name: "Full name", "given-name": "First name", "family-name": "Last name", email: "Email", tel: "Phone",
+  "address-level2": "City", "address-level1": "State", "country-name": "Country", country: "Country", organization: "Current company",
+};
+
+function getGroupLabel(members, optionTexts) {
+  const first = members[0];
+  const wrapper = first.closest(CHOICE_WRAPPER_SEL);
+  if (wrapper && members.every((m) => wrapper.contains(m))) {
+    const ids = wrapper.getAttribute("aria-labelledby")?.split(/\s+/) || [];
+    const heading = [...ids.map((id) => document.getElementById(id)), wrapper.querySelector(":scope > legend, [data-automation-id='formLabel'], [class*='question-title']")].find(Boolean);
+    const text = !heading ? cleanLabel(wrapper.getAttribute("aria-label")) : isSomeoneElses(heading, members) ? "" : textOf(heading);
+    if (usableLabel(text) && !optionTexts.includes(text)) return text;
+  }
+  return precedingLabel(first, members);
 }
 
 /**
- * Find the question label for a radio/checkbox group. Prefers the nearest
- * <legend> / heading / labelled wrapper — falls back to per-input label.
+ * The nearest label above a control, climbing outwards. Stops at the first
+ * level where another control sits in between: that label is someone else's.
  */
-function getGroupLabel(inputEl) {
-  // The field container first: a bare [class*='_container_'] match would land on
-  // Ashby's per-option wrapper span and yield the option text as the question.
-  const wrapper =
-    getFieldContainer(inputEl) ||
-    inputEl.closest(
-      "fieldset, [role='radiogroup'], [role='group'], .field, [class*='_field_'], [class*='field'], [class*='question'], [class*='custom-question'], div[id*='question'], div[class*='group']"
+function precedingLabel(el, members) {
+  const follows = (a, b) => Boolean(a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING);
+  let node = el.parentElement;
+  for (let depth = 0; depth < 8 && node && node !== document.body && node.tagName !== "FORM"; depth++, node = node.parentElement) {
+    const controls = Array.from(node.querySelectorAll(CONTROL_SEL)).filter((c) => !members.includes(c) && !members.some((m) => m.contains(c) || c.contains(m)) && follows(c, el) && isAskable(c));
+    const last = controls.at(-1);
+    const labels = Array.from(node.querySelectorAll(LABEL_SEL)).filter(
+      (c) => follows(c, el) && !c.contains(el) && (!last || (follows(last, c) && !c.contains(last))) &&
+        !members.some((m) => c.htmlFor && m.id === c.htmlFor && isChoiceInput(m)) && usableLabel(textOf(c)) && !isSomeoneElses(c, members),
     );
-  if (wrapper) {
-    const heading = wrapper.querySelector(
-      "legend, h1, h2, h3, h4, [class*='question-label'], [class*='application-label'], [class*='label'], [class*='title'], label"
-    );
-    if (heading) {
-      const clone = heading.cloneNode(true);
-      clone.querySelectorAll("input, select, textarea, button").forEach((c) => c.remove());
-      const text = clone.innerText?.trim();
-      if (text && text.length > 2 && !isPlaceholderText(text)) return text;
-    }
+    const pick = labels.find((c) => !/^H\d$/.test(c.tagName)) || labels.at(-1);
+    if (pick) return textOf(pick);
+
+    const sibling = siblingText(el, node);
+    if (sibling) return sibling;
+    if (last) return "";
   }
-  return getFieldLabel(inputEl);
+  return "";
+}
+
+const isSomeoneElses = (label, members) => {
+  const target = label.tagName === "LABEL" ? label.control : null;
+  return Boolean(target && !members.includes(target) && isAskable(target));
+};
+
+/** Plain text directly before the control, for forms with no label markup. */
+function siblingText(el, within) {
+  let node = el;
+  while (node.parentElement && node.parentElement !== within) node = node.parentElement;
+  const before = node.previousElementSibling;
+  if (!before || before.querySelector(CONTROL_SEL) || before.matches(CONTROL_SEL)) return "";
+  const text = textOf(before);
+  return usableLabel(text) && text.length <= 300 ? text : "";
+}
+
+/** The text beside one radio button or checkbox. */
+function getChoiceOptionLabel(input) {
+  for (const label of input.labels || []) {
+    const text = textOf(label);
+    if (text) return text;
+  }
+  const aria = input.getAttribute("aria-label")?.trim();
+  if (aria) return aria;
+  const labelledBy = document.getElementById(input.getAttribute("aria-labelledby") || "");
+  if (labelledBy) return textOf(labelledBy);
+  if (input.tagName !== "INPUT" && input.innerText?.trim()) return input.innerText.trim();
+  for (let sib = input.nextElementSibling; sib && !sib.matches(CHOICE_SEL); sib = sib.nextElementSibling) {
+    const text = sib.innerText?.trim();
+    if (text && text.length < 200) return text;
+  }
+  const parent = input.parentElement;
+  if (parent && parent.querySelectorAll(CHOICE_SEL).length <= 1) {
+    const text = textOf(parent);
+    if (text && text.length < 200) return text;
+  }
+  return NOISE_VALUES.has((input.value || "").toLowerCase()) ? "" : input.value || "";
+}
+
+// Dropdown and typeahead prompts ("Select...", "Start typing"), never questions.
+const PLACEHOLDER_RE =
+  /^(?:-+|—|start typing|begin typing|type to search|type here|type a|search|please select|please choose|select|choose|loading|enter your|pick one)(?:\b|$)/;
+
+function isPlaceholderText(text) {
+  const t = (text || "").trim().toLowerCase().replace(/[.…*\s]+$/g, "").trim();
+  if (!t) return true;
+  return t.length < 25 && PLACEHOLDER_RE.test(t) && !/^select all|\?$/.test(t);
 }
 
 function detectSite() {
@@ -1202,808 +1143,6 @@ function detectSite() {
   if (/(^|\.)rippling\.com$/i.test(host)) return "rippling";
 
   return "other";
-}
-
-// Containers shared across all sites (EEOC/demographic, education, misc ATS).
-const SHARED_CONTAINERS = [
-  // EEOC / Voluntary Self-Identification / Disability
-  "#eeoc_section", "#disability_section", "#eeo_section",
-  "[id*='eeoc']", "[class*='eeoc']", "[class*='voluntary-self']",
-  "[class*='self-identification']", "[class*='demographic']", "[class*='application--eeoc']",
-  // Education
-  "#education_section", "#education", "[id*='education']", "[class*='education']",
-  "[data-qa='education']", "[data-automation-id*='educationSection']",
-  "[data-automation-id*='Education']", "[class*='application--education']",
-  "section[data-field='education']",
-  // Other ATS (Lever, Ashby, Workable, SmartRecruiters, iCIMS)
-  ".posting-form", ".application-form", ".application-additional", "ul.application-additional",
-  "[class*='ashby-application-form']", "[class*='_application']", "[class*='_questionnaire']",
-  "form[action*='workable']", "[data-ui='application-form']",
-  "[data-test='job-application-form']", "[data-test*='question']",
-  "form[id*='icims']", "[id*='applicationQuestions']", "[id*='customQuestion']",
-  "[class*='customQuestion']", "[class*='question-block']",
-];
-
-// Input types that take free text typed by the user.
-const TEXT_INPUT_TYPES = new Set([
-  "", "text", "email", "tel", "url", "search", "number", "password",
-]);
-
-/** A control that accepts typed text directly (not a dropdown/choice widget). */
-function isTextEntryControl(el) {
-  if (!el || !el.tagName) return false;
-  if (el.getAttribute?.("contenteditable") === "true" || el.getAttribute?.("contenteditable") === "") {
-    return true;
-  }
-  if (isComboboxEl(el)) return false; // typeahead — needs the dropdown flow
-  const tag = el.tagName.toUpperCase();
-  if (tag === "TEXTAREA") return true;
-  if (tag !== "INPUT") return false;
-  return TEXT_INPUT_TYPES.has((el.type || "").toLowerCase());
-}
-
-/** Any real form control, as opposed to a wrapper div a selector resolved to. */
-function isControlEl(el) {
-  if (!el || !el.tagName) return false;
-  const tag = el.tagName.toUpperCase();
-  if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return true;
-  if (el.getAttribute?.("contenteditable") === "true" || el.getAttribute?.("contenteditable") === "") {
-    return true;
-  }
-  const role = (el.getAttribute?.("role") || "").toLowerCase();
-  return ["combobox", "listbox", "textbox", "radio", "checkbox", "spinbutton"].includes(role);
-}
-
-/**
- * Generic default fill handler for standard inputs, textareas, selects, and contenteditables.
- */
-async function fillDefault(el, text) {
-  if (!el) return false;
-  const tag = el.tagName.toUpperCase();
-
-  // Contenteditable div/span
-  if (el.getAttribute("contenteditable") === "true" || el.getAttribute("contenteditable") === "") {
-    return fillContentEditable(el, text);
-  }
-
-  // Native <select>
-  if (tag === "SELECT") {
-    return fillNativeSelect(el, text);
-  }
-
-  // Radio or checkbox input / group
-  if (el.type === "radio" || el.type === "checkbox" || el.getAttribute("role") === "radio" || el.getAttribute("role") === "checkbox") {
-    return fillChoiceGroup(el, text);
-  }
-
-  // Textlike inputs and textareas
-  return fillTextLike(el, text);
-}
-
-function fillContentEditable(el, text) {
-  el.focus();
-  document.execCommand("selectAll", false, null);
-  document.execCommand("insertText", false, text);
-  el.dispatchEvent(new InputEvent("input", { bubbles: true }));
-  return true;
-}
-
-function fillTextLike(el, text) {
-  // A file input's value setter throws InvalidStateError — and a résumé upload
-  // is never the answer to a question anyway.
-  const type = (el.type || "").toLowerCase();
-  if (el.tagName === "INPUT" && (type === "file" || type === "submit" || type === "button")) {
-    return false;
-  }
-
-  el.focus();
-  const proto = el.tagName === "TEXTAREA" ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
-  const setter = Object.getOwnPropertyDescriptor(proto, "value")?.set;
-  if (setter) setter.call(el, text); else el.value = text;
-
-  el.dispatchEvent(new Event("input", { bubbles: true }));
-  el.dispatchEvent(new Event("change", { bubbles: true }));
-  el.dispatchEvent(new Event("blur", { bubbles: true }));
-  return true;
-}
-
-function fillNativeSelect(el, text) {
-  const target = (text || "").trim().toLowerCase();
-  let bestOpt = null;
-  let bestScore = -1;
-
-  for (const opt of el.options) {
-    const val = (opt.value || "").trim().toLowerCase();
-    const txt = (opt.text || "").trim().toLowerCase();
-    let score = 0;
-    if (val === target || txt === target) score = 10;
-    else if (txt.startsWith(target) || val.startsWith(target)) score = 8;
-    else if (txt.includes(target) || val.includes(target)) score = 5;
-    else if (target.includes(txt) && txt.length > 2) score = 3;
-
-    if (score > bestScore) {
-      bestScore = score;
-      bestOpt = opt;
-    }
-  }
-
-  if (bestOpt && bestScore > 0) {
-    el.value = bestOpt.value;
-    el.dispatchEvent(new Event("change", { bubbles: true }));
-    el.dispatchEvent(new Event("input", { bubbles: true }));
-    return true;
-  }
-  return false;
-}
-
-// "Prefer not to say" is worded differently on every ATS; treat them as equal.
-const DECLINE_RE =
-  /prefer not|decline|don'?t wish|do not wish|not disclose|rather not|choose not|opt out|not to (?:say|answer|identify)|wish not/i;
-
-/** Split a multi-select answer ("East Asian, South Asian") into its choices. */
-function splitMultiAnswer(text) {
-  return String(text || "")
-    .split(/\s*(?:[;|\n]|,)\s*/)
-    .map((s) => s.trim())
-    .filter(Boolean);
-}
-
-/** Score every option in the group against `text`; return the best one. */
-function matchChoiceOption(options, text) {
-  const targetText = String(text || "").trim().toLowerCase();
-  if (!targetText) return null;
-
-  let best = null;
-  let bestScore = 0;
-
-  for (const opt of options) {
-    const inputEl = opt.tagName === "INPUT" ? opt : opt.querySelector?.("input") || opt;
-    const lbl = getChoiceOptionLabel(inputEl || opt).trim().toLowerCase();
-    let val = (inputEl?.value || opt.value || "").trim().toLowerCase();
-    if (NOISE_VALUES.has(val)) val = "";
-    if (!lbl && !val) continue;
-
-    let score = 0;
-    if ((lbl && lbl === targetText) || (val && val === targetText)) {
-      score = 100;
-    } else if (
-      (targetText === "yes" && (lbl === "yes" || val === "yes" || /^yes\b/i.test(lbl))) ||
-      (targetText === "no" && (lbl === "no" || val === "no" || /^no\b/i.test(lbl)))
-    ) {
-      score = 90;
-    } else if (DECLINE_RE.test(targetText) && DECLINE_RE.test(lbl)) {
-      score = 85;
-    } else if ((lbl && lbl.startsWith(targetText)) || (val && val.startsWith(targetText))) {
-      score = 80;
-    } else if (lbl.length >= 2 && targetText.startsWith(lbl)) {
-      score = 70;
-    } else if (lbl.length >= 3 && (lbl.includes(targetText) || targetText.includes(lbl))) {
-      score = 60;
-    } else {
-      const tw = targetText.split(/[\s,/()]+/).filter((w) => w.length >= 3);
-      const lw = lbl.split(/[\s,/()]+/).filter((w) => w.length >= 3);
-      const overlap = tw.filter((w) => lw.includes(w)).length;
-      if (overlap > 0) {
-        score = 40 + (overlap / Math.max(tw.length, lw.length)) * 20;
-      }
-    }
-
-    if (score > bestScore) {
-      bestScore = score;
-      best = inputEl;
-    }
-  }
-
-  return best ? { input: best, score: bestScore } : null;
-}
-
-/**
- * Click an option the way a user would. A <button> with no `type` defaults to
- * submit, so option buttons get neutralised for the duration of the click —
- * autofilling a form must never submit the application.
- */
-function safeClick(el) {
-  const implicitSubmit = el.tagName === "BUTTON" && !el.hasAttribute("type") && !!el.form;
-  if (implicitSubmit) el.setAttribute("type", "button");
-  try {
-    el.focus?.();
-    for (const type of ["pointerdown", "mousedown", "pointerup", "mouseup"]) {
-      const Ctor =
-        type.startsWith("pointer") && typeof PointerEvent === "function" ? PointerEvent : MouseEvent;
-      el.dispatchEvent(new Ctor(type, { bubbles: true, cancelable: true }));
-    }
-    el.click();
-  } finally {
-    if (implicitSubmit) el.removeAttribute("type");
-  }
-}
-
-/**
- * Check one option. Clicks the visible label (the real input is usually
- * opacity:0), then verifies — React sometimes ignores a synthetic label click,
- * in which case the native `checked` setter still lets onChange observe it.
- * @returns {boolean} whether the option ended up selected
- */
-function selectChoiceOption(input) {
-  if (!input) return false;
-  const isNative = input.tagName === "INPUT";
-  if (isNative && input.checked) return true;
-
-  const labelEl =
-    (input.id ? document.querySelector(`label[for="${escapeCssAttr(input.id)}"]`) : null) ||
-    input.closest?.("label, button") ||
-    null;
-
-  safeClick(labelEl || input);
-
-  if (!isNative) return true; // ARIA widget — no `checked` to verify against
-  if (input.checked) return true;
-
-  const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "checked")?.set;
-  if (setter) setter.call(input, true);
-  else input.checked = true;
-  input.dispatchEvent(new Event("input", { bubbles: true }));
-  input.dispatchEvent(new Event("change", { bubbles: true }));
-
-  return input.checked;
-}
-
-function fillChoiceGroup(el, text) {
-  if (!el || !text) return false;
-
-  const options = getChoiceGroupInputs(el);
-  const isCheckboxGroup = options.some(
-    (o) => (o.type || "").toLowerCase() === "checkbox" || o.getAttribute?.("role") === "checkbox"
-  );
-  // A single agreement checkbox often has no separate "Yes" option label.
-  // Only apply an explicit saved boolean answer; never infer agreement.
-  if (isCheckboxGroup && options.length === 1 && options[0].type === "checkbox") {
-    const answer = text.trim().toLowerCase();
-    if (["yes", "true", "agree", "i agree", "checked"].includes(answer)) return selectChoiceOption(options[0]);
-    if (["no", "false", "disagree", "unchecked"].includes(answer)) {
-      if (options[0].checked) safeClick(options[0]);
-      return !options[0].checked;
-    }
-  }
-
-  const whole = matchChoiceOption(options, text);
-
-  // "Select all that apply" answers arrive as one string. Only split it when the
-  // whole string isn't itself an option — some options legitimately contain a
-  // comma ("Black or African American, not Hispanic").
-  const wanted =
-    isCheckboxGroup && (!whole || whole.score < 80) ? splitMultiAnswer(text) : [text];
-
-  let selected = 0;
-  for (const want of wanted) {
-    const match = want === text ? whole : matchChoiceOption(options, want);
-    if (match && match.score > 0 && selectChoiceOption(match.input)) selected++;
-  }
-
-  return selected > 0;
-}
-
-async function fillReactSelect(controlEl, text) {
-  if (!controlEl) return false;
-  controlEl.scrollIntoView({ behavior: "smooth", block: "center" });
-
-  const clickTarget =
-    controlEl.querySelector(".select__value-container, .select__control, [class*='value-container'], [class*='control']") ||
-    controlEl;
-
-  clickTarget.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true }));
-  clickTarget.click();
-  await new Promise((r) => setTimeout(r, 150));
-
-  // Only ever type into an input inside this control — a page-wide fallback
-  // lands on whatever input comes first in the document (usually the name box).
-  const searchInput = controlEl.querySelector("input");
-  if (searchInput) {
-    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
-    if (setter) setter.call(searchInput, text); else searchInput.value = text;
-    searchInput.dispatchEvent(new Event("input", { bubbles: true }));
-    await new Promise((r) => setTimeout(r, 200));
-  }
-
-  const options = Array.from(
-    document.querySelectorAll(".select__option, [class*='option'], [role='option']")
-  ).filter((el) => isVisible(el));
-
-  const target = text.trim().toLowerCase();
-  let best = null;
-  let bestScore = -1;
-
-  for (const opt of options) {
-    const txt = (opt.innerText || opt.textContent || "").trim().toLowerCase();
-    let score = 0;
-    if (txt === target) score = 10;
-    else if (txt.startsWith(target) || target.startsWith(txt)) score = 8;
-    else if (txt.includes(target) || target.includes(txt)) score = 5;
-
-    if (score > bestScore) {
-      bestScore = score;
-      best = opt;
-    }
-  }
-
-  if (best && bestScore > 0) {
-    best.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
-    best.click();
-    await new Promise((r) => setTimeout(r, 100));
-    return true;
-  }
-
-  return false;
-}
-
-const SITE_ADAPTERS = {
-  ashby: {
-    name: "Ashby",
-    containers: [
-      "[class*='ashby']",
-      "[class*='_application']",
-      "[class*='_questionnaire']",
-      "[class*='_field_']",
-      "[class*='field']",
-    ],
-    async fillField(el, text) {
-      if (!el || !text) return false;
-
-      // 0. A plain text box is answered by typing into IT — never by searching
-      //    its surroundings. Ashby's CSS-module wrappers (`_container_`,
-      //    `_fieldEntry_`) sit several levels above the input and often span
-      //    several questions, so the container-based branches below would grab
-      //    the block's *first* input and drop every answer into the Name field.
-      const insideSelectWidget = !!el.closest?.('[class*="_select_"], [class*="select__control"]');
-      if (isTextEntryControl(el) && !insideSelectWidget) return fillDefault(el, text);
-      if (el.tagName === "SELECT") return fillNativeSelect(el, text);
-
-      // 1. Ashby Radio / Checkbox / YesNo option containers
-      const container =
-        el.closest?.('[data-field-path], [data-field-entry-id], [class*="_fieldEntry_"], [class*="ashby-application-form-field-entry"], [class*="_yesno_"]') ||
-        el.parentElement;
-
-      if (container) {
-        const inputs = Array.from(
-          container.querySelectorAll('input[type="radio"], input[type="checkbox"]')
-        );
-
-        // Ashby's yes/no widget carries a single unlabelled checkbox whose only
-        // options are the buttons beside it, so fall through when this misses.
-        if (inputs.length >= 1 && fillChoiceGroup(inputs[0], text)) {
-          return true;
-        }
-
-        const optionButtons = Array.from(
-          container.querySelectorAll('button, [class*="_option_"], [role="button"], label')
-        ).filter((b) => isVisible(b));
-
-        if (optionButtons.length >= 1) {
-          const targetText = text.trim().toLowerCase();
-          let bestBtn = null;
-          let bestScore = -1;
-
-          for (const btn of optionButtons) {
-            const btnText = (btn.innerText || btn.textContent || "").trim().toLowerCase();
-            let score = 0;
-
-            if (btnText === targetText) {
-              score = 100;
-            } else if (
-              (targetText === "yes" && (btnText === "yes" || /^yes\b/i.test(btnText))) ||
-              (targetText === "no" && (btnText === "no" || /^no\b/i.test(btnText)))
-            ) {
-              score = 90;
-            } else if (btnText.includes(targetText) || targetText.includes(btnText)) {
-              score = 70;
-            } else {
-              const tw = targetText.split(/[\s,/()]+/).filter((w) => w.length >= 3);
-              const bw = btnText.split(/[\s,/()]+/).filter((w) => w.length >= 3);
-              const overlap = tw.filter((w) => bw.includes(w)).length;
-              if (overlap > 0) {
-                score = 50 + (overlap / Math.max(tw.length, bw.length)) * 20;
-              }
-            }
-
-            if (score > bestScore) {
-              bestScore = score;
-              bestBtn = btn;
-            }
-          }
-
-          if (bestBtn && bestScore > 0) {
-            const inputInside = bestBtn.querySelector?.("input") || (bestBtn.tagName === "INPUT" ? bestBtn : null);
-            const labelFor = bestBtn.getAttribute("for") || bestBtn.id;
-            const targetLabel = labelFor ? document.querySelector(`label[for="${escapeCssAttr(labelFor)}"]`) || bestBtn : bestBtn;
-
-            safeClick(targetLabel);
-
-            if (inputInside && !inputInside.checked) {
-              selectChoiceOption(inputInside);
-            }
-            return true;
-          }
-        }
-      }
-
-      // 2. React-select controls
-      const reactControl =
-        el.closest?.('[class*="_select_"], [class*="select__control"], [class*="_container_"]') ||
-        (el.className && typeof el.className === "string" && /_select_|select__control|_container_/.test(el.className) ? el : null) ||
-        el.parentElement?.querySelector?.('[class*="_select_"], [class*="select__control"]');
-
-      if (reactControl) return fillReactSelect(reactControl, text);
-      if (isComboboxEl(el)) return fillCombobox(el, text);
-      return fillDefault(el, text);
-    },
-  },
-  workday: {
-    name: "Workday",
-    containers: [
-      "[data-automation-id^='formField']",
-      "[data-automation-id='jobApplicationForm']",
-      "[data-automation-id='applyFlowQuestionnairePage']",
-      "[data-automation-id='questionnaire']",
-      "[data-automation-id='jobReqQuestion']",
-      "[data-automation-id*='customQuestion']",
-      "[data-automation-id*='questionnaire']",
-      "[data-automation-id*='Question']",
-    ],
-    async fillField(el, text) {
-      const role = (el.getAttribute("role") || "").toLowerCase();
-      const haspopup = el.getAttribute("aria-haspopup");
-      if (el.tagName === "BUTTON" || role === "combobox" || role === "listbox" || haspopup) {
-        return fillCombobox(el, text);
-      }
-      return fillDefault(el, text);
-    },
-  },
-  greenhouse: {
-    name: "Greenhouse",
-    containers: [
-      "#application_questions",
-      "#custom_questions",
-      "div.application--questions",
-      "div.application-questions",
-      "[class*='application-questions']",
-      "[class*='application--questions']",
-      "[class*='custom-questions']",
-      "[data-qa='application-questions']",
-      "[data-qa='custom-questions']",
-    ],
-    async fillField(el, text) {
-      // A text box outside a react-select gets typed into directly; the sibling
-      // lookup below would otherwise hand the answer to a neighbouring dropdown.
-      if (isTextEntryControl(el) && !el.closest?.(".select__control")) {
-        return fillDefault(el, text);
-      }
-      const reactControl =
-        el.closest?.(".select__control") ||
-        (el.className && /select__control/.test(el.className) ? el : null) ||
-        el.parentElement?.querySelector?.(".select__control");
-      if (reactControl) return fillReactSelect(reactControl, text);
-      return fillDefault(el, text);
-    },
-  },
-  generic: {
-    name: "Generic",
-    containers: [],
-    async fillField(el, text) {
-      return fillDefault(el, text);
-    },
-  },
-};
-
-function getActiveAdapter() {
-  return SITE_ADAPTERS[detectSite()] || SITE_ADAPTERS.generic;
-}
-
-/**
- * Extract application form fields that look like essay/long-answer prompts.
- * Returns an array of { label, selector, currentValue, isContentEditable }.
- */
-function extractFormFields() {
-  const seen = new Set();
-  const adapter = getActiveAdapter();
-  console.log(`[RO] scraping with "${adapter.name}" adapter`);
-
-  // 1. Scan trusted ATS question containers first
-  const otherAdapterContainers = Object.values(SITE_ADAPTERS)
-    .filter((a) => a !== adapter)
-    .flatMap((a) => a.containers || []);
-  const questionContainers = [
-    ...(adapter.containers || []),
-    ...otherAdapterContainers,
-    ...SHARED_CONTAINERS,
-  ];
-
-  const roots = new Set();
-  for (const sel of questionContainers) {
-    try {
-      document.querySelectorAll(sel).forEach((el) => roots.add(el));
-    } catch {
-      // ignore
-    }
-  }
-
-  // 2. Heading-based fieldset containers
-  const headingContainers = document.querySelectorAll(
-    "fieldset, section, form > div, div[id], div[class]"
-  );
-  const headingPatterns = [
-    /voluntary\s+self[\s-]?identification/i,
-    /self[\s-]?identification\s+of\s+disability/i,
-    /equal\s+employment\s+opportunity/i,
-    /demographic/i,
-    /application\s+questions?/i,
-    /additional\s+(?:information|questions?)/i,
-    /screening\s+questions?/i,
-    /pre[-\s]?screening/i,
-    /questionnaire/i,
-    /education(?:al)?\s+(?:background|history|information)?/i,
-    /academic\s+(?:background|history)?/i,
-    /school\s+(?:information)?/i,
-    /degree\s+(?:information)?/i,
-  ];
-  for (const el of headingContainers) {
-    const heading = el.querySelector(
-      ":scope > legend, :scope > h1, :scope > h2, :scope > h3, :scope > h4, :scope legend, :scope h3, :scope h4"
-    );
-    if (!heading) continue;
-    const text = heading.innerText || "";
-    if (headingPatterns.some((re) => re.test(text))) {
-      roots.add(el);
-    }
-  }
-
-  // Always extract from matched containers AND full document body to prevent missing fields
-  const containerFields = roots.size > 0 ? extractQuestionsFromContainers(Array.from(roots), seen) : [];
-  const wideFields = extractQuestionsFromContainers([document.body], seen, { filterPii: false });
-  const demoFields = extractDemographicFields(seen);
-
-  // Combine and deduplicate fields
-  const combined = [...containerFields, ...wideFields, ...demoFields];
-  const uniqueFields = [];
-  const finalSeen = new Set();
-  const seenQuestions = new Set();
-
-  for (const f of combined) {
-    if (!f.selector || finalSeen.has(f.selector)) continue;
-    // The three passes describe the same field with different selectors (id vs
-    // name vs container); collapse them so each question is offered once.
-    if (f.questionKey && seenQuestions.has(f.questionKey)) continue;
-    finalSeen.add(f.selector);
-    if (f.questionKey) seenQuestions.add(f.questionKey);
-    uniqueFields.push(f);
-  }
-
-  return uniqueFields;
-}
-
-// EEOC / demographic / protected-class question labels. These are frequently
-// missed because they live in their own section and use custom dropdowns
-// (react-select), short labels, or radios that the generic scan filters out.
-const DEMOGRAPHIC_LABEL_RE =
-  /\b(race|ethnic(?:ity)?|gender|veteran|disabilit(?:y|ies)|disabled|hispanic|latin[ox]|sexual\s+orientation|pronouns?|transgender|national\s+origin|self[\s-]?identif\w*|demographic)\b|identify\s+your\s+(?:race|gender|ethnicity|sex)/i;
-
-/**
- * Always-on sweep for EEOC / demographic questions anywhere on the page,
- * regardless of container structure or widget type. Dedupes against `seen`.
- */
-function extractDemographicFields(seen) {
-  const out = [];
-  const radioGroups = new Set();
-
-  const push = (el, selector, label) => {
-    if (!selector || seen.has(selector)) return;
-    seen.add(selector);
-    out.push({
-      label: label.slice(0, 300),
-      selector,
-      questionKey: getQuestionKey(el),
-      currentValue: "",
-      isSelect: el.tagName === "SELECT",
-      isContentEditable: false,
-      options: getFieldOptions(el, isChoiceInput(el) ? getFieldContainer(el) : null, label),
-    });
-  };
-
-  // Native <select> + react-select controls
-  document.querySelectorAll('select, [class*="select__control"]').forEach((el) => {
-    if (!isVisible(el)) return;
-    const label = getFieldLabel(el) || "";
-    if (!DEMOGRAPHIC_LABEL_RE.test(label)) return;
-    push(el, getUniqueSelector(el), label);
-  });
-
-  // Text inputs / comboboxes not already inside a react-select control
-  document.querySelectorAll('input[type="text"], [role="combobox"], textarea').forEach((el) => {
-    if (!isVisible(el)) return;
-    if (el.closest('[class*="select__control"]')) return; // handled above
-    const label = getFieldLabel(el) || "";
-    if (!DEMOGRAPHIC_LABEL_RE.test(label)) return;
-    push(el, getUniqueSelector(el), label);
-  });
-
-  // Radio / checkbox groups (one entry per group)
-  document.querySelectorAll('input[type="radio"], input[type="checkbox"]').forEach((el) => {
-    if (!isChoiceVisible(el)) return;
-
-    const ref = getChoiceGroupRef(el);
-    if (radioGroups.has(ref.key)) return;
-    radioGroups.add(ref.key);
-
-    const label = getGroupLabel(el) || "";
-    if (!DEMOGRAPHIC_LABEL_RE.test(label)) return;
-
-    push(el, ref.selector, label);
-  });
-
-  return out;
-}
-
-// ─── Label detection ─────────────────────────────────────────────────────────
-
-/**
- * Get the display label for a single radio / checkbox option.
- * Falls back to the option's value attribute when no DOM label is found.
- */
-function getChoiceOptionLabel(input) {
-  if (!input) return "";
-
-  // 1. <label for="id">
-  if (input.id) {
-    const lbl = document.querySelector(`label[for="${escapeCssAttr(input.id)}"]`);
-    if (lbl) {
-      const clone = lbl.cloneNode(true);
-      clone.querySelectorAll("input, select, textarea").forEach((c) => c.remove());
-      const t = clone.innerText?.trim();
-      if (t) return t;
-    }
-  }
-
-  // 2. Wrapping <label>
-  const wrapping = input.closest("label");
-  if (wrapping) {
-    const clone = wrapping.cloneNode(true);
-    clone.querySelectorAll("input, select, textarea").forEach((c) => c.remove());
-    const t = clone.innerText?.trim();
-    if (t) return t;
-  }
-
-  // 3. aria-label or aria-labelledby
-  const aria = input.getAttribute("aria-label")?.trim();
-  if (aria) return aria;
-
-  const labelledBy = input.getAttribute("aria-labelledby");
-  if (labelledBy) {
-    const t = document.getElementById(labelledBy)?.innerText?.trim();
-    if (t) return t;
-  }
-
-  // 4. Sibling element text (span, div, p, text node directly next to input)
-  let sib = input.nextElementSibling;
-  while (sib) {
-    if (sib.tagName !== "INPUT" && sib.tagName !== "SELECT" && sib.tagName !== "TEXTAREA") {
-      const t = sib.innerText?.trim();
-      if (t && t.length < 200) return t;
-    }
-    sib = sib.nextElementSibling;
-  }
-
-  // 5. Parent container IF parent container does NOT contain multiple radio/checkbox inputs
-  const parent = input.parentElement;
-  if (parent) {
-    const siblingInputs = parent.querySelectorAll('input[type="radio"], input[type="checkbox"], [role="radio"], [role="checkbox"]');
-    // Skip when the parent holds the option buttons themselves (Ashby yes/no),
-    // or the "label" comes back as every option run together ("YesNo").
-    const optionButtons = parent.querySelectorAll("button, [role='button']");
-    if (siblingInputs.length <= 1 && optionButtons.length === 0) {
-      const clone = parent.cloneNode(true);
-      clone.querySelectorAll("input, select, textarea, svg").forEach((c) => c.remove());
-      const t = clone.innerText?.trim();
-      if (t && t.length < 200) return t;
-    }
-  }
-
-  // 6. Value attribute as fallback
-  return input.value || input.innerText || input.textContent || "";
-}
-
-// Values that are widget placeholders/states, never real question labels.
-const PLACEHOLDER_VALUES = new Set([
-  "select one", "select", "select...", "choose one", "choose", "please select",
-  "select an option", "—", "-", "select response",
-]);
-
-// Phrasings that are dropdown/typeahead placeholders, e.g. "Start typing...".
-const PLACEHOLDER_RE =
-  /^(start typing|begin typing|type to search|type here|type a|search|please select|select an?\b|select one|select\b|choose an?\b|choose one|choose\b|loading|enter your|pick one)/;
-
-function isPlaceholderText(text) {
-  const t = (text || "").trim().toLowerCase().replace(/[.…*\s]+$/g, "").trim();
-  if (!t) return true;
-  if (PLACEHOLDER_VALUES.has(t)) return true;
-  // Short placeholder-style prompts only — never reject a long real question.
-  return t.length < 25 && PLACEHOLDER_RE.test(t);
-}
-
-function getFieldLabel(el) {
-  // 0. Workday (highest priority): the question text lives in the field
-  //    wrapper's formLabel. The element itself is often a dropdown button whose
-  //    aria-label / text is just the current value ("Select One", "Yes"), so
-  //    this MUST be checked before aria-label to avoid mislabelling.
-  const wdWrapper = el.closest(
-    "[data-automation-id^='formField'], [data-automation-id*='Question'], [data-automation-id*='question']"
-  );
-  if (wdWrapper) {
-    const wdLabel = wdWrapper.querySelector(
-      "[data-automation-id='formLabel'], [data-automation-id$='label'], legend, label"
-    );
-    if (wdLabel) {
-      const text = wdLabel.innerText.trim();
-      if (text.length > 2 && text.length < 400 && !isPlaceholderText(text)) return text;
-    }
-  }
-
-  // 1. aria-label (skip if it's just a placeholder/value like "Select One")
-  const aria = el.getAttribute("aria-label")?.trim();
-  if (aria && aria.length > 2 && !isPlaceholderText(aria)) return aria;
-
-  // 2. aria-labelledby
-  const labelledBy = el.getAttribute("aria-labelledby");
-  if (labelledBy) {
-    const text = labelledBy
-      .split(/\s+/)
-      .map((id) => document.getElementById(id)?.innerText?.trim())
-      .filter(Boolean)
-      .join(" ");
-    if (text.length > 2 && !isPlaceholderText(text)) return text;
-  }
-
-  // 3. <label for="..."> (also check the react-select container's id)
-  const forIds = [el.id, el.closest('[class*="select__control"]')?.parentElement?.id].filter(Boolean);
-  for (const fid of forIds) {
-    const lbl = document.querySelector(`label[for="${escapeCssAttr(fid)}"]`);
-    if (lbl) {
-      const text = lbl.innerText.trim();
-      if (text.length > 2 && !isPlaceholderText(text)) return text;
-    }
-  }
-
-  // 4. Wrapping <label>
-  const wrappingLabel = el.closest("label");
-  if (wrappingLabel) {
-    const clone = wrappingLabel.cloneNode(true);
-    clone.querySelectorAll("input,textarea,select,button").forEach((c) => c.remove());
-    const text = clone.innerText.trim();
-    if (text.length > 2 && !isPlaceholderText(text)) return text;
-  }
-
-  // 5. Nearby label/legend/heading — climb ancestors to find the real question.
-  //    react-select wraps the input several levels deep, with the question
-  //    <label> a sibling higher up, so a single closest() is not enough.
-  let node = el.parentElement;
-  for (let depth = 0; depth < 5 && node; depth++, node = node.parentElement) {
-    const cands = node.querySelectorAll(
-      "label, legend, [class*='label'], [class*='question'], h2, h3, h4"
-    );
-    for (const c of cands) {
-      if (c === el || c.contains(el)) continue; // skip the field's own wrappers
-      const text = (c.innerText || "").trim();
-      if (text.length > 2 && text.length < 400 && !isPlaceholderText(text)) {
-        return text;
-      }
-    }
-  }
-
-  // 6. Placeholder as last resort (only if it isn't itself a placeholder phrase)
-  const placeholder = el.getAttribute("placeholder")?.trim();
-  if (placeholder && placeholder.length > 5 && !isPlaceholderText(placeholder)) {
-    return placeholder;
-  }
-
-  return null;
 }
 
 // ─── Selector generation ─────────────────────────────────────────────────────
@@ -2145,61 +1284,6 @@ function getUniqueSelector(el) {
 }
 
 /**
- * Fallback DOM field search by label string, for when a stored CSS selector
- * stops resolving after an SPA re-render.
- *
- * The match must be near-exact and is resolved to the *most specific* element:
- * a loose "contains" match hits every ancestor wrapper too, and resolving one
- * of those returns whatever input happens to come first on the page — which is
- * how answers ended up in the name box and the résumé upload.
- */
-function findInputByLabel(labelStr) {
-  const target = normalizeLabelText(labelStr);
-  if (!target || target.length < 3) return null;
-
-  const candidates = document.querySelectorAll(
-    "label, legend, h1, h2, h3, h4, p, span, div, [class*='label'], [class*='question'], [class*='title']"
-  );
-
-  let bestLabel = null;
-  let bestLen = Infinity;
-  for (const node of candidates) {
-    const txt = normalizeLabelText(node.innerText || node.textContent);
-    if (!txt) continue;
-    // Allow a little trailing chrome ("… *", "(required)") but nothing more.
-    if (txt !== target && !(txt.startsWith(target) && txt.length <= target.length + 40)) continue;
-    if (txt.length < bestLen) {
-      bestLen = txt.length;
-      bestLabel = node;
-    }
-  }
-  if (!bestLabel) return null;
-
-  const forAttr = bestLabel.getAttribute?.("for");
-  if (forAttr) {
-    const direct = document.getElementById(forAttr);
-    if (direct && isFillTarget(direct)) return direct;
-  }
-
-  const container = getFieldContainer(bestLabel) || bestLabel.parentElement;
-  if (!container || !isVisible(container)) return null;
-
-  const choice = Array.from(container.querySelectorAll(CHOICE_SEL)).find((c) => isChoiceVisible(c));
-  if (choice) return choice;
-
-  const input = Array.from(
-    container.querySelectorAll(
-      'textarea, select, input:not([type="hidden"]):not([type="file"]), [role="combobox"], [role="textbox"], [class*="_select_"], [class*="select__control"]'
-    )
-  ).find((c) => isVisible(c));
-  if (input) return input;
-
-  // Styled button groups (Ashby yes/no) have no reachable input — hand the
-  // adapter the container and let it find the option buttons.
-  return container;
-}
-
-/**
  * Visible file inputs that likely accept a résumé/CV (for auto-attach).
  */
 function extractResumeFileInputs() {
@@ -2207,7 +1291,7 @@ function extractResumeFileInputs() {
   const out = [];
 
   for (const input of inputs) {
-    if (!isVisible(input)) continue;
+    if (!isUploadVisible(input)) continue;
 
     const label = (getFieldLabel(input) || "").trim();
     const name = (input.getAttribute("name") || "").toLowerCase();
@@ -2216,11 +1300,16 @@ function extractResumeFileInputs() {
     const aria = (input.getAttribute("aria-label") || "").toLowerCase();
     const hay = `${label} ${name} ${id} ${aria}`.toLowerCase();
 
-    const resumeWord = /resume|résumé|resumé|curriculum|vitae|\bcv\b/.test(hay);
+    // Workday-style inputs carry no name or label; the section around them
+    // ("Resume/CV · Upload a file") says what they're for.
+    const around = uploadContext(input);
+    const resumeWord = /resume|résumé|resumé|curriculum|vitae|\bcv\b/.test(hay) ||
+      (/resume|résumé|resumé|curriculum vitae|\bcv\b/.test(around) && !/cover letter|transcript|portfolio|writing sample/.test(around));
     const attachCue = /upload|attach|file|document/.test(hay);
     const acceptDoc = !accept || /\.pdf|pdf|doc|docx|word|rtf/.test(accept);
 
     if (!acceptDoc) continue;
+    if (!resumeWord && /cover|transcript|portfolio|writing sample|letter/.test(hay)) continue;
     if (!resumeWord && !(attachCue && /pdf|doc/.test(accept))) continue;
 
     const selector = getUniqueSelector(input);
@@ -2228,10 +1317,53 @@ function extractResumeFileInputs() {
       selector,
       label: label.slice(0, 200) || "(resume upload)",
       accept: input.accept || "",
+      certain: resumeWord,
+      // Already holds a file, or Tailr attached one: autofill won't attach twice.
+      attached: Boolean(input.files?.length) || input.dataset.tailrAttached === "1",
     });
   }
 
+  return out.sort((a, b) => b.certain - a.certain);
+}
+
+/** Visible file inputs for a cover letter (Greenhouse, Ashby and Lever all have one). */
+function extractCoverLetterFileInputs() {
+  const out = [];
+  for (const input of document.querySelectorAll('input[type="file"]')) {
+    if (!isUploadVisible(input)) continue;
+    const label = (getFieldLabel(input) || "").trim();
+    const hay = `${label} ${input.name || ""} ${input.id || ""} ${input.getAttribute("aria-label") || ""}`.toLowerCase();
+    const named = /cover[\s_-]*letter|coverletter/.test(hay);
+    const around = uploadContext(input);
+    if (!named && !(/cover letter/.test(around) && !/resume|résumé|\bcv\b/.test(hay + " " + around))) continue;
+    out.push({
+      selector: getUniqueSelector(input),
+      label: label.slice(0, 200) || "Cover letter",
+      attached: Boolean(input.files?.length) || input.dataset.tailrAttached === "1",
+    });
+  }
   return out;
+}
+
+/**
+ * Text of the widest section around an upload that is still only about it
+ * (under 400 characters), lower-cased: reaches the "Resume/CV" heading above a
+ * bare "Upload a file" drop zone without taking in the whole form.
+ */
+function uploadContext(input) {
+  let context = "";
+  for (let node = input.parentElement, i = 0; node && i < 6; node = node.parentElement, i++) {
+    const text = (node.textContent || "").replace(/\s+/g, " ").trim();
+    if (text.length > 400) break;
+    context = text;
+  }
+  return context.toLowerCase();
+}
+
+/** Boards hide the real file input and show a button or drop zone instead. */
+function isUploadVisible(input) {
+  for (let node = input, i = 0; node && i < 4; node = node.parentElement, i++) if (isVisible(node)) return true;
+  return false;
 }
 
 /**
@@ -2252,7 +1384,7 @@ function attachResumePdf(selector, base64Pdf, filename) {
   if (!input || input.tagName !== "INPUT" || input.type !== "file") {
     return { ok: false, error: "No file input found for that selector." };
   }
-  if (!isVisible(input)) {
+  if (!isUploadVisible(input)) {
     return { ok: false, error: "That file input is not visible." };
   }
 
@@ -2265,155 +1397,450 @@ function attachResumePdf(selector, base64Pdf, filename) {
     return { ok: false, error: "Invalid PDF data." };
   }
 
-  const name = (filename && String(filename).trim()) || "resume-tailored.pdf";
+  const name = (filename && String(filename).trim()) || "Resume.pdf";
   const file = new File([bytes], name, { type: "application/pdf" });
   const dt = new DataTransfer();
   dt.items.add(file);
   input.files = dt.files;
+  input.dataset.tailrAttached = "1";
 
   input.focus();
   input.dispatchEvent(new Event("input", { bubbles: true }));
   input.dispatchEvent(new Event("change", { bubbles: true }));
 
+  return { ok: true }; // the board may clear the input once it has taken the file
+}
+
+// ─── Matching an answer to an option ─────────────────────────────────────────
+
+const US_STATES = Object.fromEntries(
+  ("AL Alabama,AK Alaska,AZ Arizona,AR Arkansas,CA California,CO Colorado,CT Connecticut,DE Delaware,DC District of Columbia,FL Florida,GA Georgia,HI Hawaii,ID Idaho,IL Illinois,IN Indiana,IA Iowa,KS Kansas,KY Kentucky,LA Louisiana,ME Maine,MD Maryland,MA Massachusetts,MI Michigan,MN Minnesota,MS Mississippi,MO Missouri,MT Montana,NE Nebraska,NV Nevada,NH New Hampshire,NJ New Jersey,NM New Mexico,NY New York,NC North Carolina,ND North Dakota,OH Ohio,OK Oklahoma,OR Oregon,PA Pennsylvania,RI Rhode Island,SC South Carolina,SD South Dakota,TN Tennessee,TX Texas,UT Utah,VT Vermont,VA Virginia,WA Washington,WV West Virginia,WI Wisconsin,WY Wyoming")
+    .split(",").map((s) => [s.slice(0, 2), s.slice(3)]),
+);
+const SAME_ANSWER = [
+  [/\b(?:united states of america|u s a|usa|u s|us)\b/g, "united states"],
+  [/\bb s(?: c)?\b|\bbsc?\b/g, "bachelor of science"], [/\bb a\b|\bba\b/g, "bachelor of arts"],
+  [/\bm s(?: c)?\b|\bmsc?\b/g, "master of science"], [/\bph d\b|\bphd\b/g, "doctor of philosophy"],
+  [/\b(bachelor|master|doctor)s\b/g, "$1"],
+  [/^(?:man|male)$/, "male"], [/^(?:woman|female)$/, "female"],
+];
+const GENERIC_OPTION_WORDS = new Set(["of", "in", "the", "and", "or", "to", "for", "at", "university", "college", "school", "institute", "degree", "state", "city", "other"]);
+const DECLINE_RE = /prefer not|declin|(?:don t|do not) (?:wish|want)|not (?:to )?disclose|rather not|choose not|opt out|not (?:to )?(?:say|answer|identify|specified)|wish not/;
+const NEGATIVE_RE = /\b(?:no|not|never|without|don t|none|non)\b/;
+
+function normalizeOption(text) {
+  let s = String(text || "").trim()
+    .replace(/^([A-Z]{2})$/, (m, code) => US_STATES[code] || m)
+    .replace(/,\s*([A-Z]{2})\b/g, (m, code) => (US_STATES[code] ? `, ${US_STATES[code]}` : m))
+    .toLowerCase().replace(/[^a-z0-9+#]+/g, " ").trim();
+  for (const [re, same] of SAME_ANSWER) s = s.replace(re, same);
+  return s;
+}
+
+/**
+ * How well an option expresses the stored answer: 0 (no) to 100 (identical).
+ * Works on whole words, so "Female" never matches "male" and "Eastern
+ * University" never matches "Northeastern University".
+ */
+function optionScore(optionText, answer) {
+  const o = normalizeOption(optionText), a = normalizeOption(answer);
+  if (!o || !a) return 0;
+  if (o === a) return 100;
+
+  const optionDeclines = DECLINE_RE.test(o), answerDeclines = DECLINE_RE.test(a);
+  if (optionDeclines || answerDeclines) return optionDeclines && answerDeclines ? 85 : 0;
+  if (a === "yes") return /^yes\b/.test(o) ? 90 : 0;
+  if (a === "no") return /^no\b/.test(o) ? 90 : /^(?:i (?:am|have|do) not|i don t|not) (?!applicable|sure)/.test(o) ? 60 : 0;
+  if (NEGATIVE_RE.test(o) !== NEGATIVE_RE.test(a)) return 0;
+
+  const starts = (long, short) => long.startsWith(`${short} `);
+  const within = (long, short) => ` ${long} `.includes(` ${short} `);
+  if (starts(o, a)) return 80;
+  if (starts(a, o)) return GENERIC_OPTION_WORDS.has(o) ? 0 : 70;
+  if (within(o, a) || (within(a, o) && !GENERIC_OPTION_WORDS.has(o))) return 60;
+
+  const words = (s) => new Set(s.split(" ").filter((w) => w.length > 1 && !GENERIC_OPTION_WORDS.has(w)));
+  const O = words(o), A = words(a);
+  const shared = [...A].filter((w) => O.has(w)).length;
+  if (shared < 2 || shared / Math.min(O.size, A.size) < 0.66) return 0;
+  return 50 + Math.round((shared / Math.max(O.size, A.size)) * 9);
+}
+
+/** The one option that expresses `answer`; null when none does or it's a toss-up. */
+function pickOption(options, answer) {
+  const ranked = options
+    .map((option) => ({ option, score: optionScore(option.text, answer), length: option.text.length }))
+    .filter((r) => r.score > 0)
+    .sort((a, b) => b.score - a.score || a.length - b.length);
+  if (!ranked.length) return null;
+  const [best, next] = ranked;
+  if (next && next.score === best.score && best.score < 70 && normalizeOption(next.option.text) !== normalizeOption(best.option.text)) return null;
+  return { ...best.option, score: best.score };
+}
+
+/**
+ * "East Asian, South Asian" for a pick-several question. Answers picked in the
+ * sidebar come one per line, because an option can contain commas itself.
+ */
+function splitMultiAnswer(text) {
+  const s = String(text || "");
+  return s.split(s.includes("\n") ? /\n/ : /\s*[;|,]\s*/).map((s) => s.trim()).filter(Boolean);
+}
+
+// ─── Autofill ────────────────────────────────────────────────────────────────
+
+const FIELD_TIMEOUT_MS = 12_000;
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const skip = (reason) => ({ ok: false, reason });
+const quote = (t) => `"${t.length > 40 ? `${t.slice(0, 40)}…` : t}"`;
+
+async function waitFor(fn, timeoutMs, stepMs = 60) {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    const value = fn();
+    if (value) return value;
+    if (Date.now() >= deadline) return null;
+    await sleep(stepMs);
+  }
+}
+
+/**
+ * answers: Array<{ selector, label, text }>
+ * @returns {{ filled: number, skipped: number, filledSelectors: string[], reasons: Record<string, string> }}
+ */
+async function autofill(answers) {
+  const filledSelectors = [];
+  const reasons = {};
+  for (const answer of answers) {
+    if (!answer.text?.trim()) continue;
+    const result = await Promise.race([
+      fillAnswer(answer).catch((e) => {
+        console.warn("[Tailr] Autofill failed for", answer.label, e);
+        return skip("This field didn't accept the answer");
+      }),
+      sleep(FIELD_TIMEOUT_MS).then(() => skip("This field took too long to respond")),
+    ]);
+    if (result.ok) filledSelectors.push(answer.selector);
+    else reasons[answer.selector] = result.reason;
+  }
+  return { filled: filledSelectors.length, skipped: answers.length - filledSelectors.length, filledSelectors, reasons };
+}
+
+async function fillAnswer({ selector, label, text }) {
+  const question = findQuestion(selector, label);
+  if (!question) return skip("This question is no longer on the page");
+  const answer = text.trim();
+  if (question.kind === "text") return fillText(question, answer);
+  if (question.kind === "select") return fillSelect(question, answer);
+  if (question.kind === "dropdown") return fillDropdown(question, answer);
+  return fillChoice(question, answer);
+}
+
+/**
+ * Look the question up again at fill time, because earlier answers can re-render
+ * the form. Both the control and its label have to agree; a control that now
+ * sits under a different question is never filled.
+ */
+function findQuestion(selector, label) {
+  const questions = collectQuestions();
+  const wanted = normalizeLabelText(label);
+  const sameLabel = (q) => !wanted || normalizeLabelText(q.label.slice(0, 400)) === wanted;
+  let el = null;
+  try { el = document.querySelector(selector); } catch { /* stale selector */ }
+  const exact = el && questions.find((q) => q.el === el || q.options.some((o) => o.el === el));
+  if (exact) return sameLabel(exact) ? exact : null;
+  const matches = wanted ? questions.filter(sameLabel) : [];
+  return matches.length === 1 ? matches[0] : null;
+}
+
+// ── Text ──
+
+async function fillText({ el, label }, answer) {
+  if (isEditable(el)) {
+    el.focus();
+    document.execCommand("selectAll", false, null);
+    document.execCommand("insertText", false, answer);
+    return el.innerText.trim() ? { ok: true } : skip("This field didn't accept the answer");
+  }
+
+  const value = valueForInput(el, answer);
+  if (value == null) return skip(`${quote(answer)} isn't valid for this field`);
+  const limit = getFieldLimit(el, label).maxChars;
+  // Cutting an answer mid-thought is worse than leaving it to the user.
+  if (limit && value.length > limit) return skip(`Your saved answer is ${value.length} characters; this field allows ${limit}`);
+
+  setNativeValue(el, value);
+  const suggestion = await pickSuggestion(el, value, label);
+  if (suggestion === false) return skip(`No suggestion matches ${quote(value)}`);
+  el.dispatchEvent(new Event("change", { bubbles: true }));
+  el.dispatchEvent(new FocusEvent("blur"));
+  el.dispatchEvent(new FocusEvent("focusout", { bubbles: true }));
+  await sleep(30); // a framework that rejects the value resets it on the next tick
+  return el.value.trim() ? { ok: true } : skip("This field didn't accept the answer");
+}
+
+/** The answer in the form this input accepts, or null when it can't be. */
+function valueForInput(el, answer) {
+  const type = (el.type || "").toLowerCase();
+  if (type === "email") return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(answer) ? answer : null;
+  if (type === "url") {
+    if (/^https?:\/\//i.test(answer)) return answer;
+    return /^[\w-]+(?:\.[\w-]+)+(?:\/\S*)?$/.test(answer) ? `https://${answer}` : null;
+  }
+  if (type === "number") {
+    const n = answer.replace(/[$,\s]/g, "").match(/^\d+(?:\.\d+)?/)?.[0];
+    return n ?? null;
+  }
+  if (type === "date" || type === "month") {
+    const iso = answer.match(/\b(\d{4})-(\d{2})(?:-(\d{2}))?\b/);
+    const parts = iso ? { year: iso[1], month: Number(iso[2]), day: iso[3] } : parseDateParts(answer);
+    if (!parts?.year || !parts.month) return null;
+    const month = `${parts.year}-${String(parts.month).padStart(2, "0")}`;
+    if (type === "month") return month;
+    return parts.day ? `${month}-${parts.day}` : null; // never invent a day
+  }
+  return answer;
+}
+
+function setNativeValue(el, value) {
+  el.focus();
+  const proto = el.tagName === "TEXTAREA" ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+  Object.getOwnPropertyDescriptor(proto, "value").set.call(el, value);
+  el.dispatchEvent(new InputEvent("input", { bubbles: true, data: value, inputType: "insertText" }));
+}
+
+/**
+ * Plain-looking location boxes often require one of their own suggestions.
+ * @returns {Promise<boolean|null>} null when the field offers no suggestions
+ */
+async function pickSuggestion(el, value, label) {
+  if (!/\b(?:location|city|address)\b/i.test(`${label} ${el.name} ${el.className}`)) return null;
+  const list = el.parentElement?.querySelector('[class*="dropdown"], [class*="suggest"], [class*="autocomplete"], [class*="results"]');
+  if (!list) return null;
+  const leaves = () => Array.from(list.querySelectorAll("*")).filter((n) => !n.children.length && isVisible(n) && n.textContent.trim()).map((n) => ({ el: n, text: n.textContent.trim() }));
+  let choice = null;
+  // Ask again with just the city when the first lookup is slow or finds nothing.
+  for (const query of new Set([value, value.split(",")[0].trim()])) {
+    if (el.value !== query) setNativeValue(el, query);
+    for (const type of ["keydown", "keyup"]) el.dispatchEvent(new KeyboardEvent(type, { bubbles: true, key: query.slice(-1) }));
+    choice = await waitFor(() => pickOption(leaves(), value), 3500, 120);
+    if (choice) break;
+  }
+  if (!choice) {
+    setNativeValue(el, "");
+    return false;
+  }
+  press(choice.el);
+  await sleep(120);
+  return true;
+}
+
+// ── Native select, radios, checkboxes, yes/no buttons ──
+
+function fillSelect({ el, options }, answer) {
+  const choice = pickOption(options, answer) || options.map((o) => ({ ...o, score: o.el.value.toLowerCase() === answer.toLowerCase() ? 100 : 0 })).find((o) => o.score);
+  if (!choice) return skip(`No option matches ${quote(answer)}`);
+  Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value").set.call(el, choice.el.value);
+  el.dispatchEvent(new Event("input", { bubbles: true }));
+  el.dispatchEvent(new Event("change", { bubbles: true }));
+  return el.value === choice.el.value ? { ok: true } : skip("This field didn't accept the answer");
+}
+
+async function fillChoice({ kind, options }, answer) {
+  if (kind === "checkbox") {
+    // Tick a lone box only for an explicit stored yes; never infer agreement.
+    const box = options[0].el;
+    const a = normalizeOption(answer);
+    const yes = /^(?:yes|true|agree|i agree|checked|i consent)$/.test(a) || (options[0].text && a === normalizeOption(options[0].text));
+    const no = /^(?:no|false|disagree|unchecked)$/.test(a);
+    if (!yes && !no) return skip(`${quote(answer)} doesn't say whether to tick this`);
+    if (isChosen(box) !== Boolean(yes)) await chooseOption(box);
+    return isChosen(box) === Boolean(yes) ? { ok: true } : skip("This field didn't accept the answer");
+  }
+
+  // Only split when the whole answer isn't itself an option: some contain commas.
+  const whole = pickOption(options, answer);
+  const several = kind === "multi" && (answer.includes("\n") || !whole || whole.score < 80);
+  const wanted = several ? splitMultiAnswer(answer) : [answer];
+  const picks = wanted.map((w) => pickOption(options, w)).filter(Boolean);
+  if (!picks.length) return skip(`No option matches ${quote(answer)}`);
+  for (const pick of picks) if (!isChosen(pick.el)) await chooseOption(pick.el);
   return { ok: true };
 }
 
-// ─── Autofill ─────────────────────────────────────────────────────────────────
-
-/**
- * answers: Array<{ selector: string, text: string }>
- * Routes each field through the active site adapter's fillField strategy.
- */
-async function autofill(answers) {
-  let filled = 0;
-  let skipped = 0;
-
-  const adapter = getActiveAdapter();
-  console.log(`[RO] autofill using "${adapter.name}" adapter for ${answers.length} field(s)`);
-
-  for (const answer of answers) {
-    if (!answer.text?.trim()) { skipped++; continue; }
-
-    let el = null;
-    try {
-      el = document.querySelector(answer.selector);
-    } catch {
-      // malformed selector
-    }
-
-    if (!isFillTarget(el)) {
-      // Fallback: resolve input element dynamically by question label
-      el = findInputByLabel(answer.label);
-    }
-
-    if (!isFillTarget(el)) {
-      console.warn(`[RO] skipped "${answer.label}" — element not found or hidden (selector: ${answer.selector})`);
-      skipped++;
-      continue;
-    }
-
-    // A selector may land on the question's wrapper rather than its control.
-    el = narrowToControl(el, answer.label);
-    if (!isFillTarget(el)) {
-      console.warn(`[RO] skipped "${answer.label}" — wrapper holds several controls, none clearly its own`);
-      skipped++;
-      continue;
-    }
-
-    // Guard against a fallback landing on someone else's field: the control we
-    // resolved must sit under the question we were told to answer.
-    const resolvedLabel = normalizeLabelText(getGroupLabel(el) || getFieldLabel(el) || "");
-    const wantedLabel = normalizeLabelText(answer.label);
-    if (wantedLabel && resolvedLabel && !resolvedLabel.startsWith(wantedLabel) && !wantedLabel.startsWith(resolvedLabel)) {
-      console.warn(`[RO] skipped "${answer.label}" — resolved to a different question ("${resolvedLabel}")`);
-      skipped++;
-      continue;
-    }
-
-    if (valueConflictsWithField(el, answer.text)) {
-      console.warn(`[RO] skipped "${answer.label}" — "${answer.text.slice(0, 40)}" doesn't belong in this control`);
-      skipped++;
-      continue;
-    }
-
-    console.log(`[RO] [${adapter.name}] filling "${answer.label}" → <${el.tagName} type="${el.type || ""}" role="${el.getAttribute("role") || ""}">`);
-
-    try {
-      const ok = await adapter.fillField(el, answer.text);
-      if (ok) filled++; else skipped++;
-    } catch (e) {
-      console.warn("[Tailr] Autofill failed for", answer.selector, e);
-      skipped++;
-    }
+/** Click the visible stand-in, then make sure the real input followed. */
+async function chooseOption(el) {
+  const target = el.tagName === "INPUT" && !isVisible(el) ? el.labels?.[0] || el : el;
+  const before = isChosen(el);
+  safeClick(target);
+  await sleep(40);
+  if (el.tagName === "INPUT" && el.checked === before) {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "checked").set.call(el, !before);
+    el.dispatchEvent(new Event("input", { bubbles: true }));
+    el.dispatchEvent(new Event("change", { bubbles: true }));
   }
+}
 
-  return { filled, skipped };
+/** Press and click the way a pointer does; many widgets open on mousedown. */
+function press(el) {
+  for (const type of ["pointerdown", "mousedown", "pointerup", "mouseup"]) {
+    const Ctor = type.startsWith("pointer") && typeof PointerEvent === "function" ? PointerEvent : MouseEvent;
+    el.dispatchEvent(new Ctor(type, { bubbles: true, cancelable: true, button: 0 }));
+  }
+  el.click();
 }
 
 /**
- * A stored selector can resolve to the question's wrapper instead of its
- * control (Ashby puts `data-field-path` on a div). Filling a wrapper writes
- * into whatever input comes first inside it, which is how a LinkedIn URL ends
- * up in the name box, so resolve to the control that belongs to THIS question.
- *
- * Returns the container unchanged when it holds no control at all — styled
- * option-button groups have none, and the adapter clicks the buttons itself.
+ * Press a control without ever submitting the form: a <button> with no `type`
+ * defaults to submit.
  */
-function narrowToControl(el, label) {
-  if (!el || isControlEl(el)) return el;
-
-  const controls = Array.from(
-    el.querySelectorAll(
-      'textarea, select, input:not([type="hidden"]):not([type="file"]), [contenteditable="true"], [contenteditable=""], [role="combobox"], [role="textbox"]'
-    )
-  ).filter((c) => isFillTarget(c));
-
-  if (!controls.length) return el;
-  if (controls.length === 1) return controls[0];
-
-  const byLabel = findInputByLabel(label);
-  return byLabel && el.contains(byLabel) ? byLabel : null;
+function safeClick(el) {
+  const button = el.closest?.("button") || el;
+  const implicitSubmit = button.tagName === "BUTTON" && !button.hasAttribute("type") && !!button.form;
+  if (implicitSubmit) button.setAttribute("type", "button");
+  try {
+    press(el);
+  } finally {
+    if (implicitSubmit) button.removeAttribute("type");
+  }
 }
 
-// Person-name fields, as opposed to fields that merely contain the word "name"
-// (username, file name, company name, school name…).
-const PERSON_NAME_RE =
-  /\b(first|last|full|legal|preferred|middle|given|family|sur)?\s*name\b/;
-const NON_PERSON_NAME_RE = /(user|file|company|employer|school|university|domain|url|link|host)/;
+// ── Custom dropdowns ──
+
+const OPTION_SEL = [
+  '[role="option"]', '[role="listbox"] li', '[class*="select__option"]', '.dropdown-item:not([disabled])',
+  '[class*="autocomplete-option"]', '[class*="combobox-option"]', '[class*="select-option"]', '[class*="typeahead"] li',
+  '[data-automation-id="promptOption"]',
+].join(", ");
+
+/** Options showing now, limited to this control's own list when it names one. */
+function openOptions(input, ignore) {
+  const ids = [input.getAttribute("aria-controls"), input.getAttribute("aria-owns")].filter(Boolean).join(" ").split(/\s+/);
+  const lists = ids.map((id) => id && document.getElementById(id)).filter(Boolean);
+  const own = lists.flatMap((l) => Array.from(l.querySelectorAll(OPTION_SEL)));
+  const found = own.length ? own : Array.from(document.querySelectorAll(OPTION_SEL)).filter((o) => !ignore.has(o));
+  return found
+    .filter((o) => isVisible(o) && o.getAttribute("aria-disabled") !== "true" && !o.querySelector('[role="option"]'))
+    .map((o) => ({ el: o, text: (o.innerText || o.textContent || "").trim() }))
+    .filter((o) => o.text && !/^no (?:options|results|matches)\b|^loading/i.test(o.text));
+}
+
+/** How to open, read and close one custom dropdown. */
+function dropdownParts(el) {
+  const control = selectControl(el);
+  const input = el.tagName === "INPUT" ? el : el.querySelector("input:not([type=hidden])");
+  const trigger = control || el;
+  const ignore = new Set(Array.from(document.querySelectorAll(OPTION_SEL)).filter(isVisible));
+  const options = () => openOptions(input || el, ignore);
+  const isMulti = Boolean(control?.querySelector('[class*="is-multi"]'));
+
+  const open = async () => {
+    (input || el).focus();
+    if (options().length) return;
+    safeClick(trigger);
+    if (await waitFor(() => options().length, 350)) return;
+    (input || el).dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, cancelable: true, key: "ArrowDown", code: "ArrowDown", keyCode: 40 }));
+    await waitFor(() => options().length, 350);
+  };
+
+  const close = async () => {
+    const target = input || el;
+    target.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, cancelable: true, key: "Escape", code: "Escape", keyCode: 27 }));
+    target.dispatchEvent(new FocusEvent("focusout", { bubbles: true }));
+    target.blur();
+    if (await waitFor(() => !options().length, 300)) return;
+    safeClick(trigger); // a menu that only its own button closes
+  };
+
+  return { input, trigger, options, isMulti, open, close };
+}
+
+// Two dropdowns open at once would read each other's options.
+let pageWork = Promise.resolve();
+function oneAtATime(job) {
+  const run = pageWork.then(job);
+  pageWork = run.catch(() => {});
+  return run;
+}
 
 /**
- * Last-resort sanity check: refuse to write a value whose shape contradicts the
- * control it is about to land in. Cheap insurance against any remaining
- * label/selector mix-up putting a URL or an email address in the name box.
+ * The choices a custom dropdown offers. They aren't on the page until it opens,
+ * so open it, read the list and put everything back as it was.
+ * @returns {Promise<{options: string[], multi: boolean}>} no options when the
+ * list only appears as you type
  */
-function valueConflictsWithField(el, text) {
-  const t = (text || "").trim();
-  if (!t) return false;
+async function readOptions({ selector, label }) {
+  const question = findQuestion(selector, label);
+  if (!question) throw new Error("This question is no longer on the page.");
+  if (question.kind !== "dropdown") return { options: question.options.map((o) => o.text).filter(Boolean), multi: question.kind === "multi" };
 
-  const type = (el.type || "").toLowerCase();
-  const hay = [
-    el.getAttribute?.("name"),
-    el.id,
-    el.getAttribute?.("autocomplete"),
-    el.getAttribute?.("placeholder"),
-    el.getAttribute?.("aria-label"),
-    getFieldLabel(el),
-  ]
-    .filter(Boolean)
-    .join(" ")
-    .toLowerCase();
+  const { options, isMulti, open, close } = dropdownParts(question.el);
+  const { scrollX, scrollY } = window;
+  const seen = new Set();
+  let multi = isMulti;
+  try {
+    await open();
+    await waitFor(() => options().length, 1200); // some lists load when opened
+    for (let idle = 0; idle < 2 && seen.size < MAX_OPTIONS; ) {
+      const now = options();
+      const before = seen.size;
+      for (const o of now) seen.add(o.text);
+      idle = seen.size > before ? 0 : idle + 1;
+      multi ||= now[0]?.el.closest('[role="listbox"]')?.getAttribute("aria-multiselectable") === "true";
+      // Long lists only render the rows in view.
+      const list = now.length ? scrollParent(now[0].el) : null;
+      if (list) list.scrollTop += list.clientHeight;
+      await sleep(80);
+    }
+  } finally {
+    await close();
+    window.scrollTo(scrollX, scrollY);
+  }
+  return { options: [...seen].slice(0, MAX_OPTIONS), multi };
+}
 
-  const isUrl = /^(https?:\/\/|www\.)/.test(t) || /\b[a-z0-9-]+\.(com|io|dev|net|org)\//.test(t);
-  const isEmail = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(t);
-  const isPersonName = PERSON_NAME_RE.test(hay) && !NON_PERSON_NAME_RE.test(hay);
+function scrollParent(el) {
+  for (let node = el.parentElement; node && node !== document.body; node = node.parentElement) {
+    if (node.scrollHeight > node.clientHeight + 4 && /auto|scroll/.test(getComputedStyle(node).overflowY)) return node;
+  }
+  return null;
+}
 
-  if (isPersonName && (isUrl || isEmail)) return true;
-  // Only a dedicated email box — a long question that merely mentions email
-  // ("How did you hear…") can legitimately take free text.
-  const emailBox = type === "email" || (/\be-?mail\b/.test(hay) && hay.length <= 60);
-  if (emailBox && !isEmail) return true;
-  if (type === "url" && !isUrl) return true;
-  return false;
+async function fillDropdown({ el }, answer) {
+  const { input, trigger, options, isMulti, open } = dropdownParts(el);
+  trigger.scrollIntoView({ block: "center" });
+
+  const choose = async (wanted) => {
+    await open();
+    let choice = pickOption(options(), wanted);
+    if (!choice && input && !input.readOnly) {
+      // Long or remote lists only render what you search for.
+      for (const query of new Set([wanted, wanted.split(/[,(]/)[0].trim()])) {
+        setNativeValue(input, query);
+        choice = await waitFor(() => pickOption(options(), wanted), 1800, 100);
+        if (choice) break;
+      }
+    }
+    if (!choice) return false;
+    safeClick(choice.el);
+    await sleep(120);
+    return true;
+  };
+
+  let wanted = [answer];
+  if (isMulti) {
+    await open();
+    // Only split when the whole answer isn't itself an option.
+    if (answer.includes("\n") || !(pickOption(options(), answer)?.score >= 80)) wanted = splitMultiAnswer(answer);
+  }
+  let chosen = 0;
+  for (const w of wanted) if (await choose(w)) chosen++;
+
+  if (!chosen && input) setNativeValue(input, ""); // don't leave search text behind
+  (input || el).dispatchEvent(new FocusEvent("focusout", { bubbles: true }));
+  (input || el).blur();
+  if (!chosen) return skip(`No option matches ${quote(answer)}`);
+  return (await waitFor(() => currentAnswer({ el, kind: "dropdown", options: [] }), 600)) ? { ok: true } : skip("This field didn't accept the answer");
 }
 
 // ─── Inline AI generate button for essay fields ──────────────────────────────
@@ -2443,7 +1870,7 @@ function injectEssayButtonStyles() {
       width: 26px !important;
       height: 26px !important;
       border-radius: 7px !important;
-      background: #7c3aed !important;
+      background: #176b5b !important;
       color: #fff !important;
       border: none !important;
       cursor: pointer !important;
@@ -2471,7 +1898,7 @@ function injectEssayButtonStyles() {
       align-items: center !important;
       gap: 6px !important;
       padding: 5px 10px !important;
-      background: #7c3aed !important;
+      background: #176b5b !important;
       color: #fff !important;
       border-radius: 999px !important;
       font: 600 11px/1.2 system-ui, -apple-system, "Segoe UI", sans-serif !important;
@@ -2511,7 +1938,7 @@ function injectEssayButtonStyles() {
       font-weight: 500 !important;
     }
     .ro-ai-menu-item:hover { background: #f4f4f5 !important; }
-    .ro-ai-menu-item svg { width: 15px !important; height: 15px !important; color: #7c3aed !important; flex: 0 0 auto !important; }
+    .ro-ai-menu-item svg { width: 15px !important; height: 15px !important; color: #176b5b !important; flex: 0 0 auto !important; }
     .ro-ai-menu-item-sub { display: block !important; font-size: 11px !important; font-weight: 400 !important; color: #71717a !important; margin-top: 1px !important; }
     .ro-ai-menu-custom { padding: 6px !important; }
     .ro-ai-menu-custom textarea {
@@ -2526,14 +1953,14 @@ function injectEssayButtonStyles() {
       background: #fff !important;
       outline: none !important;
     }
-    .ro-ai-menu-custom textarea:focus { border-color: #7c3aed !important; }
+    .ro-ai-menu-custom textarea:focus { border-color: #176b5b !important; }
     .ro-ai-menu-custom .ro-ai-menu-row { display: flex !important; gap: 6px !important; margin-top: 6px !important; }
     .ro-ai-menu-submit {
       flex: 1 !important;
       padding: 7px 10px !important;
       border: none !important;
       border-radius: 7px !important;
-      background: #7c3aed !important;
+      background: #176b5b !important;
       color: #fff !important;
       font: inherit !important;
       font-weight: 600 !important;
@@ -2574,20 +2001,28 @@ function isEssayField(el) {
   );
 }
 
+/** Our own floating UI, which must not count as covering a field. */
+const isOurs = (node) => Boolean(node?.closest?.(`.${RO_BTN_CLASS}, .ro-ai-menu, .ro-ai-loading, #resume-optimizer-overlay`));
+
+/**
+ * Pins the button to the field's bottom-right corner, or hides it when that
+ * corner can't be seen: off-screen, hidden by a step change, scrolled under a
+ * sticky header/footer, or clipped by a scrolling panel (Workday does all four).
+ */
 function positionEssayButton(btn, el) {
+  const hide = () => btn.style.setProperty("display", "none", "important");
+  if (!el.isConnected || !isVisible(el)) return hide();
   const rect = el.getBoundingClientRect();
-  // Hide if off-screen or too small
-  if (rect.width < 30 || rect.height < 30 ||
-      rect.bottom < 0 || rect.top > window.innerHeight ||
-      rect.right < 0 || rect.left > window.innerWidth) {
-    btn.style.display = "none !important";
-    return;
-  }
-  btn.style.cssText += `
-    display: flex !important;
-    top: ${Math.round(rect.bottom - 32)}px !important;
-    left: ${Math.round(rect.right - 32)}px !important;
-  `;
+  if (rect.width < 30 || rect.height < 30) return hide();
+  const top = Math.round(rect.bottom - 32), left = Math.round(rect.right - 32);
+  // The button's centre must land on the field itself.
+  const x = left + 13, y = top + 13;
+  if (x < 0 || y < 0 || x >= window.innerWidth || y >= window.innerHeight) return hide();
+  const hit = document.elementsFromPoint(x, y).find((node) => !isOurs(node));
+  if (!hit || (hit !== el && !el.contains(hit))) return hide();
+  btn.style.setProperty("display", "flex", "important");
+  btn.style.setProperty("top", `${top}px`, "important");
+  btn.style.setProperty("left", `${left}px`, "important");
 }
 
 function injectEssayButtons(fields) {
@@ -2619,6 +2054,10 @@ function injectEssayButtons(fields) {
     positionEssayButton(btn, el);
     roEssayButtons.push({ btn, el });
   }
+  // An essay field means an AI answer is likely soon: load the model now.
+  if (roEssayButtons.length) {
+    try { if (chrome?.runtime?.id) chrome.runtime.sendMessage({ type: "WARM_AI_MODEL" }, () => void chrome.runtime.lastError); } catch { /* extension reloading */ }
+  }
 
   // One shared scroll/resize listener to keep buttons aligned
   if (!roScrollListenerAdded) {
@@ -2636,6 +2075,8 @@ function injectEssayButtons(fields) {
     };
     window.addEventListener("scroll", reposition, { passive: true, capture: true });
     window.addEventListener("resize", reposition, { passive: true });
+    // Single-page forms move and hide fields without scrolling or resizing.
+    setInterval(() => { if (roEssayButtons.length) reposition(); }, 400);
   }
 }
 
@@ -2821,6 +2262,54 @@ function showFieldLoadingPill(el) {
   };
 }
 
+/**
+ * The whole question a long-answer field asks: its label plus the description
+ * boards put under it ("Why are you interested? What is your experience
+ * with…?"), which is often where most of the question is.
+ */
+function fieldQuestionText(el, label) {
+  const own = el.isContentEditable ? (el.innerText || "").trim() : "";
+  const strip = (t) => {
+    let out = String(t || "");
+    if (own) out = out.replace(own, " ");
+    return out
+      .replace(/\b\d+\s*\/\s*\d+\b|\b\d+\s+(?:characters?|words?)\s+(?:remaining|left|max(?:imum)?)\b/gi, " ")
+      .replace(/\s*[*✱]\s*$/gm, "")
+      .replace(/[ \t]+/g, " ").replace(/\n\s*\n+/g, "\n").trim();
+  };
+  const described = (el.getAttribute("aria-describedby") || "").split(/\s+/)
+    .map((id) => id && document.getElementById(id)).filter(Boolean).map((n) => textOf(n)).join("\n");
+
+  let around = "";
+  for (let node = el.parentElement, i = 0; node && i < 6 && node !== document.body && node.tagName !== "FORM"; node = node.parentElement, i++) {
+    const others = Array.from(node.querySelectorAll(CONTROL_SEL)).filter((c) => c !== el && !c.contains(el) && !el.contains(c) && isAskable(c));
+    if (others.length) break;
+    const text = strip(textOf(node));
+    if (text.length > 1500) break;
+    around = text;
+  }
+
+  const lines = [];
+  const seen = (t) => lines.some((l) => l.toLowerCase().includes(t.toLowerCase()));
+  for (const chunk of [label, described, around]) {
+    for (const line of strip(chunk).split("\n").map((l) => l.trim()).filter((l) => l.length > 2)) {
+      if (!seen(line)) lines.push(line);
+    }
+  }
+  return lines.join("\n").slice(0, 1200);
+}
+
+/** Answers already written in this form's other long fields, so a new answer can tell a different story. */
+function otherLongAnswers(el) {
+  const fields = Array.from(document.querySelectorAll('textarea, [contenteditable="true"], [contenteditable=""]'));
+  return fields
+    .filter((f) => f !== el && !f.contains(el) && !el.contains(f))
+    .map((f) => (f.isContentEditable ? f.innerText : f.value || "").trim())
+    .filter((t) => t.length >= 80)
+    .slice(0, 4)
+    .map((t) => t.slice(0, 800));
+}
+
 async function runFieldGenerate(field, el, btn, customInstructions) {
   if (btn.disabled) return;
   btn.disabled = true;
@@ -2829,6 +2318,7 @@ async function runFieldGenerate(field, el, btn, customInstructions) {
   const removeLoading = showFieldLoadingPill(el);
 
   const limit = getFieldLimit(el, field.label);
+  const current = (el.isContentEditable ? el.innerText : el.value || "").trim();
   if (limit.maxChars || limit.maxWords) {
     console.log(`[RO] field limit:`, limit);
   }
@@ -2841,8 +2331,11 @@ async function runFieldGenerate(field, el, btn, customInstructions) {
           {
             type: "GENERATE_FIELD_ANSWER",
             payload: {
-              question: field.label,
+              question: fieldQuestionText(el, field.label),
               jd: cachedScrape?.jd || "",
+              // What the applicant typed themselves is a draft to keep; our own last answer isn't.
+              draftAnswer: current && current !== el.dataset.tailrAnswer ? current.slice(0, 2000) : "",
+              otherAnswers: otherLongAnswers(el),
               customInstructions: customInstructions || "",
               maxChars: limit.maxChars,
               maxWords: limit.maxWords,
@@ -2881,6 +2374,7 @@ async function runFieldGenerate(field, el, btn, customInstructions) {
       el.dispatchEvent(new Event("input", { bubbles: true }));
       el.dispatchEvent(new Event("change", { bubbles: true }));
     }
+    el.dataset.tailrAnswer = answer;
     const within = limit.maxChars ? ` (${answer.length}/${limit.maxChars})` : "";
     showFieldBtnTooltip(btn, `Done ✓${within}`, false);
   } catch (e) {
@@ -2917,124 +2411,6 @@ function showFieldBtnTooltip(btn, msg, isError) {
   setTimeout(() => tip.remove(), 2000);
 }
 
-// ─── Combobox / live-search autofill ─────────────────────────────────────────
-
-function isComboboxEl(el) {
-  const role = (el.getAttribute("role") || "").toLowerCase();
-  return (
-    role === "combobox" ||
-    role === "listbox" ||
-    el.getAttribute("aria-autocomplete") != null ||
-    (el.getAttribute("aria-haspopup") != null &&
-      el.getAttribute("aria-haspopup") !== "false" &&
-      el.getAttribute("aria-haspopup") !== "")
-  );
-}
-
-/**
- * Score a candidate dropdown option element against the target text.
- * Returns a number > 0 when it's a plausible match.
- */
-function scoreDropdownOption(el, target) {
-  const text = (el.textContent || el.innerText || "").trim().toLowerCase();
-  if (!text || text.length < 2) return 0;
-  if (text === target) return 5;
-  if (text.startsWith(target)) return 4;
-  if (target.startsWith(text) && text.length >= 4) return 3;
-  if (text.includes(target)) return 2;
-  if (target.includes(text) && text.length >= 4) return 1;
-  // Word-level overlap as a fractional score
-  const tw = target.split(/\s+/).filter((w) => w.length >= 3);
-  if (tw.length === 0) return 0;
-  const ew = text.split(/\s+/);
-  const hits = tw.filter((w) => ew.some((e) => e.includes(w) || w.includes(e))).length;
-  return hits > 0 ? (hits / Math.max(tw.length, ew.length)) * 0.8 : 0;
-}
-
-/**
- * Search for rendered dropdown option elements near the given anchor element.
- * Looks in ancestor containers first, then falls back to the whole document
- * (React portals mount dropdowns directly on <body>).
- */
-function findRenderedDropdownOptions(anchorEl) {
-  const OPTION_SEL = [
-    '[role="option"]',
-    '[role="listbox"] li',
-    'ul[role="listbox"] > *',
-    '.dropdown-item:not([disabled])',
-    '[class*="suggestion"]:not([disabled])',
-    '[class*="autocomplete-option"]',
-    '[class*="combobox-option"]',
-    '[class*="select-option"]',
-    '[class*="typeahead"] li',
-    '[data-testid*="option"]',
-    '[data-qa*="option"]',
-  ].join(", ");
-
-  // Walk up to 7 ancestor containers
-  let container = anchorEl.parentElement;
-  for (let i = 0; i < 7 && container && container !== document.body; i++) {
-    const found = container.querySelectorAll(OPTION_SEL);
-    if (found.length > 0) return Array.from(found);
-    container = container.parentElement;
-  }
-
-  // Portal fallback — dropdown mounted on body
-  return Array.from(document.querySelectorAll(OPTION_SEL));
-}
-
-/**
- * Simulate typing into a combobox, wait for the dropdown to populate, then
- * click the best-matching option. Returns true if an option was clicked.
- */
-async function fillCombobox(el, text) {
-  const target = text.trim().toLowerCase();
-
-  // Focus and inject the search string to trigger the ATS autocomplete handler
-  el.focus();
-  const nativeSetter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
-  if (nativeSetter) nativeSetter.call(el, text); else el.value = text;
-
-  el.dispatchEvent(new Event("focus", { bubbles: true }));
-  el.dispatchEvent(new InputEvent("input", { bubbles: true, data: text, inputType: "insertText" }));
-  el.dispatchEvent(new Event("change", { bubbles: true }));
-  // Some ATS listen for keydown to open the dropdown
-  el.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, key: text.slice(-1), keyCode: text.charCodeAt(text.length - 1) }));
-  el.dispatchEvent(new KeyboardEvent("keyup", { bubbles: true, key: text.slice(-1) }));
-
-  // Poll for rendered options (80 ms interval, 1600 ms total timeout)
-  const POLL_MS = 80;
-  const TIMEOUT_MS = 1600;
-  const deadline = Date.now() + TIMEOUT_MS;
-  let bestOption = null;
-  let bestScore = 0;
-
-  while (Date.now() < deadline) {
-    const candidates = findRenderedDropdownOptions(el);
-    if (candidates.length > 0) {
-      for (const opt of candidates) {
-        const s = scoreDropdownOption(opt, target);
-        if (s > bestScore) { bestScore = s; bestOption = opt; }
-      }
-      // Stop early if we have a high-confidence match
-      if (bestScore >= 2) break;
-    }
-    await new Promise((r) => setTimeout(r, POLL_MS));
-  }
-
-  if (!bestOption || bestScore === 0) return false;
-
-  // Click the option to commit the selection
-  bestOption.dispatchEvent(new MouseEvent("mouseover", { bubbles: true }));
-  bestOption.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true }));
-  bestOption.click();
-  bestOption.dispatchEvent(new MouseEvent("mouseup", { bubbles: true }));
-
-  // Brief settle so the ATS can update its state before the next field
-  await new Promise((r) => setTimeout(r, 120));
-  return true;
-}
-
 // ─── Work Experience auto-fill (Workday + generic) ───────────────────────────
 
 const MONTHS = [
@@ -3046,7 +2422,7 @@ const MONTHS = [
 function parseDateParts(str) {
   const s = (str || "").trim().toLowerCase();
   if (!s) return null;
-  if (/present|current|now|ongoing/.test(s)) return { present: true };
+  if (/^(?:present|current|now|ongoing)\b/.test(s)) return { present: true };
 
   let year = null;
   const yearMatch = s.match(/\b(19|20)\d{2}\b/);
@@ -3225,15 +2601,15 @@ async function fillOneExperiencePanel(panel, exp) {
   if (location && exp.location) fireInput(location, exp.location);
 
   const desc = findFieldInPanel(panel, ["roleDescription", "description"], ["description", "responsibilities", "summary"]);
-  if (desc && exp.bullets?.length) fireInput(desc, exp.bullets.join("\n"));
+  if (desc && exp.bullets?.length) fireInput(desc, exp.bullets.join("\n").replace(/\*\*/g, ""));
 
-  // "I currently work here" checkbox if end date is present/ongoing
-  const endParts = parseDateParts(exp.end);
+  // An experience with no end date is the current one, as in the profile view.
+  const endParts = exp.end?.trim() ? parseDateParts(exp.end) : { present: true };
   if (endParts?.present) {
     const cb = panel.querySelector(
-      '[data-automation-id="currentlyWorkHere"] input, input[type="checkbox"][aria-label*="current" i]'
+      '[data-automation-id="currentlyWorkHere"] input, input[type="checkbox"][data-automation-id="currentlyWorkHere"], input[type="checkbox"][aria-label*="current" i]'
     );
-    if (cb && !cb.checked) cb.click();
+    if (cb && !cb.checked) safeClick(cb);
   }
 
   // Dates
@@ -3256,33 +2632,26 @@ async function fillWorkExperience(experiences) {
   section.scrollIntoView({ behavior: "smooth", block: "center" });
   await new Promise((r) => setTimeout(r, 300));
 
+  const valueOf = (panel, ids, words) => (findFieldInPanel(panel, ids, words)?.value || "").trim().toLowerCase();
+  const titleIn = (panel) => valueOf(panel, ["jobTitle"], ["job title", "title", "position"]);
+  const companyIn = (panel) => valueOf(panel, ["company"], ["company", "employer", "organization"]);
+
   let filled = 0;
   for (const exp of experiences) {
-    const before = getExperiencePanels(section).length;
-    const addBtn = findAddButton(section);
-    if (!addBtn) {
-      // No add button — maybe one blank panel already exists for the first entry
-      const panels = getExperiencePanels(section);
-      if (panels.length > filled) {
-        await fillOneExperiencePanel(panels[panels.length - 1], exp);
-        filled++;
-        continue;
-      }
-      break;
+    const panels = getExperiencePanels(section);
+    // Reuse this job's own entry, then an empty one, before adding another;
+    // running twice must not duplicate the applicant's history.
+    let panel =
+      panels.find((p) => companyIn(p) && companyIn(p) === (exp.company || "").trim().toLowerCase() && (!titleIn(p) || titleIn(p) === (exp.title || "").trim().toLowerCase())) ||
+      panels.find((p) => !titleIn(p) && !companyIn(p));
+    if (!panel) {
+      const addBtn = findAddButton(section);
+      if (!addBtn) break;
+      safeClick(addBtn);
+      panel = await waitFor(() => getExperiencePanels(section).find((p) => !panels.includes(p)), 2000, 100);
+      if (!panel) break;
     }
-
-    addBtn.click();
-
-    // Wait for a new panel to render
-    const deadline = Date.now() + 2000;
-    let panels = getExperiencePanels(section);
-    while (panels.length <= before && Date.now() < deadline) {
-      await new Promise((r) => setTimeout(r, 100));
-      panels = getExperiencePanels(section);
-    }
-    if (panels.length === 0) break;
-
-    await fillOneExperiencePanel(panels[panels.length - 1], exp);
+    await fillOneExperiencePanel(panel, exp);
     filled++;
   }
 
@@ -3321,14 +2690,6 @@ function isChoiceVisible(el) {
     el.closest?.('label, [class*="_option_"], [class*="option"]'),
   ];
   return proxies.some((p) => p && isVisible(p));
-}
-
-/** True if `el` is something we can actually write an answer into. */
-function isFillTarget(el) {
-  if (!el) return false;
-  // Never text-fill a file input — the native value setter throws InvalidStateError.
-  if (el.tagName === "INPUT" && (el.type || "").toLowerCase() === "file") return false;
-  return isChoiceInput(el) ? isChoiceVisible(el) : isVisible(el);
 }
 
 function normalizeLabelText(str) {

@@ -1,10 +1,12 @@
-import { compileTrustedTemplateLatex, LatexCompileError } from "@/app/lib/latex-compiler";
+import { compileIsolatedLatex, compileTrustedTemplateLatex, LatexCompileError } from "@/app/lib/latex-compiler";
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { currentUserId } from "@/auth";
 
 import { RESUME_TEMPLATE_IDS } from "@/app/lib/resume-templates";
-import { ProfileSchema } from "@/app/lib/profile-model";
+import { ProfileSchema, type Profile } from "@/app/lib/profile-model";
+import { ResumeDocSchema } from "@/app/lib/document-schemas";
+import { mergeProfileForResume } from "@/app/lib/merge-profile-for-resume";
 import { fitResumeToPageLimit } from "@/app/lib/resume-pdf-fit";
 
 export const runtime = "nodejs";
@@ -20,7 +22,21 @@ const BodySchema = z.object({
   manualOrder: z.boolean().optional().default(false),
   title: z.string().optional(),
   template: z.enum(RESUME_TEMPLATE_IDS).catch("jake").default("jake"),
+  /** When tailoring: trim the bullets that show the fewest job keywords first. */
+  jd: z.string().max(60_000).optional().default(""),
+  /**
+   * A saved résumé from the app. Its entries, order, template, per-résumé
+   * edits and hand-written LaTeX replace the fields above, so the PDF matches
+   * the app's Download PDF exactly.
+   */
+  resumeDoc: ResumeDocSchema.optional(),
 });
+
+/** "Manav Sharma" → "Manav_Sharma_Resume.pdf": the name a recruiter sees on the upload. */
+function resumeFilename(profile: Pick<Profile, "name">) {
+  const base = (profile.name ?? "").normalize("NFKD").replace(/[^\w\s-]/g, "").trim().replace(/\s+/g, "_");
+  return `${base || "Resume"}${base ? "_Resume" : ""}.pdf`;
+}
 
 /** Build a one-page PDF (any built-in template) from profile + optimized bullets (Chrome extension). */
 export async function POST(req: Request) {
@@ -40,20 +56,27 @@ export async function POST(req: Request) {
     );
   }
 
-  const {
-    profile,
-    experienceBulletsById,
-    projectBulletsById,
-    selectedExperienceIds,
-    selectedProjectIds,
-    subsetEnabled,
-    manualOrder,
-    title,
-    template,
-  } = parsed.data;
+  const { experienceBulletsById, projectBulletsById, jd, resumeDoc } = parsed.data;
+  let { profile, selectedExperienceIds, selectedProjectIds, subsetEnabled, manualOrder, title, template } = parsed.data;
+  if (resumeDoc) {
+    profile = mergeProfileForResume(profile, resumeDoc);
+    selectedExperienceIds = resumeDoc.defaults.experienceIds;
+    selectedProjectIds = resumeDoc.defaults.projectIds;
+    ({ subsetEnabled, manualOrder, template } = resumeDoc);
+    title = resumeDoc.title;
+  }
+  const filename = resumeFilename(profile);
 
 
   try {
+    // Hand-written LaTeX is compiled as written, like the app's Download PDF.
+    if (resumeDoc?.latexMode === "custom" && resumeDoc.customLatex.trim()) {
+      const bytes = await compileIsolatedLatex(resumeDoc.customLatex);
+      return new NextResponse(new Uint8Array(bytes), {
+        status: 200,
+        headers: { "Content-Type": "application/pdf", "Content-Disposition": `attachment; filename="${filename}"`, "X-Resume-Filename": filename },
+      });
+    }
     const fitted = await fitResumeToPageLimit({
       profile,
       experienceIds: selectedExperienceIds,
@@ -67,6 +90,7 @@ export async function POST(req: Request) {
       highlightMetrics: true,
       compile: compileTrustedTemplateLatex,
       maxPages: 1,
+      jd,
     });
 
     if (!fitted.fits) {
@@ -81,9 +105,12 @@ export async function POST(req: Request) {
       status: 200,
       headers: {
         "Content-Type": "application/pdf",
-        "Content-Disposition": 'attachment; filename="resume-tailored.pdf"',
+        "Content-Disposition": `attachment; filename="${filename}"`,
+        "X-Resume-Filename": filename,
         "X-Resume-Pages": String(fitted.pages),
         "X-Resume-Bullets-Trimmed": String(fitted.bulletsDropped),
+        // What is on the page, so a client can score the résumé it shows.
+        "X-Resume-Kept-Bullets": Buffer.from(JSON.stringify(fitted.keptBullets)).toString("base64"),
       },
     });
   } catch (e) {

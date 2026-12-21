@@ -8,6 +8,7 @@ import {
   LayoutTemplate,
   Plus,
   Sparkles,
+  Star,
   Trash2,
   Wand2,
 } from "lucide-react";
@@ -25,12 +26,22 @@ import { formatListTimestamp } from "../lib/format-date";
 import { RESUME_TEMPLATES, resumeTemplateMeta } from "../lib/resume-templates";
 import {
   useHydratedResumes,
+  useHydratedSettings,
   useWorkspaceOptimizations,
 } from "../lib/use-hydrated-storage";
+import { primaryResume } from "../lib/primary-resume";
 
 export default function ResumeBuilderPage() {
   const [docs, setDocs, storageReady, persistResumes] = useHydratedResumes();
   const { resumeOptimizations } = useWorkspaceOptimizations();
+  const [settings, setSettings, , persistSettings] = useHydratedSettings();
+  const primary = primaryResume(docs, settings.primaryResumeId);
+
+  function makePrimary(id: string) {
+    const next = { ...settings, primaryResumeId: id };
+    setSettings(next);
+    void persistSettings(next);
+  }
 
   const sorted = useMemo(
     () => [...docs].sort((a, b) => b.updatedAt - a.updatedAt),
@@ -80,7 +91,7 @@ export default function ResumeBuilderPage() {
           span={4}
           title="Your resumes"
           icon={<FileText size={15} />}
-          description="Base documents. Tailoring for a job never overwrites them."
+          description="Base documents. Tailoring for a job never overwrites them. The extension attaches your primary résumé when it autofills an application."
         >
           <div className="mt-4">
             {sorted.length === 0 ? (
@@ -95,6 +106,7 @@ export default function ResumeBuilderPage() {
                 {sorted.map((doc) => {
                   const tpl = resumeTemplateMeta(doc.template);
                   const tailored = Boolean(resumeOptimizations?.[doc.id]);
+                  const isPrimary = primary?.id === doc.id;
                   return (
                     <li
                       key={doc.id}
@@ -108,6 +120,12 @@ export default function ResumeBuilderPage() {
                           <span className="rounded bg-surface-sunken px-1.5 py-0.5 font-mono">
                             {doc.latexMode === "custom" ? "Custom LaTeX" : tpl.label}
                           </span>
+                          {isPrimary && (
+                            <span className="inline-flex items-center gap-1 rounded bg-accent px-1.5 py-0.5 font-medium text-on-accent">
+                              <Star size={10} fill="currentColor" aria-hidden />
+                              Primary
+                            </span>
+                          )}
                           {tailored && (
                             <span className="rounded bg-accent-light px-1.5 py-0.5 text-accent-dark">
                               Tailored
@@ -118,6 +136,17 @@ export default function ResumeBuilderPage() {
                       </div>
 
                       <div className="flex shrink-0 items-center gap-1.5">
+                        {!isPrimary && (
+                          <button
+                            type="button"
+                            onClick={() => makePrimary(doc.id)}
+                            title="Attach this résumé when the extension autofills an application"
+                            className="inline-flex items-center gap-1 rounded-md border border-border px-2.5 py-1.5 text-xs transition-colors hover:bg-surface-sunken"
+                          >
+                            <Star size={12} aria-hidden />
+                            Make primary
+                          </button>
+                        )}
                         <Link
                           href={`/resumes/${doc.id}`}
                           className="rounded-md border border-border px-2.5 py-1.5 text-xs transition-colors hover:bg-surface-sunken"

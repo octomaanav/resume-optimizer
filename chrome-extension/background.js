@@ -77,14 +77,30 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
         .catch((e) => sendResponse({ error: e.message }));
       return true;
 
-    case "GENERATE_FIELD_ANSWER":
-      handleGenerateFieldAnswer(message.payload)
+    case "WARM_AI_MODEL":
+      warmAiModel().then(sendResponse).catch(() => sendResponse({ ok: false }));
+      return true;
+
+    case "GENERATE_COVER_LETTER":
+      handleGenerateCoverLetter(message.payload)
         .then(sendResponse)
         .catch((e) => sendResponse({ error: e.message }));
       return true;
 
-    case "EXTRACT_JD_KEYWORDS_DETERMINISTIC":
-      handleExtractJdKeywordsDeterministic(message.payload)
+    case "BUILD_COVER_LETTER_PDF":
+      handleBuildCoverLetterPdf(message.payload)
+        .then(sendResponse)
+        .catch((e) => sendResponse({ error: e.message }));
+      return true;
+
+    case "BUILD_RESUME_PDF":
+      handleBuildResumePdf(message.payload)
+        .then(sendResponse)
+        .catch((e) => sendResponse({ error: e.message }));
+      return true;
+
+    case "GENERATE_FIELD_ANSWER":
+      handleGenerateFieldAnswer(message.payload)
         .then(sendResponse)
         .catch((e) => sendResponse({ error: e.message }));
       return true;
@@ -108,20 +124,105 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 
-async function relayToOriginTab(payload, originTabId) {
-  if (!Number.isInteger(originTabId)) throw new Error("Cannot identify the originating application tab. Reopen the sidebar on that tab.");
-  const tab = { id: originTabId };
+/**
+ * Pass a message to the page the sidebar sits on. Career sites often embed the
+ * application form in a frame, so reading and filling cover every frame; a
+ * field's selector carries its frame id ("12::#email") on the way back.
+ */
+async function relayToOriginTab(payload, tabId) {
+  if (!Number.isInteger(tabId)) throw new Error("Cannot identify the originating application tab. Reopen the sidebar on that tab.");
 
-  try {
-    await chrome.scripting.executeScript({
-      target: { tabId: tab.id },
-      files: ["content.js"],
-    });
-  } catch {
-    // Already injected or restricted page.
+  let frameIds = [0];
+  if (FRAME_MESSAGES.has(payload?.type)) {
+    const injected = await chrome.scripting
+      .executeScript({ target: { tabId, allFrames: true }, files: ["content.js"] })
+      .catch(() => []);
+    frameIds = [...new Set([0, ...injected.map((r) => r.frameId)])];
   }
+  const send = (frameId, message) => withTimeout(chrome.tabs.sendMessage(tabId, message, { frameId }), RELAY_TIMEOUT_MS);
 
-  return chrome.tabs.sendMessage(tab.id, payload);
+  switch (payload?.type) {
+    case "SCRAPE":
+    case "GET_LAST_SCRAPE": {
+      const [page, ...frames] = await Promise.all(
+        // Frames that can't run the script or hold nothing useful don't matter; the page does.
+        frameIds.map((id) => send(id, payload).then((r) => tagFrame(r, id)).catch((e) => { if (!id) throw friendlyRelayError(e); return null; })),
+      );
+      for (const frame of frames.filter(Boolean)) {
+        page.fields = [...(page.fields || []), ...(frame.fields || [])];
+        page.resumeFileInputs = [...(page.resumeFileInputs || []), ...(frame.resumeFileInputs || [])];
+        page.coverLetterFileInputs = [...(page.coverLetterFileInputs || []), ...(frame.coverLetterFileInputs || [])];
+        if ((frame.jd || "").length > (page.jd || "").length && frame.fields?.length) page.jd = frame.jd;
+        if (frame.fields?.length && page.site === "other") page.site = frame.site;
+      }
+      return page;
+    }
+
+    case "AUTOFILL": {
+      const total = { ok: true, filled: 0, skipped: 0, filledSelectors: [], reasons: {} };
+      const byFrame = new Map();
+      for (const answer of payload.answers || []) {
+        const { frameId, selector } = splitFrame(answer.selector);
+        byFrame.set(frameId, [...(byFrame.get(frameId) || []), { ...answer, selector }]);
+      }
+      for (const [frameId, answers] of byFrame) {
+        const result = await send(frameId, { ...payload, answers }).catch((e) => { throw friendlyRelayError(e); });
+        if (result?.error) return result;
+        total.filled += result.filled;
+        total.skipped += result.skipped;
+        total.filledSelectors.push(...result.filledSelectors.map((s) => joinFrame(frameId, s)));
+        for (const [s, reason] of Object.entries(result.reasons || {})) total.reasons[joinFrame(frameId, s)] = reason;
+      }
+      return total;
+    }
+
+    case "GET_OPTIONS":
+    case "ATTACH_RESUME_PDF": {
+      const { frameId, selector } = splitFrame(payload.selector);
+      return send(frameId, { ...payload, selector });
+    }
+
+    case "FILL_WORK_EXPERIENCE": {
+      let last;
+      for (const id of frameIds) {
+        last = await send(id, payload).catch((e) => ({ error: friendlyRelayError(e).message }));
+        if (last?.filled) return last;
+      }
+      return last;
+    }
+
+    default:
+      return send(0, payload);
+  }
+}
+
+const FRAME_MESSAGES = new Set(["SCRAPE", "GET_LAST_SCRAPE", "AUTOFILL", "FILL_WORK_EXPERIENCE"]);
+const RELAY_TIMEOUT_MS = 60_000; // a form that never answers must not hang the sidebar
+
+const joinFrame = (frameId, selector) => (frameId ? `${frameId}::${selector}` : selector);
+
+function splitFrame(selector) {
+  const [, frameId, rest] = /^(\d+)::([\s\S]*)$/.exec(selector || "") || [];
+  return frameId ? { frameId: Number(frameId), selector: rest } : { frameId: 0, selector };
+}
+
+function tagFrame(scrape, frameId) {
+  if (!frameId || !scrape) return scrape;
+  const tag = (item) => ({ ...item, selector: joinFrame(frameId, item.selector) });
+  return { ...scrape, fields: (scrape.fields || []).map(tag), resumeFileInputs: (scrape.resumeFileInputs || []).map(tag), coverLetterFileInputs: (scrape.coverLetterFileInputs || []).map(tag) };
+}
+
+function withTimeout(promise, ms) {
+  let timer;
+  const timeout = new Promise((_, reject) => { timer = setTimeout(() => reject(new Error("The page stopped responding. Refresh it and try again.")), ms); });
+  return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
+}
+
+/** Chrome's wording for a tab that was open when the extension was reloaded. */
+function friendlyRelayError(e) {
+  return /receiving end does not exist|message (?:port|channel) closed/i.test(e?.message || "")
+    ? new Error("Tailr lost its connection to this page. Refresh the page and try again.")
+    : e;
 }
 
 /** Only an explicitly configured app tab may expose its origin-scoped IndexedDB. */
@@ -170,9 +271,12 @@ async function syncProfileFromApp(appUrl) {
   const base = (appUrl || "http://localhost:3000").replace(/\/$/, "");
 
   const device = await deviceWorkspaceFromApp(base);
-  if (device?.snapshot && device.mode !== "cloud") {
+  // Only when the app is set to keep data in this browser. An old browser copy
+  // left from before switching to the cloud workspace has none of the résumés.
+  if (device?.snapshot && device.mode === "local") {
     await chrome.storage.local.set({ workspaceStorageMode: "local", workspaceOwner: device.owner });
-    return { profile: device.snapshot.profile, settings: device.snapshot.workspace.settings, applicationAnswerDocs: device.snapshot.workspace.applicationAnswerDocs };
+    const ws = device.snapshot.workspace;
+    return { profile: device.snapshot.profile, settings: ws.settings, applicationAnswerDocs: ws.applicationAnswerDocs, resumes: ws.resumes ?? [], coverLetterTemplate: latestTemplate(ws.coverLetters) };
   }
   const [profileRes, workspaceRes] = await Promise.all([
     fetch(`${base}/api/database/profiles/me`, { credentials: "include" }),
@@ -194,15 +298,28 @@ async function syncProfileFromApp(appUrl) {
 
   let settings = null;
   let applicationAnswerDocs = [];
+  let resumes = [];
+  let coverLetterTemplate = "";
   if (workspaceRes.ok) {
     const { workspace } = await workspaceRes.json();
     settings = workspace?.settings ?? null;
     applicationAnswerDocs = workspace?.applicationAnswerDocs ?? [];
+    resumes = workspace?.resumes ?? [];
+    coverLetterTemplate = latestTemplate(workspace?.coverLetters);
   }
 
-  if (device?.snapshot) settings = { ...settings, geminiApiKey: device.snapshot.workspace.settings.geminiApiKey, groqApiKey: device.snapshot.workspace.settings.groqApiKey };
+  if (device?.snapshot) {
+    const keys = device.snapshot.workspace.settings;
+    settings = { ...settings, geminiApiKey: keys.geminiApiKey, groqApiKey: keys.groqApiKey, anthropicApiKey: keys.anthropicApiKey, aiProviderKeys: keys.aiProviderKeys || {} };
+  }
   await chrome.storage.local.set({ workspaceStorageMode: "cloud", workspaceOwner: device?.owner ?? null });
-  return { profile, settings, applicationAnswerDocs };
+  return { profile, settings, applicationAnswerDocs, resumes, coverLetterTemplate };
+}
+
+/** The most recently edited base cover letter, which sidebar letters are written from. */
+function latestTemplate(coverLetters) {
+  const latest = [...(coverLetters || [])].sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0))[0];
+  return latest?.templateMarkdown || "";
 }
 
 /** Use the provider selected in the synced app settings. */
@@ -211,8 +328,20 @@ function buildAiHeaders(settings) {
   if (provider === "groq") return { "Content-Type": "application/json", "x-ai-provider": "groq",
     ...(settings?.groqApiKey ? { "x-groq-api-key": settings.groqApiKey.trim() } : {}),
     "x-groq-model": settings?.groqModel || "openai/gpt-oss-120b" };
+  if (provider === "anthropic") return { "Content-Type": "application/json", "x-ai-provider": "anthropic",
+    ...(settings?.anthropicApiKey ? { "x-anthropic-api-key": settings.anthropicApiKey.trim() } : {}),
+    "x-anthropic-model": settings?.anthropicModel || "claude-opus-5-5" };
   if (provider === "gemini") return { "Content-Type": "application/json", "x-ai-provider": "gemini",
     ...(settings?.geminiApiKey ? { "x-gemini-api-key": settings.geminiApiKey.trim() } : {}) };
+  // Every other hosted or self-hosted provider goes through the app's OpenAI-compatible client.
+  if (provider !== "ollama") {
+    const key = settings?.aiProviderKeys?.[provider]?.trim();
+    const model = settings?.aiProviderModels?.[provider]?.trim();
+    return { "Content-Type": "application/json", "x-ai-provider": provider,
+      ...(key ? { "x-ai-api-key": key } : {}),
+      ...(model ? { "x-ai-model": model } : {}),
+      ...(provider === "openai-compatible" ? { "x-ai-base-url": (settings?.openAiCompatibleBaseUrl || "http://127.0.0.1:1234/v1").trim() } : {}) };
+  }
 
   let baseUrl = (settings?.ollamaBaseUrl || "http://127.0.0.1:11434").trim();
   baseUrl = baseUrl.replace(/\/$/, "");
@@ -374,6 +503,7 @@ async function handleOptimizeResume({ jd, profile, settings }) {
       selectedExperienceIds,
       selectedProjectIds,
       subsetEnabled: true,
+      jd: jd || "",
     }),
   });
 
@@ -388,30 +518,85 @@ async function handleOptimizeResume({ jd, profile, settings }) {
   return {
     resume,
     pdfBase64,
-    filename: "resume-tailored.pdf",
+    // Named after the candidate, never "tailored": recruiters see this name.
+    filename: pdfRes.headers.get("X-Resume-Filename") || resumeFilenameFor(profile),
     pages: Number(pdfRes.headers.get("X-Resume-Pages") || 1),
     bulletsDropped: Number(pdfRes.headers.get("X-Resume-Bullets-Trimmed") || 0),
+    keptBullets: decodeKeptBullets(pdfRes.headers.get("X-Resume-Kept-Bullets")),
+    // The (freshly synced) profile the PDF was built from, for scoring it.
+    profile,
+    selectedExperienceIds,
+    selectedProjectIds,
   };
 }
 
-async function handleExtractJdKeywordsDeterministic({ jd, settings }) {
-  const appUrl = (settings?.appUrl || "http://localhost:3000").replace(/\/$/, "");
-  const res = await fetch(`${appUrl}/api/jd/extract-keywords`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ jd: (jd || "").slice(0, 12000) }),
+/** "Manav Sharma" → "Manav_Sharma_Resume.pdf", for an app too old to name the file itself. */
+function resumeFilenameFor(profile) {
+  const base = String(profile?.name || "").normalize("NFKD").replace(/[^\w\s-]/g, "").trim().replace(/\s+/g, "_");
+  return base ? `${base}_Resume.pdf` : "Resume.pdf";
+}
+
+/** A cover letter for this job, written by the app from the profile (and base letter, if any). */
+async function handleGenerateCoverLetter({ jd, profile, settings, coverLetterTemplate }) {
+  const appUrl = (settings.appUrl || "http://localhost:3000").replace(/\/$/, "");
+  await assertOllamaReachable(appUrl, settings);
+  return callGenerate(`${appUrl}/api/ai/generate`, buildAiHeaders(settings), {
+    kind: "coverLetter",
+    jd: jd || "",
+    profile,
+    skillsMd: settings.skillsMd || "",
+    personalContext: settings.personalContext || "",
+    coverLetterTemplate: coverLetterTemplate || "",
   });
+}
 
+/** The letter as a one-page PDF named after the candidate. */
+async function handleBuildCoverLetterPdf({ appUrl, profile, letter }) {
+  const base = (appUrl || "http://localhost:3000").replace(/\/$/, "");
+  const res = await fetch(`${base}/api/extension/cover-letter-pdf`, {
+    method: "POST",
+    credentials: "include",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ profile, letter }),
+  });
   if (!res.ok) {
-    const text = await res.text();
-    throw new Error(`Keyword extraction failed (${res.status}): ${text.slice(0, 400)}`);
+    const data = await res.json().catch(() => ({}));
+    throw new Error(`Couldn't make the cover letter PDF (${res.status}). ${data.error || ""}`.trim());
   }
+  return {
+    pdfBase64: arrayBufferToBase64(await res.arrayBuffer()),
+    filename: res.headers.get("X-Resume-Filename") || "Cover_Letter.pdf",
+  };
+}
 
-  const data = await res.json();
-  const keywords = Array.isArray(data?.keywords)
-    ? data.keywords.filter((k) => typeof k === "string" && k.trim().length > 0)
-    : [];
-  return { keywords };
+/** One of the user's saved résumés as a PDF, built by the app exactly like its Download PDF. */
+async function handleBuildResumePdf({ appUrl, profile, resumeDoc }) {
+  const base = (appUrl || "http://localhost:3000").replace(/\/$/, "");
+  const res = await fetch(`${base}/api/extension/resume-pdf`, {
+    method: "POST",
+    credentials: "include",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ profile, resumeDoc }),
+  });
+  if (!res.ok) {
+    const data = await res.json().catch(() => ({}));
+    throw new Error(`Couldn't build "${resumeDoc?.title || "your résumé"}" (${res.status}). ${data.error || ""}`.trim());
+  }
+  return {
+    pdfBase64: arrayBufferToBase64(await res.arrayBuffer()),
+    filename: res.headers.get("X-Resume-Filename") || resumeFilenameFor(profile),
+  };
+}
+
+/** The bullets that made it onto the one-page PDF, or null from an older app. */
+function decodeKeptBullets(header) {
+  if (!header) return null;
+  try {
+    const bytes = Uint8Array.from(atob(header), (c) => c.charCodeAt(0));
+    return JSON.parse(new TextDecoder().decode(bytes));
+  } catch {
+    return null;
+  }
 }
 
 async function callGenerate(endpoint, headers, body) {
@@ -452,13 +637,31 @@ async function saveQaTemplates({ appUrl, applicationAnswerDocs }) {
   return res.json();
 }
 
+let lastWarmAt = 0;
+/** Asks the app to load the local model before the user clicks, at most every 5 minutes. */
+async function warmAiModel() {
+  if (Date.now() - lastWarmAt < 5 * 60_000) return { ok: true, skipped: true };
+  const stored = await chrome.storage.local.get(["appUrl", "aiProvider", "ollamaBaseUrl", "ollamaModel"]);
+  if ((stored.aiProvider || "ollama") !== "ollama") return { ok: true, skipped: true };
+  lastWarmAt = Date.now();
+  const appUrl = (stored.appUrl || "http://localhost:3000").replace(/\/$/, "");
+  const headers = buildAiHeaders({
+    aiProvider: "ollama",
+    ollamaBaseUrl: stored.ollamaBaseUrl || "http://127.0.0.1:11434",
+    ollamaModel: stored.ollamaModel || "llama3.2",
+  });
+  const res = await fetch(`${appUrl}/api/ai/ollama-health`, { method: "POST", headers, credentials: "include" });
+  return { ok: res.ok };
+}
+
 /**
  * Generate a single AI answer for an inline button click on the job page.
  * Loads profile + settings from storage so the content script doesn't need them.
  */
-async function handleGenerateFieldAnswer({ question, jd, customInstructions, maxChars, maxWords }) {
+async function handleGenerateFieldAnswer({ question, jd, customInstructions, maxChars, maxWords, draftAnswer, otherAnswers }) {
   const stored = await chrome.storage.local.get([
-    "appUrl", "profile", "aiProvider", "geminiApiKey", "groqApiKey", "groqModel",
+    "appUrl", "profile", "aiProvider", "geminiApiKey", "groqApiKey", "groqModel", "anthropicApiKey", "anthropicModel",
+    "aiProviderKeys", "aiProviderModels", "openAiCompatibleBaseUrl",
     "ollamaBaseUrl", "ollamaModel", "skillsMd", "personalContext",
   ]);
 
@@ -472,6 +675,11 @@ async function handleGenerateFieldAnswer({ question, jd, customInstructions, max
     geminiApiKey: stored.geminiApiKey || "",
     groqApiKey: stored.groqApiKey || "",
     groqModel: stored.groqModel || "openai/gpt-oss-120b",
+    anthropicApiKey: stored.anthropicApiKey || "",
+    anthropicModel: stored.anthropicModel || "claude-opus-5-5",
+    aiProviderKeys: stored.aiProviderKeys || {},
+    aiProviderModels: stored.aiProviderModels || {},
+    openAiCompatibleBaseUrl: stored.openAiCompatibleBaseUrl || "",
     ollamaBaseUrl: stored.ollamaBaseUrl || "http://127.0.0.1:11434",
     ollamaModel: stored.ollamaModel || "llama3.2",
   };
@@ -485,7 +693,8 @@ async function handleGenerateFieldAnswer({ question, jd, customInstructions, max
     skillsMd: stored.skillsMd || "",
     personalContext: stored.personalContext || "",
     applicationQuestion: question,
-    draftAnswer: "",
+    draftAnswer: draftAnswer || "",
+    otherAnswers: Array.isArray(otherAnswers) ? otherAnswers.slice(0, 4) : [],
     customInstructions: customInstructions || "",
     maxChars: maxChars || 0,
     maxWords: maxWords || 0,

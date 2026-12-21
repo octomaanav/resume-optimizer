@@ -1,26 +1,34 @@
 import { z } from "zod";
-import { selectByRequiredEvidence } from "@/app/lib/resume-selection";
-import { hasUnsupportedCachePolicy, groundExperienceAnswer } from "@/app/lib/answer-fact-guard";
-import { guardResumeBulletFacts } from "@/app/lib/resume-fact-guard";
-import { generateGroqJson } from "@/app/lib/groq";
+import { rankEntriesForJd, selectByRequiredEvidence, termsShownIn } from "@/app/lib/resume-selection";
+import { relevantJdText, segmentJd } from "@/app/lib/jd-sections";
+import { extractJdKeywordsDeterministic } from "@/app/lib/jd-keyword-extract";
+import { hasUnsupportedCachePolicy } from "@/app/lib/answer-fact-guard";
+import { polishAnswer, sentencesOf } from "@/app/lib/answer-style";
+import { contentWords, guardResumeBulletFacts } from "@/app/lib/resume-fact-guard";
+import { companyFromJd, dropSentences, finishLetter, flattenText, sentencesOf as letterSentences, unsupportedLetterClaims, type LetterEntry } from "@/app/lib/cover-letter-guard";
+import { generateOpenAiCompatibleJson } from "@/app/lib/openai-compatible";
+import { AI_PROVIDERS, isAiProviderId } from "@/app/lib/ai-providers";
+import { generateAnthropicJson } from "@/app/lib/anthropic";
 import { GoogleGenerativeAI } from "@google/generative-ai";
 import { currentUserId } from "@/auth";
 
-import { parseAiOutput } from "@/app/lib/ai-output-schema";
+import { aiOutputJsonSchema, aiOutputTokenLimit, parseAiOutput, restoreMissingBullets } from "@/app/lib/ai-output-schema";
 import { renderSelectedResumeMarkdown } from "@/app/lib/resume-markdown";
 import { sortedExperience, sortedProjects } from "@/app/lib/sort-profile";
 import { computeResumeBulletChanges } from "../../../lib/resume-bullet-diff";
 import {
   formatOllamaConnectionError,
   getOllamaConfig,
+  OLLAMA_DISABLED_MESSAGE,
+  ollamaAllowed,
 } from "@/app/lib/ollama-config";
 import type { Profile } from "@/app/lib/profile-model";
 import { AI_CONFIG, GEMINI_MODEL_CANDIDATES } from "@/app/lib/ai-config";
-import { DEFAULT_OLLAMA_BASE_URL } from "@/app/lib/constants";
-import {
-  formatStoryBriefing,
-  selectStories,
-} from "@/app/lib/story-selection";
+import { ANSWER_JD_CHARS, COVER_LETTER_EXPERIENCE_COUNT, COVER_LETTER_PROJECT_COUNT, DEFAULT_OLLAMA_BASE_URL, OLLAMA_KEEP_ALIVE, TAILORED_BULLETS_PER_ENTRY } from "@/app/lib/constants";
+import { selectStories } from "@/app/lib/story-selection";
+import { entriesUsedIn, questionParts, unansweredParts } from "@/app/lib/answer-question";
+import { ANSWER_INSTRUCTIONS, echoedExample } from "@/app/lib/answer-prompt";
+import { COVER_LETTER_INSTRUCTIONS, jdForLetter, letterStyleProblems } from "@/app/lib/cover-letter-prompt";
 
 export const runtime = "nodejs";
 export const maxDuration = 300;
@@ -45,6 +53,8 @@ const GenerateRequestSchema = z.object({
   personalContext: z.string().optional().default(""),
   applicationQuestion: z.string().optional().default(""),
   draftAnswer: z.string().optional().default(""),
+  /** Answers already written in the form's other fields; their stories aren't retold. */
+  otherAnswers: z.array(z.string().max(2000)).max(6).optional().default([]),
   /** Free-text user guidance, e.g. "use my Web Lead role and focus on leadership". */
   customInstructions: z.string().optional().default(""),
   /** Field length limits detected from the form (0 = none). */
@@ -157,7 +167,6 @@ const OLLAMA_OPTIONS = {
 
 // Keep the model resident between calls to avoid a multi-second reload each
 // time. This only affects load latency, never the generated output.
-const OLLAMA_KEEP_ALIVE = "10m";
 
 async function ollamaChatOnce(
   baseUrl: string,
@@ -235,23 +244,33 @@ async function ollamaGenerateOnce(
 }
 
 /**
- * Qwen and similar models: use JSON mode, strip reasoning prefixes, fall back
+ * Qwen and similar models: constrain output to the schema, strip reasoning prefixes, fall back
  * to /api/generate if /api/chat returns empty (some Ollama builds differ).
  */
 async function ollamaCompleteJson(
   prompt: string,
   baseUrl: string,
-  model: string
+  model: string,
+  schema: Record<string, unknown>,
+  maxTokens: number,
+  temperature = OLLAMA_OPTIONS.temperature,
 ): Promise<string> {
+  const options = { ...OLLAMA_OPTIONS, num_predict: maxTokens, temperature };
   const chatBase = {
     model,
     messages: [{ role: "user", content: prompt }],
     stream: false,
     keep_alive: OLLAMA_KEEP_ALIVE,
-    options: OLLAMA_OPTIONS,
+    options,
   };
 
-  let r = await ollamaChatOnce(baseUrl, model, { ...chatBase, format: "json" });
+  // Reasoning models (qwen3 etc.) otherwise spend a minute or more thinking per
+  // answer. The 400 retry below drops both flags for builds that reject them.
+  let r = await ollamaChatOnce(baseUrl, model, {
+    ...chatBase,
+    format: schema,
+    think: false,
+  });
   if (!r.ok && r.status === 400) {
     r = await ollamaChatOnce(baseUrl, model, chatBase);
   }
@@ -270,11 +289,12 @@ async function ollamaCompleteJson(
       prompt,
       stream: false,
       keep_alive: OLLAMA_KEEP_ALIVE,
-      options: OLLAMA_OPTIONS,
+      options,
     };
     let g = await ollamaGenerateOnce(baseUrl, model, {
       ...genBase,
-      format: "json",
+      format: schema,
+      think: false,
     });
     if (!g.ok && g.status === 400) {
       g = await ollamaGenerateOnce(baseUrl, model, genBase);
@@ -367,14 +387,19 @@ function selectRelevantContext(
   context: string,
   question: string,
   budget: number,
+  jd = "",
+  toldNames: string[] = [],
 ): string {
-  const text = context.trim();
-  if (!text || text.length <= budget) return text;
-
-  const sections = text
+  // Story sections about work another answer already tells are left out, so the
+  // model isn't handed the same story again.
+  const told = toldNames.map((n) => n.trim().toLowerCase()).filter((n) => n.length >= 3);
+  const sections = context.trim()
     .split(/\n(?=#{1,6}\s)/g)
     .map((s) => s.trim())
-    .filter(Boolean);
+    .filter(Boolean)
+    .filter((sec) => !(/^#{1,6}\s/.test(sec) && told.some((n) => sec.split("\n")[0].toLowerCase().includes(n))));
+  const text = sections.join("\n\n");
+  if (!text || text.length <= budget) return text;
 
   if (sections.length <= 1) return text.slice(0, budget) + "\n[...trimmed]";
 
@@ -390,10 +415,14 @@ function selectRelevantContext(
       .filter((w) => w.length > 2 && !stop.has(w)),
   );
 
+  // The question decides most; the posting breaks ties, so "Why Gauntlet?"
+  // pulls the notes about what the company actually does.
+  const jdWords = contentWords(jd);
   const scored = sections.map((sec) => {
     const lower = sec.toLowerCase();
     let score = 0;
-    for (const w of qWords) if (lower.includes(w)) score += 1;
+    for (const w of qWords) if (lower.includes(w)) score += 3;
+    for (const w of contentWords(sec)) if (jdWords.has(w)) score += 0.25;
     return { sec, score };
   });
 
@@ -421,170 +450,163 @@ function selectRelevantContext(
  * deterministically. Only trailing sentences are removed, and only while
  * something substantive remains.
  */
-const SLOP_CLOSER_RE =
-  /^(this|that|it|the (project|experience|work))\b[^.]*\b(demonstrat|showcas|highlight|reflect|underscore|illustrat|taught me|showed me|reinforc|prov(?:es|ed)|speaks to|is a testament)/i;
-
-function stripSlopCloser(answer: string): string {
-  const text = (answer ?? "").trim();
-  if (!text) return text;
-
-  // Split on sentence ends, keeping the punctuation attached.
-  const parts = text.match(/[^.!?]+[.!?]+(?:\s|$)|[^.!?]+$/g);
-  if (!parts || parts.length < 2) return text;
-
-  const kept = [...parts];
-  while (kept.length > 1) {
-    const last = kept[kept.length - 1].trim();
-    if (!SLOP_CLOSER_RE.test(last)) break;
-    kept.pop();
-  }
-
-  const out = kept.join("").trim();
-  return out.length >= 40 ? out : text;
+/** The company an answer is about: from the question ("Why Gauntlet?"), else the posting. */
+function answerCompany(input: GenerateInput): string {
+  const q = (input.applicationQuestion ?? "").trim();
+  const named = q.match(/\b(?:at|join|with|for|about|choose|why)\s+((?:[A-Z][\w&.'-]*)(?:\s+[A-Z][\w&.'-]*){0,2})\s*\??\s*$/)?.[1]
+    ?? q.match(/\b(?:at|join)\s+((?:[A-Z][\w&.'-]*)(?:\s+[A-Z][\w&.'-]*){0,2})\b/)?.[1];
+  return (named && !/^(?:I|We|You|The|This|Our|Your)$/.test(named) ? named.replace(/[.'’]s?$/, "") : "") ||
+    companyFromJd(input.jd ?? "");
 }
 
-function buildApplicationAnswerPrompt(input: GenerateInput) {
+/** The posting minus legal and benefits boilerplate, short enough for a small model. */
+function jdForAnswer(jd: string): string {
+  const kept = segmentJd(jd).filter((s) => s.relevance !== "exclude")
+    .map((s) => [s.heading, s.body].filter(Boolean).join("\n")).join("\n\n").trim();
+  return (kept || jd).slice(0, ANSWER_JD_CHARS);
+}
+
+/** An entry as the model sees it: name, role and its own facts. */
+function entryBlock(p: Profile, id: string): string {
+  const e = p.experience.find((x) => x.id === id);
+  if (e) return [`${e.company} (${e.title})`, ...e.bullets.map((b) => `- ${b}`)].join("\n");
+  const pr = p.projects.find((x) => x.id === id);
+  if (!pr) return "";
+  return [`${pr.name} (project${pr.tech?.length ? `; ${pr.tech.join(", ")}` : ""})`, ...pr.bullets.map((b) => `- ${b}`)].join("\n");
+}
+
+function buildApplicationAnswerPrompt(input: GenerateInput, feedback = "") {
+  const p = input.profile as Profile;
   const q = (input.applicationQuestion ?? "").trim();
   const draft = (input.draftAnswer ?? "").trim();
-  const personalContext = (input.personalContext ?? "").trim();
   const jd = (input.jd ?? "").trim();
-  const skillsMd = input.skillsMd ?? "";
   const instructions = (input.customInstructions ?? "").trim();
-  const hasJd = Boolean(jd);
   const maxChars = input.maxChars ?? 0;
   const maxWords = input.maxWords ?? 0;
+  const company = answerCompany(input);
 
-  /*
-   * Always enforce a ceiling. With no form-supplied limit the prompt used to
-   * carry only a soft "keep it tight" hint at the very end, which smaller
-   * models ignore — the result was thousand-word answers that restated the
-   * personal-context blob instead of answering the question.
-   */
-  const DEFAULT_MAX_WORDS = AI_CONFIG.answerDefaultMaxWords;
+  // Only the material this question needs. Sending the whole profile, all the
+  // notes and the full posting made answers slow and let the model blend jobs.
+  const parts = questionParts(q);
+  const others = (input.otherAnswers ?? []).map((a) => a.trim()).filter(Boolean);
+  // Stories the form's other answers already tell go last, so each answer brings something new.
+  const told = entriesUsedIn(p, others);
+  const fresh = (list: string[]) => [...list.filter((id) => !told.has(id)), ...list.filter((id) => told.has(id))];
+  const selection = selectStories(p, q);
+  const scored = selection.ranked.filter((r) => r.score > 0).map((r) => r.candidate.id);
+  const storyIds = fresh(scored.length ? scored : selection.ranked.map((r) => r.candidate.id)).slice(0, 2);
+  const jdIds = (() => {
+    if (!jd) return [];
+    const untold = <T extends { id: string }>(list: T[]) => (list.some((e) => !told.has(e.id)) ? list.filter((e) => !told.has(e.id)) : list);
+    const pool: Profile = { ...p, experience: untold(p.experience), projects: untold(p.projects) };
+    const r = rankEntriesForJd(pool, jd, sortedExperience(pool).map((e) => e.id), sortedProjects(pool).map((e) => e.id), { experience: 1, projects: 1 });
+    return [...r.experienceIds, ...r.projectIds];
+  })();
+  const ids = [...new Set(selection.storyOptional ? jdIds : [...storyIds, ...jdIds])].slice(0, selection.storyOptional ? 2 : 3);
+  const entries = ids.map((id) => entryBlock(p, id)).filter(Boolean);
+  const toldNames = [...p.experience, ...p.projects].filter((e) => told.has(e.id)).map((e) => ("company" in e ? e.company : e.name) ?? "");
+  const notes = selectRelevantContext((input.personalContext ?? "").trim(), q, AI_CONFIG.personalContextBudget, jd, toldNames);
+  const length = maxChars > 0
+    ? `At most ${maxChars} characters (aim for about ${Math.floor(maxChars * 0.85)}).`
+    : maxWords > 0
+      ? `At most ${maxWords} words (aim for about ${Math.floor(maxWords * 0.85)}).`
+      : "None given.";
 
-  /*
-   * A 7KB "about me" blob is mostly irrelevant to any single question, and
-   * handing all of it to a small model invites it to summarise the blob rather
-   * than answer. Keep it whole when it is short; otherwise pick the markdown
-   * sections that overlap the question and drop the rest.
-   */
-  const budgetedContext = selectRelevantContext(
-    personalContext,
-    q,
-    AI_CONFIG.personalContextBudget,
-  );
+  const block = (title: string, body: string) => (body.trim() ? `${title}:\n${body.trim()}` : "");
+  return [
+    ANSWER_INSTRUCTIONS,
+    "",
+    "Each fact in RELEVANT WORK belongs to the entry it is listed under; never move a number or tool to another job or project.",
+    "",
+    block("QUESTION", parts.length > 1 ? `${q}\n\nIts parts, all to be answered:\n${parts.map((part, i) => `${i + 1}. ${part}`).join("\n")}` : q),
+    block("RELEVANT WORK", entries.join("\n\n")),
+    block("NOTES", notes),
+    block(`JOB DESCRIPTION${company ? ` (${company})` : ""}`, jd ? jdForAnswer(jd) : ""),
+    block("OTHER ANSWERS", others.map((a) => `- ${a.slice(0, 500)}`).join("\n")),
+    block("DRAFT", draft),
+    block("LENGTH", length),
+    block("CANDIDATE'S REQUEST", instructions),
+    feedback ? `\n${feedback}` : "",
+  ].filter(Boolean).join("\n\n");
+}
 
-  /*
-   * Rank which experience/project actually answers this question before the
-   * model writes anything, so the choice is driven by story metadata rather
-   * than by whichever bullet happens to carry the loudest metric.
-   */
-  const storyBriefing = formatStoryBriefing(
-    selectStories(input.profile as Profile, q),
-    AI_CONFIG.storyCandidateLimit,
-  );
+/** Strips prompt scaffolding a small model may echo ("Source bullet 2:", "[1]", "- "). */
+function cleanBullet(bullet: string) {
+  return String(bullet ?? "").trim()
+    .replace(/^(?:(?:source|rewritten)?\s*bullet\s*\d+\s*[:.)-]\s*|\[\d+\]\s*|[-*•]\s+)+/i, "")
+    .replace(/\s*\(emphasi[sz]e:[^)]*\)\s*/gi, " ")
+    .replace(/\s+/g, " ").trim();
+}
 
-  // Build the length instruction. Aim slightly under the hard cap for safety.
-  let lengthRule: string | null = null;
-  if (maxChars > 0) {
-    const target = Math.max(40, Math.floor(maxChars * 0.9));
-    lengthRule = `- LENGTH LIMIT (hard): the answer MUST be at most ${maxChars} characters including spaces — the form rejects anything longer. Aim for about ${target} characters. Be concise; do not pad.`;
-  } else if (maxWords > 0) {
-    const target = Math.max(15, Math.floor(maxWords * 0.9));
-    lengthRule = `- LENGTH LIMIT (hard): the answer MUST be at most ${maxWords} words — aim for about ${target} words. Be concise; do not pad.`;
-  } else {
-    lengthRule = `- LENGTH LIMIT (hard): the answer MUST be at most ${DEFAULT_MAX_WORDS} words. Most strong answers are 120-180 words. Do not pad, and do not write an essay.`;
-  }
+/** Long postings bury the requirements; small models do better with less to read. */
+const JD_PROMPT_CHARS = 3500;
 
-  const lines: Array<string | null> = [
-    "You are helping a candidate write a thoughtful, genuine, first-person answer to an application essay question. Write the way a sharp, reflective person actually speaks — natural and specific, NOT like a resume.",
-    "",
-    "STEP 1 — Work out what the question is REALLY asking, and answer THAT. Do not default to recapping a past project. Common types:",
-    "  (a) Experience / behavioral — 'tell us about a time…', 'a project you're proud of', 'a challenge you faced', 'describe something you built'. → Tell ONE real story from the candidate's background.",
-    "  (b) Forward-looking / motivation — 'what problems do you want to solve?', 'why this program/company?', 'what do you hope to gain?', 'where do you see yourself'. → This is about the candidate's genuine INTERESTS, VALUES, and VISION for the future. Do NOT force in a past project. Reference background only briefly, and only if it adds credibility.",
-    "  (c) Idea / creative — 'what would you build?', 'pitch a project', 'what excites you'. → Propose a specific, genuine, creative IDEA: the problem it solves and why it's interesting. Focus on the idea, not past accomplishments. A light nod to relevant skills is fine; do NOT turn it into a resume recap.",
-    "",
-    "STEP 2 — Answer EVERY part of a multi-part question. E.g. 'what problems? how would attending help? what else do you want?' must address all three.",
-    "",
-    "For EXPERIENCE questions: describe ONE stated problem, the candidate’s stated actions, and the stated result. Add decisions, tradeoffs, difficulties, or lessons ONLY when the candidate explicitly supplied them in personal context. If that context is absent, a short factual explanation is enough; never invent a story to make it sound more personal.",
-    "",
-    "For FORWARD-LOOKING and IDEA questions: lead with the candidate's actual interests and ideas. Be concrete about the kinds of problems, systems, or domains that excite them. Only weave in background if the question explicitly asks how their experience prepares them. It is completely fine — expected, even — for these answers to NOT mention any specific past project.",
-    "",
-    "Universal: be specific and personal, never generic brochure filler ('I am passionate about leveraging technology to make an impact'). Sound like a real person with real opinions.",
+/**
+ * Rewrite-only prompt for entries already chosen (by the user or by
+ * rankEntriesForJd). Each entry lists the job skills its own text shows, so the
+ * model knows what it may surface; without that, small models either copy the
+ * source verbatim or borrow skills from the posting.
+ */
+function buildBulletRewritePrompt(input: GenerateInput) {
+  const p = input.profile;
+  const jd = input.jd ?? "";
+  const ids = new Set([...(input.selectedExperienceIds ?? []), ...(input.selectedProjectIds ?? [])]);
+  const { supportedTerms } = rankEntriesForJd(p as Profile, jd);
+  const block = (key: string, heading: string, entry: { id: string; bullets: string[] }) => [
+    `### ${key} = "${entry.id}"`,
+    heading,
+    `Job skills this entry shows: ${(supportedTerms[entry.id] ?? []).join(", ") || "none listed; reframe toward the job's responsibilities"}`,
+    ...entry.bullets.slice(0, TAILORED_BULLETS_PER_ENTRY).flatMap((b, i) => {
+      const lead = termsShownIn(b, supportedTerms[entry.id] ?? []).slice(0, 4);
+      return [`  Source bullet ${i + 1}: ${b.normalize("NFKC")}`,
+        `  (Emphasise: ${lead.length ? lead.join(", ") : "what matters most for this job"})`];
+    }),
+  ].join("\n");
+  const entries = [
+    ...(p.experience ?? []).filter((e) => ids.has(e.id)).map((e) =>
+      block("experienceBulletsById", `${e.title} at ${e.company}`, e)),
+    ...(p.projects ?? []).filter((e) => ids.has(e.id)).map((e) =>
+      block("projectBulletsById", `Project ${e.name}${e.tech.length ? ` (tech: ${e.tech.join(", ")})` : ""}`, e)),
   ];
+  const jobText = relevantJdText(jd).slice(0, JD_PROMPT_CHARS);
+  const keySkills = extractJdKeywordsDeterministic(jd).slice(0, 15);
 
-  if (instructions) {
-    lines.push(
-      "",
-      "USER INSTRUCTIONS (HIGHEST PRIORITY — follow these closely; they may tell you which experience/angle to use or what to emphasize):",
-      instructions,
-    );
-  }
-
-  lines.push(
+  return [
+    "You tailor resume bullets to a job. Rewrite every bullet below so a recruiter for THIS job sees the relevant part first.",
     "",
-    "Hard rules:",
-    lengthRule,
-    "- Profile bullets are factual source material. For experience answers without extra context, a concise paraphrase of those facts is preferable to an invented story. Never merge details across different roles. Forward-looking answers should focus on the candidate’s stated interests and goals.",
-    "- Ground each experience story in ONE role/project. Do not combine a dashboard problem from one employer with latency results from another. Never invent implementation decisions (such as a cache TTL or invalidation policy), personal motivations, difficulties, or lessons absent from the profile/personal context. When those details are missing, describe only the stated problem, actions, and outcome.",
-    "- Pick exactly ONE entry (project or role) from the profile and name it explicitly — \"I built CarbonProxy\", not \"a project where I built a system\". Never blend facts from two different entries; every detail must come from the entry you chose.",
-    "- Use ALL the bullets of the entry you picked, not just the first one. They describe different facets of the same system — combine them into one coherent picture of what the thing IS and what it does.",
-    "- Lead with what the thing IS at a systems level (what it does, for whom, and why that is hard) BEFORE any metric. A metric with no system description around it is meaningless to a reader.",
-    "- Never open with hedging like \"I recall a project where\", \"One thing I built was\", or \"I would say that\". State it directly.",
-    "- Never close with a self-assessment sentence — no \"this demonstrates my ability to...\", \"this showcases my skills in...\", \"this taught me the importance of...\". End on something concrete: what it enabled, what you would do next, or what you actually learned that was specific and surprising.",
-    "- NEVER reproduce sentences from the personal context verbatim or near-verbatim. If your answer could be assembled by copying from it, start over and write a real answer to the question instead.",
-    "- Answer ONLY the question asked. Do not append your background, strengths, communication style, long-term goals or motivations unless the question explicitly asks for them.",
-    "- Use AT MOST ONE number/metric, and only if it genuinely strengthens the point. Prefer plain narrative over metric lists ('saved 100+ hours, cut costs $1,000, reduced overhead 70%').",
-    "- Copy any metric exactly as stated in the profile; do not calculate percentages or convert units. For motivation or forward-looking questions, omit past-project metrics unless the question explicitly asks for measured results.",
-    "- Avoid resume-speak and buzzwords (spearheaded, leveraged, utilized, robust, seamless, fully featured). Write plainly and specifically.",
-    "- Do not invent the candidate's PAST facts — employers, titles, degrees, dates, awards, or metrics they didn't state. (Proposing NEW or hypothetical ideas for 'what would you build' questions is encouraged and is not fabrication.)",
-    hasJd
-      ? "- Mirror relevant job-description language only where it genuinely matches the candidate's real experience."
-      : null,
-    lengthRule
-      ? "- If the focused example does not fit the length limit, keep the single most relevant point and cut the rest — never exceed the limit."
-      : "- Respect any word/character limit stated in the question. Otherwise keep it tight: one focused paragraph unless the question clearly invites more.",
-    "- Plain prose suitable for a job-application text box. No markdown headings or bullet lists unless the question explicitly asks for them.",
-    "- Return ONLY valid JSON. No markdown fences. No backticks.",
+    "How to rewrite each bullet:",
+    "1. Start with a strong past-tense verb. Never start with the same words as the source bullet, and never return a bullet unchanged.",
+    "   Each source bullet has an (Emphasise: ...) note; put those words near the start. Never copy the note itself into a bullet.",
+    "2. Put the part most relevant to the job first. Use the job's exact wording for skills and tasks the bullet already shows (see 'Job skills this entry shows').",
+    "3. Shape: what you did + how (tools from that entry) + the result, keeping the source's numbers exactly (\"700+\" stays \"700+\").",
+    "4. One sentence, 15-35 words, no period at the end.",
     "",
-    "Return JSON schema:",
-    "{",
-    '  "optimizedAnswer": string',
-    "}",
+    "Never:",
+    "- add a tool, skill, number, result, team, user group or responsibility the entry does not already state, even if the job asks for it;",
+    "- move facts between entries;",
+    "- drop a number from the source bullet;",
+    "- use: spearheaded, leveraged, utilized, robust, seamless, cutting-edge, synergy, passionate.",
     "",
-    "Application question / prompt:",
-    q,
+    "Example (not from this candidate):",
+    "  Job wants: data pipelines, SQL, reporting",
+    "  Source: Made Python scripts that cleaned sales data in SQL and cut weekly report time by 50%",
+    "  Rewrite: Automated weekly sales reporting with Python and SQL data cleaning, cutting report time by 50%",
     "",
-    "Candidate template answer (base draft; may be empty):",
-    draft,
+    "Return JSON in this shape, with exactly one rewritten bullet per source bullet, in the same order:",
+    '{ "experienceBulletsById": { "<id>": ["...", "..."] }, "projectBulletsById": { "<id>": ["..."] }, "bulletRationaleByKey": { "e:<id>:<0-based index>": "max 140 chars on how it fits the job" } }',
+    "bulletRationaleByKey is optional; use keys starting with p: for projects.",
     "",
-    storyBriefing
-      ? "STORY SELECTION (computed from the candidate's own story metadata — trust this ranking):\n" +
-        storyBriefing
-      : null,
+    `Key job skills: ${keySkills.join(", ") || "(none detected)"}`,
     "",
-    "Candidate profile JSON (experiences, projects, skills, education — factual source of truth):",
-    JSON.stringify(input.profile),
+    "Job description (requirements and responsibilities):",
+    jobText,
     "",
-    personalContext
-      ? "Personal context / about me — REFERENCE MATERIAL ONLY, in the candidate's own words. Use it to learn their voice, values and motivations, and to pick WHICH story to tell. It is NOT a draft answer: never copy sentences or paragraphs out of it, and never summarise the whole thing. Most of it is irrelevant to any one question — take only the part that answers THIS question:\n" +
-        budgetedContext
-      : "Personal context: (none provided — rely on the profile and template.)",
+    "Entries to rewrite:",
+    ...entries,
     "",
-    "skills.md (optional extra context):",
-    skillsMd,
-    "",
-    hasJd
-      ? "Job description (use to choose emphasis and vocabulary):\n" + jd
-      : "Job description: (none provided.)",
-    "",
-    "REMINDER — the question you must answer, and nothing else:",
-    q,
-    "",
-    "Now produce the JSON result.",
-  );
-
-  return lines.filter((l) => l !== null).join("\n");
+    input.skillsMd ? `Extra context from the candidate (do not copy claims from here into bullets):\n${input.skillsMd}\n` : "",
+    "Now return the JSON.",
+  ].join("\n");
 }
 
 function buildResumePrompt(input: GenerateInput) {
@@ -592,104 +614,7 @@ function buildResumePrompt(input: GenerateInput) {
   const jd = input.jd ?? "";
   const skillsMd = input.skillsMd ?? "";
 
-  if (input.mode === "bullets") {
-    // Combined select+rewrite path used by the Chrome extension
-    if (input.selectBest) {
-      const allExp = p.experience ?? [];
-      const allProj = p.projects ?? [];
-      return [
-        "You are an expert resume optimizer.",
-        "Goal: from ALL the user's experiences and projects, pick the best ones for the job description, then rewrite their bullets to match.",
-        "",
-        "Hard rules:",
-        "- You MUST select EXACTLY 4 experiences (or all of them if fewer than 4 exist) and EXACTLY 2 projects (or all if fewer than 2 exist). Never return fewer IDs than the available count up to those limits.",
-        "- Only use IDs that appear in the input JSON — do NOT invent or modify IDs.",
-        "- Select entries whose SOURCE BULLETS collectively demonstrate the JD required qualifications. Cover distinct requirements before adding redundant experience; a skill in the profile skills list alone is not work evidence. Prefer relevant source evidence over recency. Never rewrite an unrelated entry to manufacture relevance.",
-        "- Do not invent companies, titles, dates, degrees, or metrics. Copy numerical values exactly; do not derive or round new percentages.",
-        "- Keep each bullet impact-first (action + scope + outcome + tech).",
-        "- Write exactly 3 bullets per selected entry. Keep complete source facts; 1–2 lines per bullet is fine.",
-        "- Keep each ID attached to its own employer/project. Never transfer facts, tools or metrics between entries, even if another entry is a closer JD match.",
-        "- Do not add outcome clauses such as improving reliability, reducing latency, boosting coverage or showing gains unless that outcome is explicitly in that entry. A benchmark alone does not establish a gain.",
-        "- Keep the original bullet order. Before returning, compare each rewritten bullet with its source bullet at the same index. If unsupported, use the original source bullet instead.",
-        "- Return ONLY valid JSON matching the schema. No backticks.",
-        "",
-        "Return JSON schema:",
-        "{",
-        '  "selectedExperienceIds": string[],',
-        '  "selectedProjectIds": string[],',
-        '  "experienceBulletsById": { [experienceId: string]: string[] },',
-        '  "projectBulletsById": { [projectId: string]: string[] },',
-        '  "bulletRationaleByKey": { [key: string]: string }',
-        "}",
-        "",
-        "bulletRationaleByKey (optional but strongly preferred):",
-        "- For each bullet you materially rewrote, add one short entry (max ~140 chars) explaining how it aligns with the JD.",
-        "- Keys: \"e:<experienceId>:<0-based bulletIndex>\" or \"p:<projectId>:<index>\".",
-        "",
-        "All experience objects (JSON):",
-        JSON.stringify(allExp),
-        "",
-        "All project objects (JSON):",
-        JSON.stringify(allProj),
-        "",
-        "skills.md (optional extra context):",
-        skillsMd,
-        "",
-        "Job description:",
-        jd,
-        "",
-        "Now produce the JSON result.",
-      ].join("\n");
-    }
-
-    const exp = (p.experience ?? []).filter((e) =>
-      (input.selectedExperienceIds ?? []).includes(e.id)
-    );
-    const proj = (p.projects ?? []).filter((pr) =>
-      (input.selectedProjectIds ?? []).includes(pr.id)
-    );
-
-    return [
-      "You are an expert resume bullet optimizer.",
-      "Goal: rewrite bullets for the selected experiences/projects to best match the job description.",
-      "",
-      "Hard rules:",
-      "- Do not invent companies, titles, dates, degrees, or metrics. Copy numerical values exactly; do not derive or round new percentages.",
-      "- Keep each bullet impact-first (action + scope + outcome + tech).",
-      "- Preserve truthiness. If a metric is not provided, do not add a number.",
-      "- Write exactly 3 bullets per selected entry. Keep complete source facts; 1–2 lines per bullet is fine.",
-        "- Keep each ID attached to its own employer/project. Never transfer facts, tools or metrics between entries, even if another entry is a closer JD match.",
-        "- Do not add outcome clauses such as improving reliability, reducing latency, boosting coverage or showing gains unless that outcome is explicitly in that entry. A benchmark alone does not establish a gain.",
-        "- Keep the original bullet order. Before returning, compare each rewritten bullet with its source bullet at the same index. If unsupported, use the original source bullet instead.",
-      "- Return ONLY valid JSON matching the schema. No backticks.",
-      "",
-      "Return JSON schema:",
-      "{",
-      '  "experienceBulletsById": { [experienceId: string]: string[] },',
-      '  "projectBulletsById": { [projectId: string]: string[] },',
-      '  "bulletRationaleByKey": { [key: string]: string }',
-      "}",
-      "",
-      "bulletRationaleByKey (optional but strongly preferred):",
-      "- For each bullet you materially rewrote, add one short entry (max ~140 chars) explaining how it aligns with the JD (keywords, scope, or domain).",
-      "- Keys must be exactly: \"e:<experienceId>:<0-based bulletIndex>\" or \"p:<projectId>:<index>\".",
-      "- Omit keys for bullets that are unchanged from the input.",
-      "",
-      "Selected experience objects (JSON):",
-      JSON.stringify(exp, null, 2),
-      "",
-      "Selected project objects (JSON):",
-      JSON.stringify(proj, null, 2),
-      "",
-      "skills.md (optional extra context):",
-      skillsMd,
-      "",
-      "Job description:",
-      jd,
-      "",
-      "Now produce the JSON result.",
-    ].join("\n");
-  }
+  if (input.mode === "bullets") return buildBulletRewritePrompt(input);
 
   return [
     "You are an expert resume optimizer.",
@@ -723,48 +648,68 @@ function buildResumePrompt(input: GenerateInput) {
   ].join("\n");
 }
 
-function buildCoverLetterPrompt(input: GenerateInput) {
-  const p = input.profile;
-  const jd = input.jd ?? "";
-  const skillsMd = input.skillsMd ?? "";
-  const baseTemplate = (input.coverLetterTemplate ?? "").trim();
+/** The candidate's own material, which every claim in a letter must come from. */
+function coverLetterSources(input: GenerateInput): string {
+  return [flattenText(input.profile), input.coverLetterTemplate, input.skillsMd, input.personalContext].join("\n");
+}
 
+function coverLetterEntries(input: GenerateInput): LetterEntry[] {
   return [
-    "You are an expert cover letter writer.",
-    "Goal: write a tailored cover letter in Markdown that fits the job description.",
-    "The outputMarkdown field must be a LETTER: a salutation, three short prose paragraphs, and a sign-off with the candidate's actual name. It must NOT be a resume/CV, a template, or a list of profile fields.",
-    baseTemplate
-      ? "The user provided a base cover letter template. Improve and tailor it for this role; keep their voice and structure where sensible."
-      : "Write from scratch using the profile.",
+    ...input.profile.experience.map((e) => ({ names: [e.company], text: flattenText(e) })),
+    ...input.profile.projects.map((e) => ({ names: [e.name], text: flattenText(e) })),
+  ];
+}
+
+function buildCoverLetterPrompt(input: GenerateInput, feedback = "") {
+  const p = input.profile as Profile;
+  const jd = (input.jd ?? "").trim();
+  const baseTemplate = (input.coverLetterTemplate ?? "").trim();
+  const personalContext = (input.personalContext ?? "").trim();
+  const instructions = (input.customInstructions ?? "").trim();
+  const company = companyFromJd(jd);
+
+  // The entries that fit this job, so the letter tells one or two relevant
+  // stories instead of summarising the whole profile.
+  const ranked = rankEntriesForJd(p, jd,
+    sortedExperience(p).map((e) => e.id), sortedProjects(p).map((e) => e.id),
+    { experience: COVER_LETTER_EXPERIENCE_COUNT, projects: COVER_LETTER_PROJECT_COUNT });
+  const dates = (e: { start?: string; end?: string }) => [e.start, e.end].filter(Boolean).join(" – ");
+  const entries = [
+    ...ranked.experienceIds.map((id) => p.experience.find((e) => e.id === id)!).map((e) =>
+      [`${e.title} at ${e.company}${dates(e) ? ` (${dates(e)})` : ""}`, ...e.bullets.map((b) => `- ${b}`)].join("\n")),
+    ...ranked.projectIds.map((id) => p.projects.find((e) => e.id === id)!).map((e) =>
+      [`Project: ${e.name}${e.tech?.length ? ` (${e.tech.join(", ")})` : ""}`, ...e.bullets.map((b) => `- ${b}`)].join("\n")),
+  ];
+  const education = p.education.map((e) => [e.degree, e.school, e.end].filter(Boolean).join(", ")).join("; ");
+  // Notes about motivation and how the candidate works carry the letter's voice;
+  // the posting picks which of their stories' notes come along.
+  const notes = selectRelevantContext(personalContext,
+    "why this work motivates me what I care about how I work proudest project problems I like solving",
+    AI_CONFIG.personalContextBudget, jd);
+
+  const sources = coverLetterSources(input);
+  const jobSkills = extractJdKeywordsDeterministic(jd);
+  const lacks = jobSkills.filter((s) => !termsShownIn(sources, [s]).length);
+
+  const block = (title: string, body: string) => (body.trim() ? `${title}:\n${body.trim()}` : "");
+  return [
+    COVER_LETTER_INSTRUCTIONS,
     "",
-    "Hard rules:",
-    "- Do not invent facts (companies, degrees, awards).",
-    "- If company name is not explicitly present in the JD, infer a reasonable placeholder like COMPANY_NAME.",
-    "- Keep it 200-350 words, skimmable, confident, and specific.",
-    "- Use the candidate's actual provided details. Omit missing contact details; never output [Your Name], [Your Email], or other unfilled placeholders.",
-    "- Do not include Skills, Experience, Projects, or Education headings. Weave relevant facts into prose paragraphs addressed to the hiring team.",
-    "- Return ONLY valid JSON matching the schema described below. No backticks.",
+    "Each fact in RELEVANT WORK belongs to the entry it is listed under; never move a number or tool to another job or project.",
+    lacks.length ? `The job asks for these, which the candidate's material does NOT show: ${lacks.join(", ")}. Don't say or imply they've used them.` : "",
+    company
+      ? `Open with "Dear ${company} Hiring Team,".`
+      : "The posting doesn't plainly name the company. If it does name it somewhere, use it; otherwise open with \"Dear Hiring Team,\" and say \"your team\".",
+    `End with "Sincerely," and then ${p.name || "the candidate's name"} on its own line.`,
     "",
-    "Return JSON schema:",
-    "{",
-    '  "title": string,',
-    '  "companyName": string,',
-    '  "outputMarkdown": string',
-    "}",
-    "",
-    "User profile JSON:",
-    JSON.stringify(p),
-    "",
-    baseTemplate ? "Base cover letter template (Markdown):\n" + baseTemplate : "",
-    "",
-    "skills.md (optional extra context):",
-    skillsMd,
-    "",
-    "Job description:",
-    jd,
-    "",
-    "Now write the completed cover LETTER (not a resume). Return JSON with title, companyName, and outputMarkdown containing the salutation, letter paragraphs, and candidate sign-off.",
-  ].join("\n");
+    block("CANDIDATE", [p.name, education].filter(Boolean).join("\n")),
+    block("RELEVANT WORK", entries.join("\n\n")),
+    block("NOTES (the candidate's own words)", notes),
+    block(`JOB DESCRIPTION${company ? ` (${company})` : ""}`, jd ? jdForLetter(jd, AI_CONFIG.jdCharLimit) : ""),
+    block("BASE LETTER", baseTemplate),
+    block("CANDIDATE'S REQUEST", instructions),
+    feedback ? `\n${feedback}` : "",
+  ].filter(Boolean).join("\n\n").replace(/\n{3,}/g, "\n\n");
 }
 
 function extractRetryAfterSeconds(message: string): number | null {
@@ -794,55 +739,26 @@ function parseJsonFromModelText(text: string): unknown {
   return JSON.parse(jsonText) as unknown;
 }
 
-export async function POST(req: Request) {
-  if (!(await currentUserId())) {
-    return new Response("Unauthorized", { status: 401 });
-  }
-  let body: unknown;
-  try {
-    body = await req.json();
-  } catch {
-    return new Response("Invalid JSON body.", { status: 400 });
-  }
-
-  const parsed = GenerateRequestSchema.safeParse(body);
-  if (!parsed.success) {
-    return new Response(parsed.error.message, { status: 400 });
-  }
-
-  const input = parsed.data;
-
-  if (input.kind === "applicationAnswer") {
-    if (!(input.applicationQuestion ?? "").trim()) {
-      return new Response("applicationQuestion is required for applicationAnswer.", {
-        status: 400,
-      });
-    }
-  }
-
-  if (input.kind === "profileBullet") {
-    if (!(input.profileBulletDraft ?? "").trim()) {
-      return new Response("profileBulletDraft is required for profileBullet.", {
-        status: 400,
-      });
-    }
-  }
-
+/** Runs the prompt on the chosen provider; a Response means it failed. */
+async function generateText(req: Request, input: GenerateInput, prompt: string): Promise<string | Response> {
   const requestedProvider = req.headers.get("x-ai-provider")?.trim();
-  const provider = requestedProvider === "ollama" || requestedProvider === "groq" ? requestedProvider : "gemini";
-
-  const prompt = buildPrompt(input);
-
+  const provider = isAiProviderId(requestedProvider) ? requestedProvider : "gemini";
   let text = "";
-  if (provider === "groq") {
-    const result = await generateGroqJson(req, prompt);
+  if (provider === "anthropic") {
+    const result = await generateAnthropicJson(req, prompt);
+    if (result instanceof Response) return result;
+    text = result;
+  } else if (AI_PROVIDERS[provider].openAi) {
+    const result = await generateOpenAiCompatibleJson(req, provider, prompt);
     if (result instanceof Response) return result;
     text = result;
   } else if (provider === "ollama") {
-    if (process.env.ALLOW_OLLAMA === "false") return new Response("Ollama is disabled on this hosted deployment. Run the app locally to use device-local Ollama.", { status: 403 });
+    if (!ollamaAllowed()) return new Response(OLLAMA_DISABLED_MESSAGE, { status: 403 });
     try {
       const { baseUrl, model } = getOllamaConfig(req);
-      text = await ollamaCompleteJson(prompt, baseUrl, model);
+      // Near-greedy decoding makes small models hand bullets back verbatim.
+      const temperature = input.kind === "resume" && input.mode === "bullets" ? AI_CONFIG.bulletRewriteTemperature : undefined;
+      text = await ollamaCompleteJson(prompt, baseUrl, model, aiOutputJsonSchema(input), aiOutputTokenLimit(input, AI_CONFIG.answerDefaultMaxWords), temperature);
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
       return new Response(msg, { status: 502 });
@@ -920,20 +836,65 @@ export async function POST(req: Request) {
       );
     }
   }
+  return text;
+}
+
+export async function POST(req: Request) {
+  if (!(await currentUserId())) {
+    return new Response("Unauthorized", { status: 401 });
+  }
+  let body: unknown;
+  try {
+    body = await req.json();
+  } catch {
+    return new Response("Invalid JSON body.", { status: 400 });
+  }
+
+  const parsed = GenerateRequestSchema.safeParse(body);
+  if (!parsed.success) {
+    return new Response(parsed.error.message, { status: 400 });
+  }
+
+  const input = parsed.data;
+
+  // Choosing entries is ranking, which code does reliably; the model only
+  // rewrites what was chosen. Asking a small model to do both in one call made
+  // it skip bullets and copy the rest.
+  const preselected = input.kind === "resume" && input.mode === "bullets" && input.selectBest;
+  if (preselected) {
+    const ranked = rankEntriesForJd(input.profile as Profile, input.jd,
+      sortedExperience(input.profile as Profile).map((e) => e.id),
+      sortedProjects(input.profile as Profile).map((e) => e.id));
+    input.selectBest = false;
+    input.selectedExperienceIds = ranked.experienceIds;
+    input.selectedProjectIds = ranked.projectIds;
+  }
+
+  if (input.kind === "applicationAnswer") {
+    if (!(input.applicationQuestion ?? "").trim()) {
+      return new Response("applicationQuestion is required for applicationAnswer.", {
+        status: 400,
+      });
+    }
+  }
+
+  if (input.kind === "profileBullet") {
+    if (!(input.profileBulletDraft ?? "").trim()) {
+      return new Response("profileBulletDraft is required for profileBullet.", {
+        status: 400,
+      });
+    }
+  }
+
+  const prompt = buildPrompt(input);
+  const generated = await generateText(req, input, prompt);
+  if (generated instanceof Response) return generated;
+  const text = generated;
+  if (input.kind === "coverLetter") return finishCoverLetter(req, input, text);
+  if (input.kind === "applicationAnswer") return finishAnswer(req, input, text);
 
   try {
     const json = parseAiOutput(parseJsonFromModelText(text), input);
-    if (input.kind === "applicationAnswer" && "optimizedAnswer" in json &&
-        hasUnsupportedCachePolicy(json.optimizedAnswer,
-          JSON.stringify(input.profile) + input.personalContext + input.draftAnswer)) {
-      return new Response("Generated answer added an unsupported cache-policy detail. Regenerate the answer, or add the actual implementation facts to Personal Context.", { status: 422 });
-    }
-    if (input.kind === "applicationAnswer" && "optimizedAnswer" in json) {
-      const grounded = groundExperienceAnswer(json.optimizedAnswer, input.applicationQuestion,
-        input.profile as Profile, input.personalContext, input.draftAnswer, input.maxChars);
-      if (!grounded) return new Response("No complete source-backed answer fits this field. Add a concise factual draft and try again.", { status: 422 });
-      json.optimizedAnswer = grounded;
-    }
     if (input.kind === "resume" && (input.mode === "select" || input.selectBest) && "selectedExperienceIds" in json && "selectedProjectIds" in json) {
       const knownExperienceIds = new Set(input.profile.experience.map(entry => entry.id));
       const knownProjectIds = new Set(input.profile.projects.map(entry => entry.id));
@@ -969,58 +930,208 @@ export async function POST(req: Request) {
     }
     if (input.kind === "resume" && input.mode === "bullets" && json && typeof json === "object") {
       const o = json as Record<string, unknown>;
-      const expMap =
-        o.experienceBulletsById &&
-        typeof o.experienceBulletsById === "object" &&
-        !Array.isArray(o.experienceBulletsById)
-          ? (o.experienceBulletsById as Record<string, string[]>)
-          : {};
-      const projMap =
-        o.projectBulletsById &&
-        typeof o.projectBulletsById === "object" &&
-        !Array.isArray(o.projectBulletsById)
-          ? (o.projectBulletsById as Record<string, string[]>)
-          : {};
-      o.metricWarnings = guardResumeBulletFacts(input.profile as Profile, expMap, projMap);
+      // Keep only the chosen entries, and give every one of them its bullets
+      // even when the model skipped it.
+      const pickMap = (raw: unknown, ids: string[]) => {
+        const map = raw && typeof raw === "object" && !Array.isArray(raw) ? (raw as Record<string, string[]>) : {};
+        return Object.fromEntries(ids.map((id) => [id, Array.isArray(map[id]) ? map[id].map(cleanBullet) : []]));
+      };
+      const expMap = pickMap(o.experienceBulletsById, input.selectedExperienceIds);
+      const projMap = pickMap(o.projectBulletsById, input.selectedProjectIds);
+      o.experienceBulletsById = expMap;
+      o.projectBulletsById = projMap;
+      o.metricWarnings = guardResumeBulletFacts(input.profile as Profile, expMap, projMap, input.jd);
+      restoreMissingBullets(input.profile.experience, expMap);
+      restoreMissingBullets(input.profile.projects, projMap);
+      if (preselected) {
+        o.selectedExperienceIds = input.selectedExperienceIds;
+        o.selectedProjectIds = input.selectedProjectIds;
+      }
       const ratRaw = o.bulletRationaleByKey;
       const rat =
         ratRaw && typeof ratRaw === "object" && !Array.isArray(ratRaw)
           ? (ratRaw as Record<string, string>)
           : {};
-      const effectiveExpIds = input.selectBest && Array.isArray(o.selectedExperienceIds)
-        ? (o.selectedExperienceIds as string[])
-        : (input.selectedExperienceIds ?? []);
-      const effectiveProjIds = input.selectBest && Array.isArray(o.selectedProjectIds)
-        ? (o.selectedProjectIds as string[])
-        : (input.selectedProjectIds ?? []);
       o.bulletChanges = computeResumeBulletChanges(
         input.profile as Profile,
-        effectiveExpIds,
-        effectiveProjIds,
+        input.selectedExperienceIds,
+        input.selectedProjectIds,
         expMap,
         projMap,
         rat,
       );
       delete o.bulletRationaleByKey;
     }
-    if (
-      input.kind === "applicationAnswer" &&
-      json &&
-      typeof json === "object"
-    ) {
-      const o = json as Record<string, unknown>;
-      if (typeof o.optimizedAnswer === "string") {
-        o.optimizedAnswer = stripSlopCloser(o.optimizedAnswer);
-      }
-    }
     return Response.json(json);
   } catch {
-    // Model returned something that isn't usable JSON. Surface a short, friendly
-    // message instead of dumping the entire raw output (often the echoed prompt).
-    const snippet = stripThinkingAndNoise(text).replace(/\s+/g, " ").slice(0, 160);
-    return new Response(
-      `The model didn't return a usable answer. Try again${snippet ? ` (got: "${snippet}…")` : ""}.`,
-      { status: 502 },
-    );
+    return unusableOutput(text);
   }
+}
+
+// Model returned something that isn't usable JSON. Surface a short, friendly
+// message instead of dumping the entire raw output (often the echoed prompt).
+function unusableOutput(text: string) {
+  const snippet = stripThinkingAndNoise(text).replace(/\s+/g, " ").slice(0, 160);
+  return new Response(
+    `The model didn't return a usable answer. Try again${snippet ? ` (got: "${snippet}…")` : ""}.`,
+    { status: 502 },
+  );
+}
+
+/** Drops trailing sentences until the answer fits the form's limit. */
+function fitAnswer(answer: string, maxChars: number, maxWords: number): string {
+  const fits = (t: string) => (!maxChars || t.length <= maxChars) && (!maxWords || t.split(/\s+/).length <= maxWords);
+  const sentences = sentencesOf(answer);
+  while (sentences.length > 1 && !fits(sentences.join("").trim())) sentences.pop();
+  const out = sentences.join("").trim();
+  return fits(out) ? out : maxChars ? out.slice(0, maxChars).replace(/\s+\S*$/, "") : out;
+}
+
+/**
+ * Cleans a drafted answer and checks it against the candidate's own material.
+ * Sentences with a skill or number they never stated, or a fact moved to the
+ * wrong job, are cut; if that would cut most of it, the model gets one more
+ * try told what it made up.
+ */
+async function finishAnswer(req: Request, input: GenerateInput, text: string): Promise<Response> {
+  const parse = (raw: string) => {
+    try {
+      return (parseAiOutput(parseJsonFromModelText(raw), input) as { optimizedAnswer: string }).optimizedAnswer;
+    } catch {
+      return null;
+    }
+  };
+  let answer = parse(text);
+  if (answer === null) return unusableOutput(text);
+  const sources = [flattenText(input.profile), input.personalContext, input.draftAnswer, input.skillsMd].join("\n");
+  if (hasUnsupportedCachePolicy(answer, sources)) {
+    return new Response("Generated answer added an unsupported cache-policy detail. Regenerate the answer, or add the actual implementation facts to Personal Context.", { status: 422 });
+  }
+  const entries = coverLetterEntries(input);
+  const company = answerCompany(input);
+  const check = (a: string) => {
+    const polished = polishAnswer(a);
+    const claims = unsupportedLetterClaims(polished, input.jd, sources, entries, company);
+    // Facts lifted from the prompt's fictional example are made up too.
+    const echoed = echoedExample(polished.split(/\n\s*\n/).flatMap((para) => letterSentences(para.trim())), `${sources}\n${input.jd ?? ""}`)
+      .filter((e) => !claims.some((c) => c.sentence === e.sentence))
+      .map((e) => ({ sentence: e.sentence, skills: e.words, numbers: [] as string[] }));
+    return [...claims, ...echoed];
+  };
+  const kept = (a: string, claims: { sentence: string }[]) => dropSentences(polishAnswer(a), claims.map((c) => c.sentence));
+  const words = (t: string) => t.split(/\s+/).filter(Boolean).length;
+
+  const parts = questionParts(input.applicationQuestion ?? "");
+  const missing = (a: string) => unansweredParts(parts, polishAnswer(a));
+  // Fewer unsupported claims first, then fewer skipped parts, then more kept text.
+  const cost = (a: string, c: { sentence: string }[]) => c.length * 2 + missing(a).length;
+
+  let claims = check(answer);
+  // Validate, then revise only what was flagged. Deleting a sentence leaves
+  // holes ("it took them…" with no "them"), and redrafting from scratch loses
+  // what was already good, so the model edits its own answer once.
+  const unanswered = missing(answer);
+  if (claims.length || unanswered.length) {
+    const notes: string[] = [];
+    if (claims.length) {
+      const madeUp = [...new Set(claims.flatMap((c) => [...c.skills, ...c.numbers]))].join(", ");
+      notes.push(`These sentences claim things the candidate's material doesn't show, or put a fact under the wrong job (${madeUp}). Remove or rewrite them using only supported facts:\n${claims.map((c) => `- "${c.sentence}"`).join("\n")}`);
+    }
+    if (unanswered.length) {
+      notes.push(`These parts of the question aren't answered yet. Answer each (if the candidate has no such experience, say so briefly and connect to the closest real experience):\n${unanswered.map((u) => `- ${u}`).join("\n")}`);
+    }
+    const retry = await generateText(req, input, buildApplicationAnswerPrompt(input,
+      `REVISION:\nYour previous answer:\n${polishAnswer(answer)}\n\n${notes.join("\n\n")}\n\nKeep everything else as it is. Return the full revised answer; it must read as one coherent piece.`));
+    const second = typeof retry === "string" ? parse(retry) : null;
+    if (second) {
+      const secondClaims = check(second);
+      const [before, after] = [cost(answer, claims), cost(second, secondClaims)];
+      if (after < before || (after === before && words(kept(second, secondClaims)) > words(kept(answer, claims)))) {
+        answer = second;
+        claims = secondClaims;
+      }
+    }
+  }
+  const optimizedAnswer = fitAnswer(kept(answer, claims), input.maxChars, input.maxWords);
+  if (!optimizedAnswer.trim()) {
+    return new Response("Every sentence in the draft claimed something your profile doesn't show. Add the facts to your Profile or notes, or write a short draft, and try again.", { status: 422 });
+  }
+  return Response.json({
+    optimizedAnswer,
+    removedClaims: claims.map((c) => ({ sentence: c.sentence, unsupported: [...c.skills, ...c.numbers] })),
+  });
+}
+
+type CoverLetterOutput = { title?: string; companyName?: string; outputMarkdown: string };
+
+/** polishAnswer paragraph by paragraph, so a cut sentence can't merge two paragraphs. */
+const polishLetter = (letter: string) =>
+  letter.split(/\n\s*\n/).map((para) => polishAnswer(para.trim())).filter(Boolean).join("\n\n");
+
+/**
+ * Checks a drafted letter against the candidate's own material and for the
+ * habits that make it read as generated (stock opening, résumé-line number
+ * stacking, self-grading, replies to the posting's AI-screening notice). If
+ * anything is flagged the model revises its own letter once, told exactly
+ * which sentences and why; the better of the two is kept, and only claims that
+ * still aren't supported are cut.
+ */
+async function finishCoverLetter(req: Request, input: GenerateInput, text: string): Promise<Response> {
+  const parse = (raw: string): CoverLetterOutput | null => {
+    try {
+      const out = parseAiOutput(parseJsonFromModelText(raw), input) as CoverLetterOutput;
+      return { ...out, outputMarkdown: polishLetter(out.outputMarkdown) };
+    } catch {
+      return null;
+    }
+  };
+  let draft = parse(text);
+  if (!draft) return unusableOutput(text);
+
+  const sources = coverLetterSources(input);
+  const entries = coverLetterEntries(input);
+  // The company as the posting spells it; the model's guess only if the posting has it.
+  const companyOf = (d: CoverLetterOutput) => {
+    const guess = (d.companyName ?? "").trim();
+    const at = guess ? input.jd.toLowerCase().indexOf(guess.toLowerCase()) : -1;
+    return companyFromJd(input.jd) || (at >= 0 ? input.jd.slice(at, at + guess.length) : "");
+  };
+  const check = (d: CoverLetterOutput) => unsupportedLetterClaims(d.outputMarkdown, input.jd, sources, entries, companyOf(d));
+  const kept = (d: CoverLetterOutput, c: { sentence: string }[]) => dropSentences(d.outputMarkdown, c.map((x) => x.sentence));
+  const words = (t: string) => t.split(/\s+/).filter(Boolean).length;
+  // Made-up facts weigh most; style problems only decide between honest drafts.
+  const cost = (d: CoverLetterOutput, c: unknown[]) => c.length * 3 + letterStyleProblems(d.outputMarkdown).length;
+
+  let claims = check(draft);
+  const style = letterStyleProblems(draft.outputMarkdown);
+  if (claims.length || style.length) {
+    const notes: string[] = [];
+    if (claims.length) {
+      const madeUp = [...new Set(claims.flatMap((c) => [...c.skills, ...c.numbers]))].join(", ");
+      notes.push(`These sentences claim things the candidate's material doesn't show, or put a fact under the wrong job (${madeUp}). Remove or rewrite them using only supported facts:\n${claims.map((c) => `- "${c.sentence}"`).join("\n")}`);
+    }
+    if (style.length) {
+      notes.push(`These make the letter read as generated. Fix each:\n${style.map((s) => (s.sentence ? `- "${s.sentence}": ${s.problem}` : `- ${s.problem}`)).join("\n")}`);
+    }
+    const retry = await generateText(req, input, buildCoverLetterPrompt(input,
+      `REVISION:\nYour previous letter:\n${draft.outputMarkdown}\n\n${notes.join("\n\n")}\n\nKeep what works. Return the full revised letter as the same JSON; it must read as one coherent letter, with no sentence that refers to something no longer there.`));
+    const second = typeof retry === "string" ? parse(retry) : null;
+    if (second) {
+      const secondClaims = check(second);
+      const [before, after] = [cost(draft, claims), cost(second, secondClaims)];
+      if (after < before || (after === before && words(kept(second, secondClaims)) > words(kept(draft, claims)))) {
+        draft = second;
+        claims = secondClaims;
+      }
+    }
+  }
+
+  const company = companyOf(draft);
+  const letter = finishLetter(kept(draft, claims), input.profile.name, company);
+  return Response.json({
+    title: draft.title?.trim() || (company ? `Cover letter – ${company}` : "Cover letter"),
+    companyName: company,
+    outputMarkdown: letter,
+    removedClaims: claims.map((c) => ({ sentence: c.sentence, unsupported: [...c.skills, ...c.numbers] })),
+  });
 }

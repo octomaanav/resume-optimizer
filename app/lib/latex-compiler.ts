@@ -1,16 +1,20 @@
 import { execFile } from 'node:child_process';
 import { createRequire } from 'node:module';
-import { existsSync } from 'node:fs';
+import { existsSync, readdirSync } from 'node:fs';
 import { mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { homedir, platform, tmpdir } from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
+import { ProfileSchema } from './profile-model';
+import { BLANK_LATEX_STARTER, RESUME_TEMPLATES } from './resume-templates';
 
 const execute = promisify(execFile);
 const require = createRequire(import.meta.url);
 export class LatexCompileError extends Error {
   constructor(message: string, public status = 422) { super(message); }
 }
+/** The document needs a package, font or format that is not in the local cache. */
+class MissingTexFileError extends LatexCompileError {}
 
 /** Raw TeX is a program: run it without app secrets, network access or host files.
  * Cached packages are read-only. A missing OS sandbox fails closed.
@@ -72,27 +76,90 @@ async function compileIsolatedLatexInner(latex: string): Promise<Uint8Array> {
       if (platform() === "linux" && /namespace|bwrap:.*(?:not permitted|permission denied)/i.test(stderr)) {
         throw new LatexCompileError('This host does not permit the custom-LaTeX sandbox. Generated resume PDFs and .tex export remain available.', 503);
       }
-      throw new LatexCompileError('LaTeX compilation failed or timed out. Use self-contained source and cached packages.');
+      const Failure = isMissingTexFile(stderr) || isCacheEmpty(cache) ? MissingTexFileError : LatexCompileError;
+      throw new Failure('LaTeX compilation failed or timed out. Use self-contained source and cached packages.');
     }
   } finally { await rm(dir, { recursive: true, force: true }); }
 }
 
-/** Only for our fixed template after escaping every profile field. Never use for custom TeX. */
+const COMPILE_TIMEOUT_MS = 20_000;
+/** A cold cache fetches roughly 100 small files, so it needs far longer. */
+const DOWNLOAD_TIMEOUT_MS = 110_000;
+const REFILL_INTERVAL_MS = 10 * 60_000;
+
+/** Tectonic's wording when --only-cached meets a package, font or format it has not downloaded. */
+const isMissingTexFile = (stderr: string) =>
+  /failed to open input file|not found|no such file|can(?:'|no)t find|could not (?:open|find|load)/i.test(stderr);
+const isDownloadFailure = (stderr: string) => /from the internet|failed to download|error sending request|network connection/i.test(stderr);
+/** An emptied cache has no compiled LaTeX format; the sandbox cannot write one. */
+function isCacheEmpty(cache: string) {
+  try { return !readdirSync(path.join(cache, 'formats')).some(name => name.endsWith('.fmt')); } catch { return true; }
+}
+const stderrOf = (error: unknown) =>
+  error && typeof error === 'object' && 'stderr' in error ? String(error.stderr) : '';
+
+/** Only for our fixed templates after escaping every profile field. Never use for custom TeX.
+ *
+ * Runs from the local package cache. That cache lives in the OS cache folder, which
+ * cleanup tools empty, so a missing file is downloaded once instead of failing every
+ * export from then on. Only package names are requested; the document stays local.
+ */
 async function compileTrustedTemplateLatexInner(latex: string): Promise<Uint8Array> {
   const resolver = require('node-latex-compiler').platformResolver as { resolveTectonicExecutable: (options: object) => string | null };
   const binary = resolver.resolveTectonicExecutable({});
   if (!binary) throw new LatexCompileError('LaTeX compiler is unavailable.', 503);
   const dir = await mkdtemp(path.join(tmpdir(), 'resume-template-'));
   const cacheParent = process.env.XDG_CACHE_HOME || (platform() === 'darwin' ? path.join(homedir(), 'Library/Caches') : path.join(homedir(), '.cache'));
+  const run = (download: boolean) => execute(binary, ['--untrusted', ...(download ? [] : ['--only-cached']), '--outdir', dir, path.join(dir, 'document.tex')], {
+    cwd: dir, timeout: download ? DOWNLOAD_TIMEOUT_MS : COMPILE_TIMEOUT_MS, killSignal: 'SIGKILL', maxBuffer: 1_000_000,
+    env: { NODE_ENV: 'production', PATH: '/usr/bin:/bin', HOME: homedir(), XDG_CACHE_HOME: cacheParent, TECTONIC_UNTRUSTED_MODE: '1' },
+  });
   try {
     await writeFile(path.join(dir, 'document.tex'), latex);
-    await execute(binary, ['--untrusted', '--only-cached', '--outdir', dir, path.join(dir, 'document.tex')], {
-      cwd: dir, timeout: 20_000, killSignal: 'SIGKILL', maxBuffer: 1_000_000,
-      env: { NODE_ENV: 'production', PATH: '/usr/bin:/bin', HOME: homedir(), XDG_CACHE_HOME: cacheParent, TECTONIC_UNTRUSTED_MODE: '1' },
-    });
+    try {
+      await run(false);
+    } catch (error) {
+      const stderr = stderrOf(error);
+      if (!isMissingTexFile(stderr) && !isDownloadFailure(stderr) && !isCacheEmpty(path.join(cacheParent, 'Tectonic'))) throw error;
+      try {
+        await run(true);
+      } catch (downloadError) {
+        const timedOut = Boolean((downloadError as { killed?: boolean }).killed);
+        if (!timedOut && !isDownloadFailure(stderrOf(downloadError))) throw downloadError;
+        console.error('[latex] package download failed:', stderrOf(downloadError).slice(-500));
+        throw new LatexCompileError('LaTeX packages are missing and could not be downloaded. Check your internet connection and try again.', 503);
+      }
+    }
     return new Uint8Array(await readFile(path.join(dir, 'document.pdf')));
-  } catch { throw new LatexCompileError('Template compilation failed or timed out. The deployment may need its TeX package cache warmed.'); }
-  finally { await rm(dir, { recursive: true, force: true }); }
+  } catch (error) {
+    if (error instanceof LatexCompileError) throw error;
+    console.error('[latex] template compile failed:', stderrOf(error).slice(-500) || error);
+    throw new LatexCompileError('Template compilation failed or timed out. Please try again.');
+  } finally { await rm(dir, { recursive: true, force: true }); }
+}
+
+/** Synthetic resume that touches every font and section the templates use. */
+const CACHE_PROFILE = ProfileSchema.parse({
+  name: 'Package Check', email: 'check@example.invalid', phone: '555-0100', location: 'Test City', summary: 'Builds software.',
+  links: [{ label: 'Website', url: 'https://example.invalid' }],
+  skillCategories: [{ id: 'c', label: 'Languages', items: ['TypeScript'] }],
+  experience: [{ id: 'e', company: 'Example', title: 'Engineer', location: 'Test City', start: '2020', end: '2021', bullets: ['Built 6 interfaces and added 40 tests.'] }],
+  projects: [{ id: 'p', name: 'Example', role: 'Lead', tech: ['TypeScript'], link: 'https://example.invalid', start: '2020', end: '2021', bullets: ['Added 3 features.'] }],
+  education: [{ id: 'd', school: 'Example University', degree: 'BS', location: 'Test City', start: '2020', end: '2024', details: ['Coursework'] }],
+});
+let lastRefill = 0;
+
+/** Custom TeX has no network access, so refill the cache from our own templates and retry it. */
+async function compileIsolatedWithRefill(latex: string): Promise<Uint8Array> {
+  try {
+    return await compileIsolatedLatexInner(latex);
+  } catch (error) {
+    if (!(error instanceof MissingTexFileError) || Date.now() - lastRefill < REFILL_INTERVAL_MS) throw error;
+    const ownDocuments = RESUME_TEMPLATES.map(t => t.render({ profile: CACHE_PROFILE, highlightMetrics: true }));
+    for (const source of [...ownDocuments, BLANK_LATEX_STARTER]) await compileTrustedTemplateLatexInner(source);
+    lastRefill = Date.now();
+    return await compileIsolatedLatexInner(latex);
+  }
 }
 
 // One compiler at a time, with a small bounded queue, protects a free 512 MB host.
@@ -124,5 +191,5 @@ async function withCompilerSlot<T>(job: () => Promise<T>): Promise<T> {
     return await job();
   } finally { queue.pending--; release(); }
 }
-export function compileIsolatedLatex(latex: string) { return withCompilerSlot(() => compileIsolatedLatexInner(latex)); }
+export function compileIsolatedLatex(latex: string) { return withCompilerSlot(() => compileIsolatedWithRefill(latex)); }
 export function compileTrustedTemplateLatex(latex: string) { return withCompilerSlot(() => compileTrustedTemplateLatexInner(latex)); }
