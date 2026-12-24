@@ -26,6 +26,14 @@ The database schema retains the existing `profiles` and `user_workspace` tables 
 - Ollama runs wherever the app server runs. The public deployment disables Ollama requests. For entirely device-local AI, run the app and Ollama locally; a hosted app cannot reach the user's `localhost` by using the server's loopback address.
 - Extension connection reads IndexedDB only from a matching, explicitly configured app tab. A job website cannot auto-import its own page storage into the extension. Opening the app and signing in is required before connecting a device workspace.
 
+## Security settings
+
+- **Server-side AI keys are shared.** Sign-up is open, so any `GEMINI_API_KEY`, `ANTHROPIC_API_KEY`, `GROQ_API_KEY` or other provider key set on the server can be spent by every account. The blueprint sets none; users bring their own key in Settings. AI generation is rate-limited per account (`AI_GENERATE_RATE_LIMIT` in `app/lib/constants.ts`).
+- **User-supplied AI URLs are off in production.** Ollama and the OpenAI-compatible server make the app server fetch a URL the user typed. Unless `ALLOW_OLLAMA` / `ALLOW_CUSTOM_AI_BASE_URL` is `true`, production refuses both; the blueprint sets them to `false` explicitly.
+- **Rate limits.** Sign-up (per address and server-wide) and password sign-in (per account and per address) are limited in memory, in production builds only (development and tests are not throttled). Limits reset when the instance restarts and apply per instance.
+- **Account linking.** Google links to an existing email/password account only when Google reports the address verified, and the link removes that account's unverified password, so someone who registered a victim's address first is locked out. GitHub does not link by email; a GitHub sign-in whose email already has an account shows an error instead.
+- **Headers.** Every response refuses framing and MIME sniffing and sends HSTS in production (`next.config.ts`). Request bodies over 4 MB are cut off at the proxy.
+
 ## Create free hosting accounts
 
 Render and Neon must be connected before provisioning a live deployment. Choose their **Free** plans and do not add paid resources or a card-backed upgrade. A Vercel account alone cannot provision the selected Render runtime or Neon database.

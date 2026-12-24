@@ -29,6 +29,7 @@ export async function POST(req: Request) {
     });
   } catch (e) {
     if (e instanceof LatexCompileError) return NextResponse.json({ error: e.message }, { status: e.status });
-    return NextResponse.json({ error: e instanceof Error ? e.message : "Compilation error" }, { status: 500 });
+    console.error("[cover-letter-pdf] unexpected error:", e);
+    return NextResponse.json({ error: "Could not build the PDF. Please try again." }, { status: 500 });
   }
 }

@@ -11,6 +11,7 @@ import { AI_PROVIDERS, isAiProviderId } from "@/app/lib/ai-providers";
 import { generateAnthropicJson } from "@/app/lib/anthropic";
 import { GoogleGenerativeAI } from "@google/generative-ai";
 import { currentUserId } from "@/auth";
+import { rateLimit } from "@/app/lib/rate-limit";
 
 import { aiOutputJsonSchema, aiOutputTokenLimit, parseAiOutput, restoreMissingBullets } from "@/app/lib/ai-output-schema";
 import { renderSelectedResumeMarkdown } from "@/app/lib/resume-markdown";
@@ -24,7 +25,7 @@ import {
 } from "@/app/lib/ollama-config";
 import type { Profile } from "@/app/lib/profile-model";
 import { AI_CONFIG, GEMINI_MODEL_CANDIDATES } from "@/app/lib/ai-config";
-import { ANSWER_JD_CHARS, COVER_LETTER_EXPERIENCE_COUNT, COVER_LETTER_PROJECT_COUNT, DEFAULT_OLLAMA_BASE_URL, OLLAMA_KEEP_ALIVE, TAILORED_BULLETS_PER_ENTRY } from "@/app/lib/constants";
+import { AI_GENERATE_RATE_LIMIT, ANSWER_JD_CHARS, COVER_LETTER_EXPERIENCE_COUNT, COVER_LETTER_PROJECT_COUNT, DEFAULT_OLLAMA_BASE_URL, OLLAMA_KEEP_ALIVE, TAILORED_BULLETS_PER_ENTRY } from "@/app/lib/constants";
 import { selectStories } from "@/app/lib/story-selection";
 import { entriesUsedIn, questionParts, unansweredParts } from "@/app/lib/answer-question";
 import { ANSWER_INSTRUCTIONS, echoedExample } from "@/app/lib/answer-prompt";
@@ -32,6 +33,9 @@ import { COVER_LETTER_INSTRUCTIONS, jdForLetter, letterStyleProblems } from "@/a
 
 export const runtime = "nodejs";
 export const maxDuration = 300;
+
+/** Long pasted text is cut to `max` characters rather than rejected. */
+const clipped = (max: number) => z.string().optional().default("").transform((text) => text.slice(0, max));
 
 const GenerateRequestSchema = z.object({
   kind: z.enum([
@@ -44,26 +48,26 @@ const GenerateRequestSchema = z.object({
   /** When true with mode=bullets: AI picks best 4 exp + 2 proj AND rewrites bullets in one call. */
   selectBest: z.boolean().optional().default(false),
   template: z.string().optional(),
-  jd: z.string().optional().default(""),
-  coverLetterTemplate: z.string().optional().default(""),
+  jd: clipped(60_000),
+  coverLetterTemplate: clipped(20_000),
   selectedExperienceIds: z.array(z.string()).optional().default([]),
   selectedProjectIds: z.array(z.string()).optional().default([]),
-  skillsMd: z.string().optional().default(""),
+  skillsMd: clipped(20_000),
   /** Free-form "about me" context: interests, values, goals, project narratives. */
-  personalContext: z.string().optional().default(""),
-  applicationQuestion: z.string().optional().default(""),
-  draftAnswer: z.string().optional().default(""),
+  personalContext: clipped(100_000),
+  applicationQuestion: z.string().max(5_000).optional().default(""),
+  draftAnswer: z.string().max(20_000).optional().default(""),
   /** Answers already written in the form's other fields; their stories aren't retold. */
   otherAnswers: z.array(z.string().max(2000)).max(6).optional().default([]),
   /** Free-text user guidance, e.g. "use my Web Lead role and focus on leadership". */
-  customInstructions: z.string().optional().default(""),
+  customInstructions: z.string().max(5_000).optional().default(""),
   /** Field length limits detected from the form (0 = none). */
-  maxChars: z.number().optional().default(0),
-  maxWords: z.number().optional().default(0),
+  maxChars: z.number().int().min(0).max(100_000).catch(0).optional().default(0),
+  maxWords: z.number().int().min(0).max(20_000).catch(0).optional().default(0),
   /** Single bullet to rewrite (Profile page; no JD). */
-  profileBulletDraft: z.string().optional().default(""),
+  profileBulletDraft: z.string().max(5_000).optional().default(""),
   /** Short line of context, e.g. role @ company or project name + tech. */
-  profileBulletContext: z.string().optional().default(""),
+  profileBulletContext: z.string().max(2_000).optional().default(""),
   profile: z
     .object({
       name: z.string().default(""),
@@ -840,8 +844,14 @@ async function generateText(req: Request, input: GenerateInput, prompt: string):
 }
 
 export async function POST(req: Request) {
-  if (!(await currentUserId())) {
+  const userId = await currentUserId();
+  if (!userId) {
     return new Response("Unauthorized", { status: 401 });
+  }
+  // Server-side provider keys are shared by every account; cap how fast one account spends them.
+  const wait = rateLimit(`ai:${userId}`, AI_GENERATE_RATE_LIMIT);
+  if (wait) {
+    return new Response(`Too many AI requests. Try again in ${wait}s.`, { status: 429, headers: { "Retry-After": String(wait) } });
   }
   let body: unknown;
   try {

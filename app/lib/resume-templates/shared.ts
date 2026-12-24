@@ -123,7 +123,11 @@ export function hrefTex(url: string, label: string, underline = false) {
   const inner = underline
     ? String.raw`\underline{${latexEscape(label)}}`
     : latexEscape(label);
-  return String.raw`\href{${latexEscape(url)}}{${inner}}`;
+  // Web links get https:// when typed without it ("github.com/me"), which also
+  // keeps javascript:, file: and the like from becoming clickable targets.
+  const target = /^mailto:/i.test(url.trim()) ? url.trim() : normalizeUrl(url);
+  if (!target) return inner;
+  return String.raw`\href{${latexEscape(target)}}{${inner}}`;
 }
 
 /** Preamble line that makes the PDF text-extractable for ATS parsers. */

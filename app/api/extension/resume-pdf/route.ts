@@ -120,7 +120,7 @@ export async function POST(req: Request) {
         { status: e.status },
       );
     }
-    const message = e instanceof Error ? e.message : "Compilation error";
-    return NextResponse.json({ error: message }, { status: 500 });
+    console.error("[resume-pdf] unexpected error:", e);
+    return NextResponse.json({ error: "Could not build the PDF. Please try again." }, { status: 500 });
   }
 }

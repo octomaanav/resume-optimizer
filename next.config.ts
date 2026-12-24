@@ -39,13 +39,41 @@ function applyEnvRecord(record: Record<string, string>) {
 
 if (process.env.NODE_ENV === "development") applyEnvRecord(parseDotEnvFile(path.join(process.cwd(), "app", ".env")));
 
+/**
+ * The app is never framed (the extension uses its own sidebar page), so
+ * framing is refused outright. No script CSP: the inline theme script and
+ * Next's own inline scripts would need nonces. No form-action either: Chrome
+ * applies it to the OAuth redirect to Google/GitHub.
+ */
+const SECURITY_HEADERS = [
+  { key: "Content-Security-Policy", value: "frame-ancestors 'none'; base-uri 'self'; object-src 'none'" },
+  { key: "X-Frame-Options", value: "DENY" },
+  { key: "X-Content-Type-Options", value: "nosniff" },
+  { key: "Referrer-Policy", value: "strict-origin-when-cross-origin" },
+  { key: "Permissions-Policy", value: "camera=(), microphone=(), geolocation=(), payment=()" },
+  ...(process.env.NODE_ENV === "production"
+    ? [{ key: "Strict-Transport-Security", value: "max-age=31536000; includeSubDomains" }]
+    : []),
+];
+
 const nextConfig: NextConfig = {
+  poweredByHeader: false,
   output: "standalone",
-  experimental: { cpus: 1, webpackMemoryOptimizations: true, agentUpgrade: "security" },
+  experimental: {
+    cpus: 1,
+    webpackMemoryOptimizations: true,
+    agentUpgrade: "security",
+    // Every request passes the proxy, which buffers its body; the largest real
+    // one is a custom .tex file (1.5 MB cap). Keeps a 128 MB heap safe.
+    proxyClientMaxBodySize: "4mb",
+  },
   // Container builds run tsc in a separate process first to release its memory.
   typescript: { ignoreBuildErrors: process.env.TYPECHECK_ALREADY_PASSED === "true" },
   outputFileTracingExcludes: { "/*": ["./.env*", "./app/.env*", "./env.example.local", "./.npmrc", "./tests/**", "./artifacts/**", "./.git/**"] },
   serverExternalPackages: ["node-latex-compiler", "postgres", "bcryptjs"],
+  async headers() {
+    return [{ source: "/:path*", headers: SECURITY_HEADERS }];
+  },
 };
 
 export default nextConfig;

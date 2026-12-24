@@ -15,6 +15,8 @@ services:
         value: "true"
       - key: ALLOW_OLLAMA
         value: "false"
+      - key: ALLOW_CUSTOM_AI_BASE_URL
+        value: "false"
       - key: AUTH_SECRET
         generateValue: true
       - key: AUTH_URL

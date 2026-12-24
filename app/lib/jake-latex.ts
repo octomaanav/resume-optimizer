@@ -6,18 +6,23 @@ import {
 } from "./resume-filter";
 import { experienceSortKey, projectSortKey } from "./sort-profile";
 
+const LATEX_SPECIALS: Record<string, string> = {
+  "\\": "\\textbackslash{}",
+  "{": "\\{",
+  "}": "\\}",
+  $: "\\$",
+  "&": "\\&",
+  "#": "\\#",
+  _: "\\_",
+  "%": "\\%",
+  "~": "\\textasciitilde{}",
+  "^": "\\textasciicircum{}",
+};
+
 export function latexEscape(input: string) {
   return input
-    .replaceAll("\\", "\\textbackslash{}")
-    .replaceAll("{", "\\{")
-    .replaceAll("}", "\\}")
-    .replaceAll("$", "\\$")
-    .replaceAll("&", "\\&")
-    .replaceAll("#", "\\#")
-    .replaceAll("_", "\\_")
-    .replaceAll("%", "\\%")
-    .replaceAll("~", "\\textasciitilde{}")
-    .replaceAll("^", "\\textasciicircum{}")
+    // One pass, so the braces of \textbackslash{} are not escaped a second time.
+    .replace(/[\\{}$&#_%~^]/g, (c) => LATEX_SPECIALS[c])
     // Smart punctuation (common in AI and pasted text) has no glyph in the T1
     // fonts and is silently dropped ("I’m" → "Im"); use the LaTeX spellings.
     .replace(/[‘’‛′]/g, "'")
@@ -57,7 +62,7 @@ export function latexBullet(text: string): string {
 export function normalizeUrl(url: string) {
   const u = url.trim();
   if (!u) return "";
-  if (u.startsWith("http://") || u.startsWith("https://")) return u;
+  if (/^https?:\/\//i.test(u)) return u;
   return `https://${u}`;
 }
 

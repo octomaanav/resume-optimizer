@@ -4,6 +4,8 @@ import { useState } from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { signIn } from "next-auth/react";
+
+import { safeNextPath } from "@/app/lib/safe-redirect";
 import { FileText, Loader2 } from "lucide-react";
 
 type Mode = "login" | "signup";
@@ -40,18 +42,14 @@ function GitHubMark() {
   );
 }
 
-/**
- * Where to go after signing in. Only a path on this site: "//evil.com",
- * "/\\evil.com" or "https://evil.com" would send a fresh login to another site.
- */
-function safeNextPath(raw: string | null): string {
-  if (!raw || !raw.startsWith("/") || raw.startsWith("//") || raw.includes("\\")) return "/";
-  try {
-    const url = new URL(raw, "http://local.invalid");
-    return url.origin === "http://local.invalid" ? url.pathname + url.search + url.hash : "/";
-  } catch {
-    return "/";
+/** Auth.js sends OAuth failures back as ?error=<code>. */
+function authErrorMessage(code: string | null): string | null {
+  if (!code) return null;
+  if (code === "OAuthAccountNotLinked") {
+    return "An account with that email already exists. Sign in the way you first signed up.";
   }
+  if (code === "AccessDenied") return "That sign-in was refused. Use an account with a verified email.";
+  return "Sign-in failed. Please try again.";
 }
 
 export function AuthForm({
@@ -68,7 +66,7 @@ export function AuthForm({
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(() => authErrorMessage(params.get("error")));
   const [busy, setBusy] = useState<null | "credentials" | "google" | "github">(
     null,
   );

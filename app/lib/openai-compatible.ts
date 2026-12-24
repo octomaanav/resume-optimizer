@@ -1,3 +1,4 @@
+import { ollamaAllowed } from "./ollama-config";
 import {
   AI_PROVIDERS,
   DEFAULT_OPENAI_COMPATIBLE_BASE_URL,
@@ -10,9 +11,11 @@ const MAX_OUTPUT_TOKENS = 8192;
 
 /** Whether the server may call a user-supplied base URL (off on public hosting, like Ollama). */
 export function customBaseUrlAllowed(): boolean {
-  const flag = process.env.ALLOW_CUSTOM_AI_BASE_URL?.trim();
-  if (flag) return flag !== "false";
-  return process.env.ALLOW_OLLAMA !== "false";
+  const flag = process.env.ALLOW_CUSTOM_AI_BASE_URL?.trim().toLowerCase();
+  if (flag === "true") return true;
+  if (flag === "false") return false;
+  // Unset: follow the Ollama policy (development only unless ALLOW_OLLAMA=true).
+  return ollamaAllowed();
 }
 
 function header(req: Request, provider: AiProviderId, name: "api-key" | "model"): string | undefined {

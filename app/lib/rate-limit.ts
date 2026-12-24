@@ -22,6 +22,9 @@ function sweep(now: number) {
 
 /** Counts one attempt for `key`. Returns the seconds to wait when over the limit, else 0. */
 export function rateLimit(key: string, { limit, windowMs }: RateLimit): number {
+  // Production only: local development and the e2e suite sign up a fresh
+  // account per test from one address.
+  if (process.env.NODE_ENV !== "production") return 0;
   const now = Date.now();
   sweep(now);
   let bucket = store.get(key);
