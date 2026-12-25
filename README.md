@@ -6,6 +6,10 @@ Personal workspaces use browser IndexedDB by default. The zero-budget deployment
 
 ## Local development
 
+To run Tailr on your own computer with your data kept there, follow
+[docs/LOCAL_SETUP.md](docs/LOCAL_SETUP.md): database, storage modes, fully local
+AI with Ollama, the Chrome extension, backups and troubleshooting.
+
 ```sh
 npm install
 cp .env.example .env.local
@@ -37,6 +41,8 @@ npm run test:e2e
 The legacy cloud regressions require a compatibility build with `NEXT_PUBLIC_CLOUD_WORKSPACES_ENABLED=true` and `NEXT_PUBLIC_DEFAULT_STORAGE=cloud`. The private deployment defaults to device storage; test it with `tests/e2e/local-first.spec.ts`. Live-provider checks are opt-in. See [test instructions](tests/e2e/README.md) and the [privacy/deployment audit](tests/PRIVACY-DEPLOYMENT-AUDIT.md).
 
 ## Free deployment
+
+Step by step: [docs/DEPLOY_RENDER.md](docs/DEPLOY_RENDER.md) (Render web service + Neon Postgres, both free).
 
 The prepared configuration uses a Render Free Docker service and Neon Free Postgres. No paid resources are declared. Render and Neon accounts must be connected before live provisioning, and free tiers have sleep/usage limits.
 

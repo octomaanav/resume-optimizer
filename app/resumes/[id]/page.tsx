@@ -26,6 +26,8 @@ import { AiMagicIcon } from "../../components/ai-magic-icon";
 import { JakeResumePreview } from "./jake-preview";
 import { sortedExperience, sortedProjects } from "../../lib/sort-profile";
 import { ResumeCustomizePanel } from "./resume-customize-panel";
+import { UploadPanel, useUploadUrl } from "./uploaded-resume";
+import { activeUpload } from "../../lib/resume-upload";
 
 /** Wait after the last edit before rebuilding the preview PDF. */
 const PREVIEW_DEBOUNCE_MS = 700;
@@ -95,7 +97,7 @@ export default function ResumeDetailPage() {
 
   const [title, setTitle] = useState("");
   const [view, setView] = useState<
-    "preview" | "customize" | "latex"
+    "preview" | "customize" | "latex" | "upload"
   >("preview");
 
   const [overridesDraft, setOverridesDraft] = useState<ResumeOverrides>(() =>
@@ -331,6 +333,13 @@ export default function ResumeDetailPage() {
   }
 
   async function downloadPdf() {
+    if (upload && uploadUrl) {
+      const a = document.createElement("a");
+      a.href = uploadUrl;
+      a.download = upload.filename;
+      a.click();
+      return;
+    }
     if (!effectiveLatex.trim()) return;
     setPdfError(null);
     setPdfBusy(true);
@@ -366,13 +375,18 @@ export default function ResumeDetailPage() {
   // The Preview tab shows the same PDF that Download produces. An HTML imitation
   // drifted from it (fonts, spacing, bold numbers, bullets the one-page fit
   // drops), so it only stands in while the first build runs or if one fails.
+  // While an uploaded PDF is in use it is the résumé: preview and Download show it.
+  const upload = activeUpload(doc);
+  const uploaded = Boolean(upload);
+  const uploadUrl = useUploadUrl(upload);
   const buildRef = useRef(buildFittedPdf);
   useEffect(() => { buildRef.current = buildFittedPdf; });
   const [previewBusy, setPreviewBusy] = useState(false);
   const [previewError, setPreviewError] = useState<string | null>(null);
   const [previewTrimmed, setPreviewTrimmed] = useState(0);
   useEffect(() => {
-    if (view !== "preview" || !effectiveLatex.trim()) return;
+    // An uploaded résumé is its own PDF; there is nothing to build.
+    if (view !== "preview" || !effectiveLatex.trim() || uploaded) return;
     let stale = false;
     const timer = setTimeout(async () => {
       setPreviewBusy(true);
@@ -389,7 +403,7 @@ export default function ResumeDetailPage() {
       }
     }, PREVIEW_DEBOUNCE_MS);
     return () => { stale = true; clearTimeout(timer); };
-  }, [view, effectiveLatex]);
+  }, [view, effectiveLatex, uploaded]);
 
   function selectAllProfileEntries() {
     setSelExp(profile.experience.map((e) => e.id));
@@ -450,7 +464,7 @@ export default function ResumeDetailPage() {
           </button>
           <button
             type="button"
-            disabled={pdfBusy || !effectiveLatex.trim()}
+            disabled={pdfBusy || (!uploaded && !effectiveLatex.trim())}
             onClick={() => void downloadPdf()}
             className="rounded-md border border-border px-3 py-2 text-sm hover:bg-surface-sunken disabled:opacity-50 "
           >
@@ -502,7 +516,35 @@ export default function ResumeDetailPage() {
         >
           LaTeX
         </button>
+        <button
+          type="button"
+          onClick={() => setView("upload")}
+          className={cx(
+            "rounded-md px-3 py-1.5 text-sm transition",
+            view === "upload"
+              ? "bg-accent text-on-accent"
+              : "text-muted hover:bg-surface-sunken ",
+          )}
+        >
+          Upload PDF
+        </button>
       </div>
+
+      {upload && view !== "upload" ? (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-md border border-border bg-surface-sunken px-4 py-2.5 text-sm">
+          <span className="text-muted">
+            This résumé uses your uploaded PDF, <span className="font-medium text-foreground">{upload.filename}</span>.
+            {view === "preview" ? "" : " Changes here apply when you switch back to the built version."}
+          </span>
+          <button
+            type="button"
+            onClick={() => persist({ ...doc, uploadedPdf: { ...upload, active: false }, updatedAt: Date.now() })}
+            className="rounded-md border border-border bg-surface px-2.5 py-1 text-xs font-medium hover:bg-surface-sunken"
+          >
+            Use the built version
+          </button>
+        </div>
+      ) : null}
 
       <div className="grid gap-6 xl:grid-cols-2">
         <div className="flex flex-col gap-4">
@@ -716,7 +758,18 @@ export default function ResumeDetailPage() {
         </div>
 
         <div className="flex min-h-0 flex-col gap-3">
-          {view === "preview" && previewDoc ? (
+          {view === "preview" && upload && uploadUrl ? (
+            <>
+              <div className="text-sm font-semibold">Preview</div>
+              <iframe
+                title="Resume PDF preview"
+                src={`${uploadUrl}#view=FitH&toolbar=0`}
+                className="h-[80vh] min-h-[520px] w-full rounded-md border border-border bg-white"
+              />
+            </>
+          ) : null}
+
+          {view === "preview" && !upload && previewDoc ? (
             <>
               <div className="flex flex-wrap items-baseline justify-between gap-2">
                 <div className="text-sm font-semibold">Preview</div>
@@ -785,6 +838,8 @@ export default function ResumeDetailPage() {
               />
             </>
           ) : null}
+
+          {view === "upload" ? <UploadPanel doc={doc} onChange={persist} /> : null}
 
           {view === "latex" ? (
             <div className="flex flex-col gap-3">

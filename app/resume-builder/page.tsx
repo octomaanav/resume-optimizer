@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useMemo } from "react";
+import { useMemo, useRef, useState } from "react";
 import {
   ArrowRight,
   FileText,
@@ -10,6 +10,7 @@ import {
   Sparkles,
   Star,
   Trash2,
+  Upload,
   Wand2,
 } from "lucide-react";
 
@@ -21,7 +22,10 @@ import {
   Stat,
   Tile,
   buttonPrimary,
+  buttonSecondary,
 } from "../components/ui";
+import { activeUpload, readResumeUpload, titleFromFilename } from "../lib/resume-upload";
+import type { ResumeDoc } from "../lib/document-schemas";
 import { formatListTimestamp } from "../lib/format-date";
 import { RESUME_TEMPLATES, resumeTemplateMeta } from "../lib/resume-templates";
 import {
@@ -55,6 +59,56 @@ export default function ResumeBuilderPage() {
 
   const mostRecent = sorted[0] ?? null;
 
+  // Upload a finished PDF: as a new résumé, or as the new version of one.
+  const fileInput = useRef<HTMLInputElement>(null);
+  const [uploadTarget, setUploadTarget] = useState<string | null>(null);
+  const [uploadError, setUploadError] = useState<string | null>(null);
+  const [uploadNote, setUploadNote] = useState<string | null>(null);
+
+  function chooseUpload(targetId: string | null) {
+    setUploadTarget(targetId);
+    setUploadError(null);
+    setUploadNote(null);
+    fileInput.current?.click();
+  }
+
+  async function onUploadFile(file: File) {
+    const upload = await readResumeUpload(file);
+    if ("error" in upload) {
+      setUploadError(upload.error);
+      return;
+    }
+    const now = Date.now();
+    const existing = uploadTarget ? docs.find((d) => d.id === uploadTarget) : null;
+    let next: ResumeDoc[];
+    if (existing) {
+      next = docs.map((d) => (d.id === existing.id ? { ...d, uploadedPdf: upload, updatedAt: now } : d));
+      setUploadNote(`Updated "${existing.title}" with ${upload.filename}.`);
+    } else {
+      const doc: ResumeDoc = {
+        id: `res_${crypto.randomUUID()}`,
+        title: titleFromFilename(upload.filename),
+        createdAt: now,
+        updatedAt: now,
+        template: "jake",
+        subsetEnabled: false,
+        manualOrder: false,
+        latexMode: "generated",
+        customLatex: "",
+        defaults: { experienceIds: [], projectIds: [] },
+        uploadedPdf: upload,
+      };
+      next = [...docs, doc];
+      setUploadNote(`Added "${doc.title}".${primary ? " Make it primary to have autofill attach it." : " Autofill will attach it."}`);
+    }
+    setDocs(next);
+    try {
+      await persistResumes(next);
+    } catch (e) {
+      setUploadError(e instanceof Error ? e.message : "Couldn't save the upload.");
+    }
+  }
+
   function remove(id: string, title: string) {
     if (!window.confirm(`Delete "${title}"? This cannot be undone.`)) return;
     const next = docs.filter((d) => d.id !== id);
@@ -78,12 +132,32 @@ export default function ResumeBuilderPage() {
         title="Resume builder"
         description="Everything resume-related in one place — base documents, templates, JD tailoring, and bullet rewriting."
         actions={
-          <Link href="/resumes/new" className={buttonPrimary}>
-            <Plus size={14} />
-            New resume
-          </Link>
+          <>
+            <button type="button" onClick={() => chooseUpload(null)} className={buttonSecondary}>
+              <Upload size={14} />
+              Upload résumé
+            </button>
+            <Link href="/resumes/new" className={buttonPrimary}>
+              <Plus size={14} />
+              New resume
+            </Link>
+          </>
         }
       />
+      <input
+        ref={fileInput}
+        type="file"
+        accept="application/pdf,.pdf"
+        aria-label="Résumé PDF"
+        className="sr-only"
+        onChange={(e) => {
+          const file = e.target.files?.[0];
+          e.target.value = "";
+          if (file) void onUploadFile(file);
+        }}
+      />
+      {uploadError && <p role="alert" className="text-sm text-danger">{uploadError}</p>}
+      {uploadNote && <p role="status" className="text-sm text-success">{uploadNote}</p>}
 
       <Bento>
         {/* ── Your resumes ─────────────────────────────────────────────── */}
@@ -98,7 +172,7 @@ export default function ResumeBuilderPage() {
               <EmptyState
                 icon={<FileText size={22} />}
                 title="No resumes yet"
-                description="Create a base resume from your profile, then tailor it per application."
+                description="Create a base resume from your profile, or upload a PDF you already have with Upload résumé above."
                 action={{ href: "/resumes/new", label: "Create your first resume" }}
               />
             ) : (
@@ -118,7 +192,7 @@ export default function ResumeBuilderPage() {
                         </div>
                         <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[11px] text-faint">
                           <span className="rounded bg-surface-sunken px-1.5 py-0.5 font-mono">
-                            {doc.latexMode === "custom" ? "Custom LaTeX" : tpl.label}
+                            {activeUpload(doc) ? "Uploaded PDF" : doc.latexMode === "custom" ? "Custom LaTeX" : tpl.label}
                           </span>
                           {isPrimary && (
                             <span className="inline-flex items-center gap-1 rounded bg-accent px-1.5 py-0.5 font-medium text-on-accent">
@@ -147,6 +221,15 @@ export default function ResumeBuilderPage() {
                             Make primary
                           </button>
                         )}
+                        <button
+                          type="button"
+                          onClick={() => chooseUpload(doc.id)}
+                          title={activeUpload(doc) ? "Upload a newer version of this PDF" : "Use a PDF you made instead of building this one"}
+                          className="inline-flex items-center gap-1 rounded-md border border-border px-2.5 py-1.5 text-xs transition-colors hover:bg-surface-sunken"
+                        >
+                          <Upload size={12} aria-hidden />
+                          {activeUpload(doc) ? "Replace PDF" : "Upload PDF"}
+                        </button>
                         <Link
                           href={`/resumes/${doc.id}`}
                           className="rounded-md border border-border px-2.5 py-1.5 text-xs transition-colors hover:bg-surface-sunken"

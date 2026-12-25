@@ -140,6 +140,7 @@ function OptimizeCoverLetterInner() {
           profile,
           jd,
           skillsMd: settings.skillsMd ?? "",
+          aiPrompts: settings.aiPrompts ?? {},
           coverLetterTemplate: baseDoc.templateMarkdown ?? "",
         }),
       });

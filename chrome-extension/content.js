@@ -56,8 +56,14 @@
       sendResponse(result);
       return;
     }
+    if (message.type === "FILL_PROFILE_SECTIONS") {
+      fillProfileSections(message.profile || {})
+        .then((res) => sendResponse({ ok: true, ...res }))
+        .catch((e) => sendResponse({ error: String(e?.message || e) }));
+      return true; // async
+    }
     if (message.type === "FILL_WORK_EXPERIENCE") {
-      fillWorkExperience(message.experiences || [])
+      fillWorkExperience(message.experiences || [], { auto: Boolean(message.auto) })
         .then((res) => sendResponse({ ok: true, ...res }))
         .catch((e) => sendResponse({ error: String(e?.message || e) }));
       return true; // async
@@ -178,11 +184,11 @@ function createPill() {
     right: 20px !important;
     width: ${PILL_SIZE}px !important;
     height: ${PILL_SIZE}px !important;
-    border-radius: 50% !important;
-    background: #176b5b !important;
+    border-radius: 12px !important;
+    background: #5e6ad2 !important;
     color: #ffffff !important;
     z-index: 2147483647 !important;
-    box-shadow: 0 8px 24px rgba(0,0,0,0.22) !important;
+    box-shadow: 0 8px 24px rgba(20,22,40,0.28), inset 0 1px 0 rgba(255,255,255,0.2) !important;
     cursor: grab !important;
     display: flex !important;
     align-items: center !important;
@@ -207,12 +213,12 @@ function createPill() {
   pill.addEventListener("mouseenter", () => {
     if (!pill.dataset.dragging) {
       pill.style.transform = "scale(1.08)";
-      pill.style.boxShadow = "0 10px 28px rgba(0,0,0,0.28)";
+      pill.style.boxShadow = "0 10px 28px rgba(20,22,40,0.34), inset 0 1px 0 rgba(255,255,255,0.2)";
     }
   });
   pill.addEventListener("mouseleave", () => {
     pill.style.transform = "scale(1)";
-    pill.style.boxShadow = "0 8px 24px rgba(0,0,0,0.22)";
+    pill.style.boxShadow = "0 8px 24px rgba(20,22,40,0.28), inset 0 1px 0 rgba(255,255,255,0.2)";
   });
 
   // ─── Drag handling ────────────────────────────────────────────────
@@ -1870,7 +1876,7 @@ function injectEssayButtonStyles() {
       width: 26px !important;
       height: 26px !important;
       border-radius: 7px !important;
-      background: #176b5b !important;
+      background: #5e6ad2 !important;
       color: #fff !important;
       border: none !important;
       cursor: pointer !important;
@@ -1898,11 +1904,11 @@ function injectEssayButtonStyles() {
       align-items: center !important;
       gap: 6px !important;
       padding: 5px 10px !important;
-      background: #176b5b !important;
+      background: #5e6ad2 !important;
       color: #fff !important;
       border-radius: 999px !important;
       font: 600 11px/1.2 system-ui, -apple-system, "Segoe UI", sans-serif !important;
-      box-shadow: 0 2px 10px rgba(124,58,237,0.4) !important;
+      box-shadow: 0 2px 10px rgba(94,106,210,0.35) !important;
       pointer-events: none !important;
       white-space: nowrap !important;
     }
@@ -1912,9 +1918,9 @@ function injectEssayButtonStyles() {
       position: fixed !important;
       z-index: 2147483646 !important;
       width: 280px !important;
-      background: #fff !important;
-      color: #18181b !important;
-      border: 1px solid #e4e4e7 !important;
+      background: #ffffff !important;
+      color: #16171b !important;
+      border: 1px solid #e6e7ea !important;
       border-radius: 10px !important;
       box-shadow: 0 8px 28px rgba(0,0,0,0.20) !important;
       padding: 6px !important;
@@ -1931,36 +1937,36 @@ function injectEssayButtonStyles() {
       padding: 8px 10px !important;
       border: none !important;
       background: transparent !important;
-      color: #18181b !important;
+      color: #16171b !important;
       border-radius: 7px !important;
       cursor: pointer !important;
       font: inherit !important;
       font-weight: 500 !important;
     }
-    .ro-ai-menu-item:hover { background: #f4f4f5 !important; }
-    .ro-ai-menu-item svg { width: 15px !important; height: 15px !important; color: #176b5b !important; flex: 0 0 auto !important; }
-    .ro-ai-menu-item-sub { display: block !important; font-size: 11px !important; font-weight: 400 !important; color: #71717a !important; margin-top: 1px !important; }
+    .ro-ai-menu-item:hover { background: #f3f3f5 !important; }
+    .ro-ai-menu-item svg { width: 15px !important; height: 15px !important; color: #5e6ad2 !important; flex: 0 0 auto !important; }
+    .ro-ai-menu-item-sub { display: block !important; font-size: 11px !important; font-weight: 400 !important; color: #6b6f78 !important; margin-top: 1px !important; }
     .ro-ai-menu-custom { padding: 6px !important; }
     .ro-ai-menu-custom textarea {
       width: 100% !important;
       min-height: 64px !important;
       resize: vertical !important;
       padding: 7px 9px !important;
-      border: 1px solid #e4e4e7 !important;
+      border: 1px solid #e6e7ea !important;
       border-radius: 7px !important;
       font: inherit !important;
-      color: #18181b !important;
-      background: #fff !important;
+      color: #16171b !important;
+      background: #ffffff !important;
       outline: none !important;
     }
-    .ro-ai-menu-custom textarea:focus { border-color: #176b5b !important; }
+    .ro-ai-menu-custom textarea:focus { border-color: #5e6ad2 !important; }
     .ro-ai-menu-custom .ro-ai-menu-row { display: flex !important; gap: 6px !important; margin-top: 6px !important; }
     .ro-ai-menu-submit {
       flex: 1 !important;
       padding: 7px 10px !important;
       border: none !important;
       border-radius: 7px !important;
-      background: #176b5b !important;
+      background: #5e6ad2 !important;
       color: #fff !important;
       font: inherit !important;
       font-weight: 600 !important;
@@ -1969,15 +1975,15 @@ function injectEssayButtonStyles() {
     .ro-ai-menu-submit:disabled { opacity: 0.6 !important; cursor: wait !important; }
     .ro-ai-menu-back {
       padding: 7px 10px !important;
-      border: 1px solid #e4e4e7 !important;
+      border: 1px solid #e6e7ea !important;
       border-radius: 7px !important;
-      background: #fff !important;
-      color: #52525b !important;
+      background: #ffffff !important;
+      color: #6b6f78 !important;
       font: inherit !important;
       cursor: pointer !important;
     }
     @media (prefers-color-scheme: dark) {
-      .ro-ai-menu { background: #18181b !important; color: #fafafa !important; border-color: #3f3f46 !important; }
+      .ro-ai-menu { background: #16171b !important; color: #fafafa !important; border-color: #3f3f46 !important; }
       .ro-ai-menu-item { color: #fafafa !important; }
       .ro-ai-menu-item:hover { background: #27272a !important; }
       .ro-ai-menu-custom textarea { background: #27272a !important; color: #fafafa !important; border-color: #3f3f46 !important; }
@@ -1993,11 +1999,28 @@ function removeEssayButtons() {
   roEssayButtons = [];
 }
 
-function isEssayField(el) {
+/** Words that make a question open-ended: it wants a few sentences, not a fact. */
+const ESSAY_CUE = /\b(describe|explain|tell us|tell me|walk us through|share|elaborate|why\b|how (?:did|do|would|have|will)|what (?:is|was|are|were) (?:the|your|a|an|one)|what (?:excites|interests|motivates|draws|attracted)|a time (?:when|you)|example of|most (?:meaningful|challenging|impactful|proud)|sentences?|paragraphs?|in a few words|briefly)\b/i;
+/** Labels of short, factual fields that may still contain an essay cue word. */
+const FACT_FIELD = /\b(name|e-?mail|phone|address|city|state|zip|postal|country|linkedin|github|portfolio|website|url|salary|compensation|pay|start date|notice period|years of experience|how did you hear|referr|pronoun|gpa|graduation|degree|school|university|title|company|employer)\b/i;
+
+/** A single-line text box that asks an open-ended question ("Describe… 3–5 sentences"). */
+function isEssayInput(el, label) {
+  if (el.tagName !== "INPUT") return false;
+  const type = (el.getAttribute("type") || "text").toLowerCase();
+  if (type !== "text" && type !== "search") return false;
+  const text = String(label || "").replace(/\s+/g, " ").trim();
+  if (text.length < 25 || !ESSAY_CUE.test(text)) return false;
+  // "What is your LinkedIn URL?" is a fact; a long question that mentions a title is not.
+  return !(text.length < 70 && FACT_FIELD.test(text));
+}
+
+function isEssayField(el, label = "") {
   return (
     el.tagName === "TEXTAREA" ||
     el.getAttribute("contenteditable") === "true" ||
-    el.getAttribute("contenteditable") === ""
+    el.getAttribute("contenteditable") === "" ||
+    isEssayInput(el, label)
   );
 }
 
@@ -2013,8 +2036,10 @@ function positionEssayButton(btn, el) {
   const hide = () => btn.style.setProperty("display", "none", "important");
   if (!el.isConnected || !isVisible(el)) return hide();
   const rect = el.getBoundingClientRect();
-  if (rect.width < 30 || rect.height < 30) return hide();
-  const top = Math.round(rect.bottom - 32), left = Math.round(rect.right - 32);
+  if (rect.width < 30 || rect.height < 20) return hide();
+  // Bottom-right corner of a tall box; vertically centred in a single-line one.
+  const top = Math.round(rect.height >= 56 ? rect.bottom - 32 : rect.top + (rect.height - 26) / 2);
+  const left = Math.round(rect.right - (rect.height >= 56 ? 32 : 30));
   // The button's centre must land on the field itself.
   const x = left + 13, y = top + 13;
   if (x < 0 || y < 0 || x >= window.innerWidth || y >= window.innerHeight) return hide();
@@ -2035,7 +2060,7 @@ function injectEssayButtons(fields) {
   for (const field of fields) {
     let el;
     try { el = document.querySelector(field.selector); } catch { continue; }
-    if (!el || !isEssayField(el) || !isVisible(el)) continue;
+    if (!el || !isEssayField(el, field.label) || !isVisible(el)) continue;
 
     const btn = document.createElement("button");
     btn.type = "button";
@@ -2301,7 +2326,7 @@ function fieldQuestionText(el, label) {
 
 /** Answers already written in this form's other long fields, so a new answer can tell a different story. */
 function otherLongAnswers(el) {
-  const fields = Array.from(document.querySelectorAll('textarea, [contenteditable="true"], [contenteditable=""]'));
+  const fields = Array.from(document.querySelectorAll('textarea, input[type="text"], input:not([type]), [contenteditable="true"], [contenteditable=""]'));
   return fields
     .filter((f) => f !== el && !f.contains(el) && !el.contains(f))
     .map((f) => (f.isContentEditable ? f.innerText : f.value || "").trim())
@@ -2359,6 +2384,8 @@ async function runFieldGenerate(field, el, btn, customInstructions) {
     let answer = (response?.optimizedAnswer || "").trim();
     if (!answer) { showFieldBtnTooltip(btn, "No answer returned.", true); return; }
 
+    // A one-line box drops line breaks, which would glue paragraphs together.
+    if (el.tagName === "INPUT") answer = answer.replace(/\s*\n+\s*/g, " ");
     // Safety net: hard-trim to the form's char limit if the model overshot.
     if (limit.maxChars) answer = enforceCharLimit(answer, limit.maxChars);
 
@@ -2369,7 +2396,8 @@ async function runFieldGenerate(field, el, btn, customInstructions) {
       document.execCommand("insertText", false, answer);
       el.dispatchEvent(new InputEvent("input", { bubbles: true }));
     } else {
-      const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")?.set;
+      const proto = el.tagName === "INPUT" ? HTMLInputElement.prototype : HTMLTextAreaElement.prototype;
+      const setter = Object.getOwnPropertyDescriptor(proto, "value")?.set;
       if (setter) setter.call(el, answer); else el.value = answer;
       el.dispatchEvent(new Event("input", { bubbles: true }));
       el.dispatchEvent(new Event("change", { bubbles: true }));
@@ -2432,6 +2460,9 @@ function parseDateParts(str) {
   for (let i = 0; i < MONTHS.length; i++) {
     if (s.includes(MONTHS[i]) || s.includes(MONTHS[i].slice(0, 3))) { month = i + 1; break; }
   }
+  // "2025-05" (how the profile's month pickers store dates).
+  const iso = s.match(/\b(?:19|20)\d{2}[-/](0?[1-9]|1[0-2])\b/);
+  if (month == null && iso) month = parseInt(iso[1], 10);
   if (month == null) {
     const mNum = s.match(/\b(0?[1-9]|1[0-2])\b[\/\-]/);
     if (mNum) month = parseInt(mNum[1], 10);
@@ -2448,6 +2479,23 @@ function fireInput(el, value) {
   el.dispatchEvent(new Event("change", { bubbles: true }));
 }
 
+// Labels of a work-experience entry's fields.
+const WE_TITLE = /\b(?:job title|title|position|role)\b/i;
+const WE_COMPANY = /\b(?:company|employer|organi[sz]ation|business name)\b/i;
+const WE_START = /\b(?:start|from|began|begin)\b/i;
+const WE_END = /\b(?:end|to|until|finish|through)\b/i;
+const WE_DATEISH = /\b(?:date|year|month|start|end|from|to|until)\b/i;
+
+/** A field's label, or its placeholder when the label says nothing. */
+function weLabel(el) {
+  return [getFieldLabel(el), el.getAttribute("placeholder"), el.getAttribute("name"), el.id].filter(Boolean).join(" ");
+}
+/** Text inputs, textareas and selects in a container, visible to the user. */
+function weFields(root) {
+  return [...root.querySelectorAll("input, textarea, select")]
+    .filter((el) => isVisible(el) && !/^(?:checkbox|radio|file|hidden|submit|button)$/i.test(el.type || ""));
+}
+
 /** Find an input/textarea inside a panel by automation-id list, then by label text. */
 function findFieldInPanel(panel, automationIds, labelKeywords) {
   for (const id of automationIds) {
@@ -2460,32 +2508,174 @@ function findFieldInPanel(panel, automationIds, labelKeywords) {
       if (inner) return inner;
     }
   }
-  // Fallback: match by nearby label text
-  const all = panel.querySelectorAll("input, textarea");
-  for (const el of all) {
-    if (!isVisible(el)) continue;
-    const label = (getFieldLabel(el) || "").toLowerCase();
-    if (labelKeywords.some((kw) => label.includes(kw))) return el;
+  // Fallback: the label (or placeholder) names the field. Dates never count:
+  // "Start date" must not be taken for a title.
+  for (const el of weFields(panel)) {
+    if (el.tagName === "SELECT") continue;
+    const label = weLabel(el).toLowerCase();
+    if (/\b(?:date|year|month)\b/.test(label)) continue;
+    if (labelKeywords.some((kw) => new RegExp(`\\b${kw}\\b`).test(label))) return el;
   }
   return null;
 }
 
-/** Fill a Workday-style date field (separate month/year spin inputs) within a panel. */
-function fillDateField(panel, automationId, parts) {
-  if (!parts || parts.present) return;
-  const wrapper = panel.querySelector(`[data-automation-id="${automationId}"]`) || panel;
-  const monthInput = wrapper.querySelector(
-    'input[data-automation-id="dateSectionMonth-input"], input[aria-label*="Month" i], [data-automation-id="dateSectionMonth-display"]'
-  );
-  const yearInput = wrapper.querySelector(
-    'input[data-automation-id="dateSectionYear-input"], input[aria-label*="Year" i], [data-automation-id="dateSectionYear-display"]'
-  );
-  if (monthInput && parts.month != null && monthInput.tagName === "INPUT") {
-    fireInput(monthInput, String(parts.month).padStart(2, "0"));
+/**
+ * Type text into a field one key at a time, the way a person does. Workday's
+ * month/year boxes are spinbuttons that only react to key presses and put back
+ * any value set directly, so a plain value write leaves them blank.
+ */
+function typeKeys(el, text) {
+  el.focus();
+  try { el.select?.(); } catch { /* not selectable */ }
+  for (const ch of text) {
+    const code = /\d/.test(ch) ? `Digit${ch}` : ch === "/" ? "Slash" : `Key${ch.toUpperCase()}`;
+    const init = { key: ch, code, keyCode: ch.charCodeAt(0), which: ch.charCodeAt(0), bubbles: true, cancelable: true, composed: true };
+    const down = el.dispatchEvent(new KeyboardEvent("keydown", init));
+    const press = down && el.dispatchEvent(new KeyboardEvent("keypress", init));
+    // A widget that handles the key itself cancels it; otherwise insert the character.
+    if (down && press && "value" in el) {
+      let inserted = false;
+      try { inserted = document.execCommand("insertText", false, ch); } catch { /* not editable */ }
+      if (!inserted) fireInput(el, (el.value || "") + ch);
+    }
+    el.dispatchEvent(new KeyboardEvent("keyup", init));
   }
-  if (yearInput && parts.year && yearInput.tagName === "INPUT") {
-    fireInput(yearInput, String(parts.year));
+}
+
+/** What a date box shows: its value, its spinbutton value, or the display beside it. */
+function dateBoxText(el) {
+  // Its own display ("dateSectionYear-display" for the year), not the month's beside it.
+  const part = (el.getAttribute("data-automation-id") || "").match(/^dateSection(\w+)-input$/)?.[1];
+  const display = part ? el.parentElement?.querySelector(`[data-automation-id="dateSection${part}-display"]`) : null;
+  return [el.value, el.getAttribute("aria-valuenow"), el.getAttribute("aria-valuetext"), display?.textContent]
+    .map((t) => String(t || "").trim()).find((t) => /\d/.test(t)) || "";
+}
+
+/** Month and year boxes of a Workday date (each a spinbutton, or a display to click first). */
+function workdayDateBoxes(wrapper) {
+  const pick = (part) => {
+    const input = wrapper.querySelector(`input[data-automation-id="dateSection${part}-input"], [role="spinbutton"][aria-label*="${part}" i], input[aria-label*="${part}" i]`);
+    if (input) return input;
+    const display = wrapper.querySelector(`[data-automation-id="dateSection${part}-display"]`);
+    if (!display) return null;
+    safeClick(display); // Workday swaps the display for its input on click
+    return wrapper.querySelector(`input[data-automation-id="dateSection${part}-input"]`) || display;
+  };
+  return { month: pick("Month"), year: pick("Year") };
+}
+
+/**
+ * The wrapper of a Workday-style start or end date in a panel: by automation id
+ * ("formField-startDate"), else the date group whose label says From/Start or
+ * To/End, else the first (start) or second (end) date group.
+ */
+function findWorkdayDate(panel, which) {
+  const ids = which === "start" ? ["formField-startDate", "startDate"] : ["formField-endDate", "endDate"];
+  for (const id of ids) {
+    const el = panel.querySelector(`[data-automation-id="${id}"]`);
+    if (el) return el;
   }
+  const boxes = [...panel.querySelectorAll('[data-automation-id="dateSectionMonth-input"], [data-automation-id="dateSectionMonth-display"], [data-automation-id="dateSectionYear-input"]')];
+  const groups = [];
+  for (const box of boxes) {
+    let group = box.parentElement;
+    // Up to the field that holds this date's label ("From", "Start date").
+    for (let i = 0; i < 6 && group && group !== panel; i++, group = group.parentElement) {
+      if (group.matches('[data-automation-id^="formField"], fieldset') || group.querySelector("label, legend")) break;
+    }
+    if (group && !groups.includes(group)) groups.push(group);
+  }
+  const side = which === "start" ? WE_START : WE_END;
+  const named = groups.find((g) => side.test((g.querySelector("label, legend")?.textContent || g.getAttribute("aria-label") || "").trim()));
+  return named || groups[which === "start" ? 0 : 1] || null;
+}
+
+/** Fill a Workday-style date (separate month/year spinbuttons, shown as MM/YYYY). */
+function fillDateField(panel, which, parts) {
+  if (!parts || parts.present) return false;
+  const wrapper = findWorkdayDate(panel, which);
+  if (!wrapper) return false;
+  const { month, year } = workdayDateBoxes(wrapper);
+  if (!month && !year) {
+    // One text box asking for MM/YYYY.
+    const box = wrapper.querySelector('input:not([type="hidden"]):not([type="checkbox"]):not([type="radio"])');
+    if (!box || !parts.year) return false;
+    if (!box.value.trim()) {
+      const mm = parts.month != null ? `${String(parts.month).padStart(2, "0")}/` : "";
+      typeKeys(box, `${mm}${parts.year}`);
+      box.dispatchEvent(new Event("blur", { bubbles: true }));
+    }
+    return true;
+  }
+  // Type month then year in one go, the way a person does, and only leave the
+  // field at the end: Workday checks the date when focus leaves it, and a check
+  // between the two parts leaves "Invalid Date: 06/" behind.
+  const mm = parts.month != null ? String(parts.month).padStart(2, "0") : "";
+  const yyyy = parts.year ? String(parts.year) : "";
+  const typeInto = (box, text) => {
+    if (!box || !text || dateBoxText(box)) return null; // never overwrite
+    if (box.tagName !== "INPUT" && box.getAttribute("role") !== "spinbutton") return null;
+    typeKeys(box, text);
+    if (box.tagName === "INPUT" && !dateBoxText(box)) fireInput(box, text);
+    return box;
+  };
+  const last = [typeInto(month, mm), typeInto(year, yyyy)].filter(Boolean).pop();
+  if (last) last.blur();
+  return true;
+}
+
+/** Pick the <select> option for a month or year. */
+function selectDatePart(select, kind, parts) {
+  const month = parts.month, year = String(parts.year || "");
+  const wanted = (o) => {
+    const t = `${o.textContent} ${o.value}`.trim().toLowerCase();
+    if (kind === "year") return year && new RegExp(`\\b${year}\\b`).test(t);
+    if (month == null) return false;
+    const name = MONTHS[month - 1];
+    return t.includes(name) || new RegExp(`^${name.slice(0, 3)}\\b`).test(t) || new RegExp(`^0?${month}$`).test(o.value.trim()) || new RegExp(`^0?${month}$`).test(o.textContent.trim());
+  };
+  const option = [...select.options].find((o) => o.value && wanted(o));
+  if (!option) return false;
+  Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value").set.call(select, option.value);
+  select.dispatchEvent(new Event("input", { bubbles: true }));
+  select.dispatchEvent(new Event("change", { bubbles: true }));
+  return true;
+}
+
+/**
+ * Fill a start or end date however the form asks for it: separate month and
+ * year boxes or dropdowns ("Start year"), <input type="month|date">, or one
+ * text box ("Start date", written MM/YYYY unless its placeholder says otherwise).
+ */
+function fillGenericDate(panel, which, parts) {
+  if (!parts || parts.present || (!parts.year && parts.month == null)) return false;
+  const side = which === "start" ? WE_START : WE_END;
+  const other = which === "start" ? WE_END : WE_START;
+  const fields = weFields(panel).filter((el) => {
+    const label = weLabel(el);
+    return WE_DATEISH.test(label) && side.test(label) && !(other.test(label) && !side.test(label.split(other)[0]));
+  });
+  const mm = parts.month != null ? String(parts.month).padStart(2, "0") : "";
+  let done = false;
+  for (const el of fields) {
+    if ((el.value || "").trim()) { done = true; continue; } // never overwrite
+    const label = weLabel(el).toLowerCase();
+    const kind = /\bmonth\b/.test(label) ? "month" : /\byear\b/.test(label) && !/\bdate\b/.test(label) ? "year" : "date";
+    if (el.tagName === "SELECT") { done = selectDatePart(el, kind === "date" ? "year" : kind, parts) || done; continue; }
+    const type = (el.type || "").toLowerCase();
+    let value = "";
+    if (type === "month") value = parts.year && mm ? `${parts.year}-${mm}` : "";
+    else if (type === "date") value = parts.year ? `${parts.year}-${mm || "01"}-01` : "";
+    else if (kind === "year") value = String(parts.year || "");
+    else if (kind === "month") value = parts.month != null ? (el.type === "number" ? String(parts.month) : MONTHS[parts.month - 1].replace(/^./, (c) => c.toUpperCase())) : "";
+    else {
+      const hint = (el.getAttribute("placeholder") || "").toLowerCase();
+      if (/yyyy-mm/.test(hint)) value = parts.year ? `${parts.year}${mm ? `-${mm}` : ""}` : "";
+      else value = parts.year ? (mm ? `${mm}/${parts.year}` : String(parts.year)) : "";
+    }
+    if (value) { fireInput(el, value); el.dispatchEvent(new Event("blur", { bubbles: true })); done = true; }
+  }
+  return done;
 }
 
 const WORK_EXP_RE = /work\s+experience|work\s+history|employment\s+history|employment\s+information|professional\s+experience|experience/i;
@@ -2510,25 +2700,21 @@ function findWorkExperienceSection() {
     } catch { /* invalid selector */ }
   }
 
-  // 2. Heading-based: scan a broad set of elements for a "Work Experience" title,
-  //    then climb to the container that actually wraps the fields / Add button.
+  // 2. Heading-based: a short "Work experience" title, then the container that
+  //    holds its fields: one with a company or job-title field.
   const candidates = document.querySelectorAll(
-    "h1, h2, h3, h4, h5, legend, [role='heading'], [data-automation-id$='Label'], [data-automation-id*='label'], div, span, p"
+    "h1, h2, h3, h4, h5, h6, legend, [role='heading'], [data-automation-id$='Label'], [data-automation-id*='label'], div, span, p"
   );
   for (const h of candidates) {
     const text = (h.innerText || h.textContent || "").trim();
-    // Must be a short heading-like string (avoid matching a whole page blob).
-    // The container-has-inputs check below filters out nav/breadcrumb labels.
     if (text.length > 45 || !WORK_EXP_RE.test(text)) continue;
-
-    // Climb until we reach a container that holds inputs or an Add button.
+    // "Years of experience?" is a question, not a section.
+    if (/\?|\byears?\b|\bhow\b/i.test(text)) continue;
     let node = h;
     for (let i = 0; i < 6 && node; i++) {
       node = node.parentElement;
       if (!node) break;
-      const hasInputs = node.querySelector("input, textarea, select, button[aria-haspopup]");
-      const hasAdd = findAddButton(node, { quiet: true });
-      if (hasInputs || hasAdd) {
+      if (experienceAnchors(node).length || findAddButton(node, { quiet: true, experienceOnly: true })) {
         console.log(`[RO] work-exp section via heading "${text}"`);
         return node;
       }
@@ -2541,121 +2727,354 @@ function findWorkExperienceSection() {
 /** Find the "Add" button for a section (Workday: aria-label/text "Add ..."). */
 function findAddButton(section, opts = {}) {
   const candidates = section.querySelectorAll(
-    'button, [role="button"], a[role="button"], [data-automation-id*="add" i], [data-automation-id*="Add"]'
+    'button, [role="button"], a, [data-automation-id*="add" i], [data-automation-id*="Add"]'
   );
   for (const b of candidates) {
     if (!isVisible(b)) continue;
     const txt = (b.innerText || b.getAttribute("aria-label") || b.getAttribute("title") || "")
       .trim().toLowerCase();
     const auto = (b.getAttribute("data-automation-id") || "").toLowerCase();
-    if (
-      /\badd\b/.test(txt) ||
-      txt.includes("add another") ||
-      txt.includes("add work") ||
-      txt.includes("add experience") ||
-      auto === "add" || auto.includes("add-button") || /(^|[^a-z])add($|[^a-z])/.test(auto)
-    ) {
-      if (!opts.quiet) console.log(`[RO] add button: "${txt || auto}"`);
-      return b;
-    }
+    const adds = /\badd\b/.test(txt) || auto === "add" || auto.includes("add-button") || /(^|[^a-z])add($|[^a-z])/.test(auto);
+    if (!adds) continue;
+    // "+ Add other work experience", "Add employment", Workday's bare "Add" inside the section.
+    if (opts.experienceOnly && !/experience|employ|work|position|job/.test(txt) && !auto) continue;
+    if (!opts.quiet) console.log(`[RO] add button: "${txt || auto}"`);
+    return b;
   }
   return null;
 }
 
+/** The company fields in a container (else its job-title fields): one per entry. */
+function experienceAnchors(root) {
+  const fields = weFields(root).filter((el) => el.tagName !== "SELECT" && !/\b(?:date|year|month)\b/i.test(weLabel(el)));
+  const companies = fields.filter((el) => WE_COMPANY.test(weLabel(el)) || el.matches('[data-automation-id="company"] *, [data-automation-id="company"]'));
+  if (companies.length) return companies;
+  return fields.filter((el) => WE_TITLE.test(weLabel(el)) || el.matches('[data-automation-id="jobTitle"] *, [data-automation-id="jobTitle"]'));
+}
+
 function getExperiencePanels(section) {
   // 1. Workday wraps each entry in an indexed panel container
-  let panels = section.querySelectorAll(
+  const panels = section.querySelectorAll(
     '[data-automation-id*="workExperience-"], [data-automation-id^="panel-"], [data-automation-id*="WorkExperience-"]'
   );
   if (panels.length) return Array.from(panels);
 
-  // 2. Fallback: a panel is any group that contains a job-title OR company field.
-  const anchorFields = section.querySelectorAll(
-    '[data-automation-id="jobTitle"], [data-automation-id="company"], ' +
-    'input[aria-label*="Job Title" i], input[aria-label*="Title" i], input[aria-label*="Company" i], input[aria-label*="Employer" i]'
-  );
+  // 2. Elsewhere an entry is the largest block around one company field that
+  //    holds no other entry's company field.
+  const anchors = experienceAnchors(section);
+  const count = (node) => anchors.filter((a) => node.contains(a)).length;
   const wrappers = [];
-  const seenWrap = new Set();
-  for (const f of anchorFields) {
-    // Climb to a wrapper that groups the whole entry (has multiple fields)
-    let node = f;
-    for (let i = 0; i < 5 && node && node !== section; i++) {
-      node = node.parentElement;
-      if (node && node.querySelectorAll("input, textarea, select, button[aria-haspopup]").length >= 2) {
-        if (!seenWrap.has(node)) { seenWrap.add(node); wrappers.push(node); }
-        break;
-      }
-    }
+  for (const anchor of anchors) {
+    let node = anchor;
+    while (node.parentElement && node.parentElement !== section && count(node.parentElement) === 1) node = node.parentElement;
+    if (node === anchor && anchors.length === 1) node = section;
+    if (!wrappers.includes(node)) wrappers.push(node);
   }
   return wrappers;
 }
 
-async function fillOneExperiencePanel(panel, exp) {
-  const title = findFieldInPanel(panel, ["jobTitle"], ["job title", "title", "position"]);
-  if (title) fireInput(title, exp.title || "");
+/** Tick or untick the entry's "I currently work here" / "most recent" box. */
+function setCurrentBox(panel, exp, index) {
+  const boxes = [...panel.querySelectorAll('input[type="checkbox"], [role="checkbox"]')];
+  for (const cb of boxes) {
+    const label = (getFieldLabel(cb) || cb.getAttribute("aria-label") || cb.closest("label")?.textContent || "").toLowerCase();
+    const auto = cb.closest('[data-automation-id="currentlyWorkHere"]') || cb.matches('[data-automation-id="currentlyWorkHere"]');
+    let want = null;
+    if (auto || /currently|current(?:ly)? (?:work|role|job|position|employ)|still work|present|to date|i work here/.test(label)) want = !exp.end?.trim() || /present|current|now/i.test(exp.end);
+    else if (/most recent|latest/.test(label)) want = index === 0;
+    if (want === null) continue;
+    if (isChosen(cb) !== want) safeClick(cb.tagName === "INPUT" && !isVisible(cb) ? cb.labels?.[0] || cb : cb);
+  }
+}
 
-  const company = findFieldInPanel(panel, ["company"], ["company", "employer", "organization"]);
-  if (company) fireInput(company, exp.company || "");
-
-  const location = findFieldInPanel(panel, ["location"], ["location", "city"]);
-  if (location && exp.location) fireInput(location, exp.location);
-
-  const desc = findFieldInPanel(panel, ["roleDescription", "description"], ["description", "responsibilities", "summary"]);
-  if (desc && exp.bullets?.length) fireInput(desc, exp.bullets.join("\n").replace(/\*\*/g, ""));
+async function fillOneExperiencePanel(panel, exp, index = 0) {
+  const set = (el, value) => { if (el && value && el.value !== value) { fireInput(el, value); el.dispatchEvent(new Event("blur", { bubbles: true })); } };
+  set(findFieldInPanel(panel, ["jobTitle"], ["job title", "title", "position", "role"]), exp.title || "");
+  set(findFieldInPanel(panel, ["company"], ["company", "employer", "organization", "organisation"]), exp.company || "");
+  if (exp.location) set(findFieldInPanel(panel, ["location"], ["location", "city"]), exp.location);
+  const desc = findFieldInPanel(panel, ["roleDescription", "description"], ["description", "responsibilities", "summary", "duties"]);
+  if (desc && exp.bullets?.length && !desc.value.trim()) set(desc, exp.bullets.join("\n").replace(/\*\*/g, ""));
 
   // An experience with no end date is the current one, as in the profile view.
   const endParts = exp.end?.trim() ? parseDateParts(exp.end) : { present: true };
-  if (endParts?.present) {
-    const cb = panel.querySelector(
-      '[data-automation-id="currentlyWorkHere"] input, input[type="checkbox"][data-automation-id="currentlyWorkHere"], input[type="checkbox"][aria-label*="current" i]'
-    );
-    if (cb && !cb.checked) safeClick(cb);
-  }
+  setCurrentBox(panel, exp, index);
+  await new Promise((r) => setTimeout(r, 120)); // ticking "current" can hide the end date
 
-  // Dates
-  fillDateField(panel, "formField-startDate", parseDateParts(exp.start));
-  if (!endParts?.present) fillDateField(panel, "formField-endDate", endParts);
+  const start = parseDateParts(exp.start);
+  if (!fillDateField(panel, "start", start)) fillGenericDate(panel, "start", start);
+  if (!endParts?.present && !fillDateField(panel, "end", endParts)) fillGenericDate(panel, "end", endParts);
 
   await new Promise((r) => setTimeout(r, 150));
 }
 
 /**
- * Fill the Work Experience section from profile entries.
- * For each experience: click "Add", wait for the new panel, fill it.
+ * Fill the Work Experience section from profile entries, newest first.
+ * Each experience goes in its own entry, the existing one first, then "Add".
+ * With `auto` (during autofill) nothing is added unless the button plainly adds
+ * experience, and a page with no entry fields is left alone.
  */
-async function fillWorkExperience(experiences) {
+async function fillWorkExperience(experiences, { auto = false } = {}) {
   if (!experiences.length) return { filled: 0, error: "No experience in profile." };
 
   const section = findWorkExperienceSection();
   if (!section) return { filled: 0, error: "Could not find a Work Experience section on this page." };
+  if (auto && !getExperiencePanels(section).length) return { filled: 0 };
 
-  section.scrollIntoView({ behavior: "smooth", block: "center" });
-  await new Promise((r) => setTimeout(r, 300));
+  if (!auto) {
+    section.scrollIntoView({ behavior: "smooth", block: "center" });
+    await new Promise((r) => setTimeout(r, 300));
+  }
 
   const valueOf = (panel, ids, words) => (findFieldInPanel(panel, ids, words)?.value || "").trim().toLowerCase();
-  const titleIn = (panel) => valueOf(panel, ["jobTitle"], ["job title", "title", "position"]);
-  const companyIn = (panel) => valueOf(panel, ["company"], ["company", "employer", "organization"]);
+  const titleIn = (panel) => valueOf(panel, ["jobTitle"], ["job title", "title", "position", "role"]);
+  const companyIn = (panel) => valueOf(panel, ["company"], ["company", "employer", "organization", "organisation"]);
+  const used = new Set();
 
   let filled = 0;
-  for (const exp of experiences) {
-    const panels = getExperiencePanels(section);
-    // Reuse this job's own entry, then an empty one, before adding another;
-    // running twice must not duplicate the applicant's history.
+  for (const [index, exp] of experiences.entries()) {
+    const panels = getExperiencePanels(section).filter((p) => !used.has(p));
+    const company = (exp.company || "").trim().toLowerCase(), title = (exp.title || "").trim().toLowerCase();
+    // Reuse this job's own entry, then one only its title was filled in
+    // (autofill may have done that), then an empty one, before adding another.
+    // Running twice must not duplicate the applicant's history.
     let panel =
-      panels.find((p) => companyIn(p) && companyIn(p) === (exp.company || "").trim().toLowerCase() && (!titleIn(p) || titleIn(p) === (exp.title || "").trim().toLowerCase())) ||
+      panels.find((p) => companyIn(p) && companyIn(p) === company) ||
+      panels.find((p) => !companyIn(p) && titleIn(p) && titleIn(p) === title) ||
       panels.find((p) => !titleIn(p) && !companyIn(p));
     if (!panel) {
-      const addBtn = findAddButton(section);
+      const addBtn = findAddButton(section, { experienceOnly: auto });
       if (!addBtn) break;
+      // The new entry is the one around a company field that wasn't there before.
+      const beforePanels = getExperiencePanels(section);
+      const beforeAnchors = experienceAnchors(section);
       safeClick(addBtn);
-      panel = await waitFor(() => getExperiencePanels(section).find((p) => !panels.includes(p)), 2000, 100);
+      panel = await waitFor(() => {
+        const fresh = experienceAnchors(section).find((a) => !beforeAnchors.includes(a));
+        const panels = getExperiencePanels(section);
+        return fresh ? panels.find((p) => p.contains(fresh)) : panels.find((p) => !beforePanels.includes(p) && !p.contains(beforeAnchors[0]));
+      }, 2500, 100);
       if (!panel) break;
     }
-    await fillOneExperiencePanel(panel, exp);
+    used.add(panel);
+    await fillOneExperiencePanel(panel, exp, index);
     filled++;
   }
 
   return { filled };
+}
+
+// ─── Other repeating sections (Education, Websites, Skills) ─────────────────
+
+/**
+ * The block a short section heading ("Education", "Websites") starts: the
+ * widest ancestor that still holds only this one heading.
+ */
+function findSectionByHeading(re) {
+  const HEAD = "h1, h2, h3, h4, h5, legend, [role='heading']";
+  for (const h of document.querySelectorAll(HEAD)) {
+    const text = (h.innerText || h.textContent || "").trim();
+    if (!text || text.length > 40 || !re.test(text) || !isVisible(h)) continue;
+    let section = h;
+    for (let node = h.parentElement, i = 0; node && node !== document.body && i < 6; node = node.parentElement, i++) {
+      if (node.querySelectorAll(HEAD).length > 1) break;
+      section = node;
+    }
+    if (section !== h) return section;
+  }
+  return null;
+}
+
+/** Workday-style typeahead/dropdown controls (school, degree, field of study, skills). */
+function isPickerControl(el) {
+  return el.matches('button[aria-haspopup="listbox"], [role="combobox"]') ||
+    Boolean(el.closest('[data-uxi-widget-type="selectinput"], [data-automation-id="multiselectInputContainer"]'));
+}
+
+/**
+ * Search a typeahead for `value` and pick the option that matches. Workday
+ * searches when you press Enter. Free text a picker won't accept is cleared.
+ */
+async function fillPicker(el, value, { wait = 1500, skipIf = () => false } = {}) {
+  if (el.tagName === "BUTTON") return (await fillDropdown({ el }, value).catch(() => skip("failed"))).ok;
+  const before = new Set([...document.querySelectorAll(OPTION_SEL)].filter(isVisible));
+  for (const query of new Set([value, value.split(/[,(]/)[0].trim()])) {
+    el.focus();
+    setNativeValue(el, query);
+    el.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", code: "Enter", keyCode: 13, bubbles: true, cancelable: true }));
+    // Wait for results, not for a match: a search with no hit gives up quickly.
+    if (!(await waitFor(() => openOptions(el, before).length, wait, 80))) continue;
+    await sleep(150); // let the list finish rendering
+    const choice = pickOption(openOptions(el, before), value);
+    if (choice && skipIf(choice)) break; // already picked under that name
+    if (choice) {
+      safeClick(choice.el);
+      await sleep(250);
+      return true;
+    }
+  }
+  setNativeValue(el, "");
+  el.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", code: "Escape", keyCode: 27, bubbles: true }));
+  return false;
+}
+
+/** Put a value in a text box or a picker; never overwrite what's there. */
+async function fillEntryField(el, value) {
+  if (!el || !value) return false;
+  if (isPickerControl(el)) {
+    if (el.tagName === "BUTTON" ? !isPlaceholderText((el.innerText || "").trim()) : (el.value || "").trim()) return false;
+    return fillPicker(el, value);
+  }
+  if ((el.value || "").trim()) return false;
+  fireInput(el, value);
+  el.dispatchEvent(new Event("blur", { bubbles: true }));
+  return true;
+}
+
+/** A field in an entry whose label matches, including Workday's dropdown buttons. */
+function entryField(panel, re, { exclude } = {}) {
+  const controls = [...weFields(panel), ...panel.querySelectorAll('button[aria-haspopup="listbox"]')].filter(isVisible);
+  return controls.find((el) => {
+    const label = weLabel(el) || el.getAttribute("aria-label") || "";
+    return re.test(label) && !(exclude && exclude.test(label));
+  }) || null;
+}
+
+/**
+ * Fill one repeating section: reuse its empty entries, then press its own Add
+ * button for each item left. `anchorOf(panel)` names the field that is one per
+ * entry (school, URL); `fill(panel, item)` fills an entry.
+ */
+async function fillRepeatingSection(section, items, { anchor, fill, sameAs, fits = () => true }) {
+  const anchors = () => [...section.querySelectorAll("input, textarea, button[aria-haspopup='listbox']")]
+    .filter((el) => isVisible(el) && anchor.test(weLabel(el) || el.getAttribute("aria-label") || ""));
+  const panelOf = (a) => {
+    let node = a;
+    const all = anchors();
+    while (node.parentElement && node.parentElement !== section && all.filter((x) => node.parentElement.contains(x)).length === 1) node = node.parentElement;
+    return node;
+  };
+  const valueOf = (a) => (a.tagName === "BUTTON" ? (isPlaceholderText((a.innerText || "").trim()) ? "" : a.innerText) : a.value || "").trim().toLowerCase();
+  const used = new Set();
+  let filled = 0;
+  for (const item of items) {
+    // Already on the form (a second run, or the applicant typed it): leave it.
+    if (anchors().some((a) => sameAs(valueOf(a), item))) continue;
+    let target = anchors().find((a) => !used.has(a) && !valueOf(a) && fits(a, item));
+    if (!target) {
+      const add = findAddButton(section, { quiet: true });
+      if (!add) break;
+      const before = anchors();
+      safeClick(add);
+      target = await waitFor(() => anchors().find((a) => !before.includes(a)), 2500, 100);
+      if (!target) break;
+    }
+    used.add(target);
+    await fill(panelOf(target), item, target);
+    filled++;
+    await sleep(150);
+  }
+  return filled;
+}
+
+const DEGREE_LEVELS = [
+  [/\b(?:ph\.?\s?d|doctor(?:ate)?)\b/i, "Doctorate"],
+  [/\b(?:master|m\.?\s?s\.?c?|m\.?\s?eng|mba|m\.?a\.)\b/i, "Master"],
+  [/\b(?:bachelor|b\.?\s?s\.?c?|b\.?\s?eng|b\.?\s?tech|b\.?a\.)\b/i, "Bachelor"],
+  [/\bassociate\b/i, "Associate"],
+  [/\bhigh school|ged|diploma\b/i, "High School"],
+];
+
+/** "Bachelor of Science in Computer Science" → level "Bachelor", field "Computer Science". */
+function degreeParts(degree) {
+  const text = String(degree || "").trim();
+  const level = DEGREE_LEVELS.find(([re]) => re.test(text))?.[1] || "";
+  const field = (text.match(/\b(?:in|of)\s+([A-Z][^,;()]+)$/)?.[1] || text.match(/,\s*([^,]+)$/)?.[1] || "").replace(/^science in\s+/i, "").trim();
+  return { level, field: /^(?:science|arts)$/i.test(field) ? "" : field };
+}
+
+async function fillEducationEntry(panel, edu) {
+  const { level, field } = degreeParts(edu.degree);
+  await fillEntryField(entryField(panel, /\b(?:school|university|college|institution)\b/i), edu.school);
+  const degreeBox = entryField(panel, /\bdegree\b/i, { exclude: /\bfield\b/i });
+  if (degreeBox && !(await fillEntryField(degreeBox, edu.degree)) && level) await fillEntryField(degreeBox, level);
+  await fillEntryField(entryField(panel, /\b(?:field of study|major|discipline|area of study)\b/i), field);
+  const gpa = (edu.details || []).join(" ").match(/\bGPA[:\s]*([0-4]\.\d{1,2})/i)?.[1];
+  await fillEntryField(entryField(panel, /\b(?:gpa|grade average|overall result)\b/i), gpa);
+  const start = parseDateParts(edu.start), end = parseDateParts(edu.end);
+  if (!fillDateField(panel, "start", start)) fillGenericDate(panel, "start", start);
+  if (end && !end.present && !fillDateField(panel, "end", end)) fillGenericDate(panel, "end", end);
+}
+
+const LINK_SITES = ["linkedin", "github", "gitlab", "twitter", "x.com", "behance", "dribbble", "medium", "stackoverflow", "portfolio", "kaggle", "leetcode"];
+
+/**
+ * A "GitHub URL" box takes only the GitHub link; a plain "Website"/"URL" box
+ * takes any link not claimed by its own box ("Portfolio" fits a site that
+ * isn't one of the named ones).
+ */
+function linkFitsBox(box, link) {
+  const label = `${weLabel(box)} ${box.getAttribute("aria-label") || ""}`.toLowerCase();
+  const site = LINK_SITES.find((name) => `${link.label} ${link.url}`.toLowerCase().includes(name)) || "";
+  const named = LINK_SITES.filter((name) => name !== "portfolio" && label.includes(name.replace(".com", "")));
+  if (named.length) return named.some((name) => site === name);
+  if (/\bportfolio\b/.test(label)) return !site || site === "portfolio";
+  return true;
+}
+
+/** Skills go into a multi-select typeahead one at a time, only ones it offers. */
+async function fillSkillsSection(section, skills) {
+  const input = [...section.querySelectorAll("input")].find((el) => isVisible(el) && /\bskills?\b|search/i.test(`${weLabel(el)} ${el.getAttribute("aria-label") || ""} ${el.placeholder || ""}`)) ||
+    [...section.querySelectorAll('input[type="text"], input:not([type])')].find(isVisible);
+  if (!input) return 0;
+  // What's already picked: the section's text outside the search box and its list.
+  const chosen = () => {
+    const copy = section.cloneNode(true);
+    copy.querySelectorAll('input, [role="listbox"], label').forEach((n) => n.remove());
+    return ` ${(copy.textContent || "").replace(/\s+/g, " ").toLowerCase()} `;
+  };
+  const has = (text) => chosen().includes(` ${text.toLowerCase()} `) || chosen().includes(`(${text.toLowerCase()})`);
+  let added = 0;
+  for (const skill of skills.slice(0, 20)) {
+    if (has(skill)) continue;
+    if (await fillPicker(input, skill, { wait: 900, skipIf: (option) => has(option.text) })) added++;
+  }
+  input.blur();
+  return added;
+}
+
+/**
+ * Education, websites and skills, each section found by its heading and
+ * filled entry by entry like work history. Languages and certifications are
+ * left alone: the profile doesn't record them.
+ */
+async function fillProfileSections(profile) {
+  const out = { education: 0, websites: 0, skills: 0 };
+  const education = [...(profile.education || [])].filter((e) => e.school)
+    .sort((a, b) => String(b.end || b.start || "").localeCompare(String(a.end || a.start || "")));
+  const eduSection = education.length && findSectionByHeading(/^education\b/i);
+  if (eduSection) {
+    out.education = await fillRepeatingSection(eduSection, education, {
+      anchor: /\b(?:school|university|college|institution)\b/i,
+      sameAs: (value, edu) => value && value === edu.school.trim().toLowerCase(),
+      fill: (panel, edu) => fillEducationEntry(panel, edu),
+    });
+  }
+
+  const links = (profile.links || []).filter((l) => /^https?:\/\//i.test(l.url || ""));
+  const webSection = links.length && findSectionByHeading(/^(?:websites?|links?|linkedin|social(?: media)?(?: profiles?)?|online profiles?)\b/i);
+  if (webSection) {
+    out.websites = await fillRepeatingSection(webSection, links, {
+      anchor: /\b(?:url|website|link|address|linkedin)\b/i,
+      sameAs: (value, link) => value && value.replace(/\/+$/, "") === link.url.trim().toLowerCase().replace(/\/+$/, ""),
+      fits: (box, link) => linkFitsBox(box, link),
+      fill: (_panel, link, target) => fillEntryField(target, link.url),
+    });
+  }
+
+  const skills = [...new Set([...(profile.skills || []), ...(profile.skillCategories || []).flatMap((c) => c.items || [])].map((s) => s.trim()).filter(Boolean))];
+  const skillSection = skills.length && findSectionByHeading(/^skills?\b/i);
+  if (skillSection) out.skills = await fillSkillsSection(skillSection, skills);
+  return out;
 }
 
 // ─── Utilities ───────────────────────────────────────────────────────────────

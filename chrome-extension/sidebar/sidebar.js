@@ -427,7 +427,9 @@ async function saveAnswer(question, templateAnswer) {
 // ─── Autofill ─────────────────────────────────────────────────────────────────
 
 const MAX_FILL_PASSES = 4;
-const SYNC_WAIT_MS = 4000;
+const SYNC_WAIT_MS = 2000;
+/** Autofill re-syncs first only if the last sync is older than this. */
+const AUTOFILL_FRESH_SYNC_MS = 20_000;
 
 /** Fill answers on the page and record what actually happened to each one. */
 async function fillOnPage(answers) {
@@ -456,9 +458,15 @@ async function handleHeroAutofill() {
   let failure = null;
   let found = false;
   let attach = null;
+  let workEntries = 0;
+  let sectionEntries = null;
   try {
+    // Start the résumé PDF now; it is usually ready (or stored) before it's needed.
+    if ((state.scraped?.resumeFileInputs || []).some((i) => !i.attached)) savedResumePdf(primaryResume());
     // Pick up answers saved in the app a moment ago; offline, use the last sync.
-    await Promise.race([connectAndSync({ silent: true }).catch(() => {}), new Promise((r) => setTimeout(r, SYNC_WAIT_MS))]);
+    if (Date.now() - state.lastSyncAt > AUTOFILL_FRESH_SYNC_MS) {
+      await Promise.race([connectAndSync({ silent: true }).catch(() => {}), new Promise((r) => setTimeout(r, SYNC_WAIT_MS))]);
+    }
     // Answers can reveal more questions, so look again until nothing new appears.
     for (let pass = 0; pass < MAX_FILL_PASSES && !failure && !state.stopRequested; pass++) {
       if (!(await rescan())) return;
@@ -467,6 +475,25 @@ async function handleHeroAutofill() {
       if (!attach && !state.stopRequested) {
         attach = await attachResumeIfNeeded();
         if (attach) found = true;
+      }
+      // Work history goes in as whole entries (company, title, dates, "current"),
+      // adding one per job, the way the applicant would type it.
+      if (pass === 0 && !state.stopRequested && experiencesNewestFirst().length) {
+        setText("autofill-progress-text", "Filling work experience…");
+        const work = await sendToContent({ type: "FILL_WORK_EXPERIENCE", experiences: experiencesNewestFirst(), auto: true }).catch(() => null);
+        if (work?.filled) {
+          workEntries = work.filled;
+          if (!(await rescan())) return;
+        }
+      }
+      // Then education, websites and skills, entry by entry the same way.
+      if (pass === 0 && !state.stopRequested && state.settings.profile) {
+        setText("autofill-progress-text", "Filling education, websites and skills…");
+        const more = await sendToContent({ type: "FILL_PROFILE_SECTIONS", profile: state.settings.profile }).catch(() => null);
+        if (more && (more.education || more.websites || more.skills)) {
+          sectionEntries = more;
+          if (!(await rescan())) return;
+        }
       }
       const todo = state.scraped.fields.flatMap((f) => {
         // Never overwrite what's already in the form, or retry what it refused.
@@ -497,7 +524,11 @@ async function handleHeroAutofill() {
     if (failure) showError(failure);
     if (attach?.error) showError(attach.error);
     const attached = attach?.attached ? ` Attached ${attach.attached}.` : "";
-    if (filled || attached) showSuccess(`${stopped ? "Stopped. " : ""}${filled ? `Filled ${filled} field${filled === 1 ? "" : "s"}.` : ""}${attached}${skipped} Check everything before you submit.`.replace(/^ /, ""));
+    const work = workEntries ? ` Added ${workEntries} job${workEntries === 1 ? "" : "s"} to work experience.` : "";
+    const n = (count, one) => (count ? `${count} ${one}${count === 1 ? "" : "s"}` : "");
+    const extra = [n(sectionEntries?.education, "school"), n(sectionEntries?.websites, "website"), n(sectionEntries?.skills, "skill")].filter(Boolean);
+    const more = extra.length ? ` Added ${extra.join(", ")}.` : "";
+    if (filled || attached || work || more) showSuccess(`${stopped ? "Stopped. " : ""}${filled ? `Filled ${filled} field${filled === 1 ? "" : "s"}.` : ""}${work}${more}${attached}${skipped} Check everything before you submit.`.replace(/^ /, ""));
     else if (stopped) setScanStatus("Stopped.");
     else if (found && !failure) setScanStatus(left ? `Nothing new to fill.${skipped}` : "Every field here already has an answer.");
   }
@@ -524,9 +555,14 @@ function handleStop() {
   setText("autofill-progress-text", "Stopping…");
 }
 
+/** Profile jobs as an application lists them: newest first. */
+function experiencesNewestFirst() {
+  return [...(state.settings.profile?.experience || [])].sort((a, b) => entryRecency(b) - entryRecency(a));
+}
+
 async function handleFillWorkExperience() {
   clearMessages();
-  const experiences = state.settings.profile?.experience || [];
+  const experiences = experiencesNewestFirst();
   if (!experiences.length) {
     showError("Your profile has no work experience yet. Add it in Tailr, then refresh your profile.");
     return;
@@ -833,14 +869,14 @@ async function connectAndSync({ silent }) {
     appUrl,
     skillsMd: settings?.skillsMd || "",
     personalContext: settings?.personalContext || "",
+    aiPrompts: settings?.aiPrompts && typeof settings.aiPrompts === "object" ? settings.aiPrompts : {},
     profile: profile || DEFAULT_STANDALONE_PROFILE,
     applicationAnswerDocs: Array.isArray(applicationAnswerDocs) ? applicationAnswerDocs : [],
     resumes: Array.isArray(resumes) ? resumes : [],
     primaryResumeId: settings?.primaryResumeId || "",
     coverLetterTemplate: coverLetterTemplate || "",
   };
-  // Built PDFs carry the profile's contact details; keep them unless it changed.
-  if (JSON.stringify(synced.profile) !== JSON.stringify(state.settings.profile)) state.savedResumePdfs.clear();
+  // Built PDFs are keyed by the profile they show, so a changed profile simply misses.
   // Self-ID answers live only in this browser, so carry them across.
   state.settings = { ...synced, demographics: state.settings.demographics };
   await chrome.storage.local.set(synced).catch(() => {});
@@ -1168,18 +1204,39 @@ function renderAttachChoice() {
     : "No saved résumé in Tailr yet, so autofill won't attach one.";
 }
 
-/** The saved résumé as a PDF, built once per edit of it (and again after a sync). */
+/** Where the last built primary résumé is kept, so a new page doesn't rebuild it. */
+const RESUME_PDF_STORE = "primaryResumePdf";
+
+/** A short, stable fingerprint of a string (FNV-1a). */
+function textHash(text) {
+  let h = 2166136261;
+  for (let i = 0; i < text.length; i++) { h ^= text.charCodeAt(i); h = Math.imul(h, 16777619); }
+  return (h >>> 0).toString(36);
+}
+
+/**
+ * The saved résumé as a PDF, built once per edit of it or of the profile.
+ * Building takes several seconds (LaTeX, fitted to one page), so the result is
+ * kept in extension storage and reused on every later page and application.
+ */
 function savedResumePdf(doc) {
   if (!doc) return Promise.resolve({ error: "No saved résumé." });
-  const key = `${doc.id}:${doc.updatedAt}`;
+  const key = `${doc.id}:${doc.updatedAt}:${textHash(JSON.stringify(state.settings.profile || {}))}`;
   if (!state.savedResumePdfs.has(key)) {
-    const build = sendToBackground({
-      type: "BUILD_RESUME_PDF",
-      payload: { appUrl: state.settings.appUrl, profile: state.settings.profile, resumeDoc: doc },
-    }).then((built) => {
-      if (built?.pdfBase64) return built;
-      state.savedResumePdfs.delete(key); // let the next autofill try again
-      return { error: built?.error || "Couldn't build your résumé PDF." };
+    const build = chrome.storage.local.get(RESUME_PDF_STORE).catch(() => ({})).then((stored) => {
+      const kept = stored?.[RESUME_PDF_STORE];
+      if (kept?.key === key && kept.pdfBase64) return { pdfBase64: kept.pdfBase64, filename: kept.filename };
+      return sendToBackground({
+        type: "BUILD_RESUME_PDF",
+        payload: { appUrl: state.settings.appUrl, profile: state.settings.profile, resumeDoc: doc },
+      }).then((built) => {
+        if (built?.pdfBase64) {
+          chrome.storage.local.set({ [RESUME_PDF_STORE]: { key, pdfBase64: built.pdfBase64, filename: built.filename } }).catch(() => {});
+          return built;
+        }
+        state.savedResumePdfs.delete(key); // let the next autofill try again
+        return { error: built?.error || "Couldn't build your résumé PDF." };
+      });
     });
     state.savedResumePdfs.set(key, build);
   }
@@ -1241,6 +1298,17 @@ function renderTailoredResume() {
 
 const tailorLabel = () => (state.lastResumeOptimize ? "Tailor again" : "Tailor résumé to this job");
 
+/**
+ * What tailoring starts from: the primary résumé's template and its own edits
+ * (Customize tab). Its uploaded PDF, if any, isn't sent: a file can't be
+ * rewritten, so tailoring builds from the profile in that résumé's style.
+ */
+function tailoringBase() {
+  const doc = primaryResume();
+  if (!doc) return null;
+  return { template: doc.template || "jake", overrides: doc.overrides || undefined };
+}
+
 async function handleTailorResume() {
   clearMessages();
   if (!hasProfile()) {
@@ -1263,7 +1331,7 @@ async function handleTailorResume() {
   try {
     const response = await sendToBackground({
       type: "OPTIMIZE_RESUME",
-      payload: { jd, profile: state.settings.profile, settings: state.settings },
+      payload: { jd, profile: state.settings.profile, settings: state.settings, base: tailoringBase() },
     });
     if (!response || response.error) {
       showError(response?.error || "Tailoring failed. Try again.");

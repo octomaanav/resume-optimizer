@@ -29,6 +29,9 @@ const form = `<!doctype html><meta charset="utf-8"><title>Backend Engineer appli
   <label for="notice">What is your notice period?</label><input id="notice">
   <label for="why">Why do you want to work here?</label><textarea id="why"></textarea></form>`;
 
+/** The user's own prompts, as the app's settings hold them. */
+const SYNCED_PROMPTS = { answer: { prompt: "", skill: "Write like I talk." } };
+
 type Session = { context: BrowserContext; worker: Worker; workspace: { docs: Record<string, unknown>[] }; aiCalls: () => number };
 
 async function launch(opts: { appUp?: boolean; colorScheme?: "light" | "dark" } = {}): Promise<Session> {
@@ -49,9 +52,9 @@ async function launch(opts: { appUp?: boolean; colorScheme?: "light" | "dark" } 
     if (url.endsWith("/profiles/me")) return route.fulfill({ json: { profile } });
     if (url.endsWith("/workspace/me")) {
       if (route.request().method() === "PUT") workspace.docs = route.request().postDataJSON().applicationAnswerDocs;
-      return route.fulfill({ json: { workspace: { settings: { aiProvider: "groq" }, applicationAnswerDocs: workspace.docs } } });
+      return route.fulfill({ json: { workspace: { settings: { aiProvider: "groq", aiPrompts: SYNCED_PROMPTS }, applicationAnswerDocs: workspace.docs } } });
     }
-    aiCalls++;
+    if (url.includes("/api/ai/")) aiCalls++;
     return route.fulfill({ status: 503, body: "AI provider is not configured" });
   });
   await worker.evaluate((appUrl) => (globalThis as any).chrome.storage.local.set({ appUrl }), APP); // eslint-disable-line @typescript-eslint/no-explicit-any
@@ -292,6 +295,184 @@ test("work experience fills the blank entry first and never duplicates", async (
   } finally { await session.context.close(); }
 });
 
+test("Workday's MM/YYYY date boxes get typed into, since they ignore values set directly", async () => {
+  const session = await launch();
+  try {
+    // Like Workday: each part is a spinbutton that only takes key presses and
+    // puts back any value written straight into it.
+    const date = (label: string, id: string) => `<div class="date"><label>${label}</label><div role="group">
+      <input id="${id}-m" type="text" role="spinbutton" aria-label="Month" data-automation-id="dateSectionMonth-input"><div data-automation-id="dateSectionMonth-display">MM</div>/
+      <input id="${id}-y" type="text" role="spinbutton" aria-label="Year" data-automation-id="dateSectionYear-input"><div data-automation-id="dateSectionYear-display">YYYY</div></div></div>`;
+    const html = `<!doctype html><meta charset="utf-8"><title>Apply</title><form onsubmit="event.preventDefault()">
+      <div data-automation-id="workExperienceSection"><h3>Work Experience</h3><div data-automation-id="workExperience-1">
+        <label>Job Title<input data-automation-id="jobTitle"></label><label>Company<input data-automation-id="company"></label>
+        <label><input type="checkbox" data-automation-id="currentlyWorkHere"> I currently work here</label>
+        ${date("From", "from")}${date("To", "to")}</div></div></form>
+      <script>
+        for (const el of document.querySelectorAll('[role="spinbutton"]')) {
+          let digits = "";
+          const max = el.getAttribute("aria-label") === "Month" ? 2 : 4;
+          el.addEventListener("keydown", (e) => {
+            if (!/^\\d$/.test(e.key)) return;
+            e.preventDefault();
+            digits = (digits + e.key).slice(-max);
+            el.value = digits; el.setAttribute("aria-valuenow", digits);
+            el.nextElementSibling.textContent = digits;
+          });
+          el.addEventListener("input", () => { el.value = digits; });
+        }
+      </script>`;
+    const { page, panel } = await openOn(session, `${SITE}/jobs/31/apply`, html);
+    await panel.locator("#btn-fill-experience").click();
+    await expectSoon(panel.locator("#autofill-result")).toContainText("Filled 1 work experience");
+    const job = profile.experience[0]; // 2025-05 to 2025-12
+    await expect(page.locator('[data-automation-id="company"]')).toHaveValue(job.company);
+    await expect(page.locator("#from-m")).toHaveAttribute("aria-valuenow", job.start.slice(5, 7));
+    await expect(page.locator("#from-y")).toHaveAttribute("aria-valuenow", job.start.slice(0, 4));
+    await expect(page.locator("#to-m")).toHaveAttribute("aria-valuenow", job.end.slice(5, 7));
+    await expect(page.locator("#to-y")).toHaveAttribute("aria-valuenow", job.end.slice(0, 4));
+  } finally { await session.context.close(); }
+});
+
+test("autofill fills a Workday 'My Experience' page: valid dates, education, websites and skills", async () => {
+  const session = await launch();
+  try {
+    // Date parts take only key presses; leaving the date while it's incomplete
+    // shows "Invalid Date" and, like Workday, that error stays.
+    const date = (label: string, id: string, month = true) => `<div class="date"><label>${label}</label><div role="group" class="dgroup">
+      ${month ? `<input id="${id}-m" type="text" role="spinbutton" aria-label="Month" data-automation-id="dateSectionMonth-input"><div data-automation-id="dateSectionMonth-display">MM</div>/` : ""}
+      <input id="${id}-y" type="text" role="spinbutton" aria-label="Year" data-automation-id="dateSectionYear-input"><div data-automation-id="dateSectionYear-display">YYYY</div></div>
+      <p class="err" id="${id}-err"></p></div>`;
+    const section = (title: string, id: string) => `<div role="group" id="${id}"><h3>${title}</h3><div class="entries"></div><button type="button" class="add">Add</button></div>`;
+    const html = `<!doctype html><meta charset="utf-8"><title>My Experience</title><form onsubmit="event.preventDefault()">
+      <div data-automation-id="workExperienceSection"><h3>Work Experience</h3><div data-automation-id="workExperience-1">
+        <label>Job Title<input data-automation-id="jobTitle"></label><label>Company<input data-automation-id="company"></label>
+        <label><input type="checkbox" data-automation-id="currentlyWorkHere"> I currently work here</label>
+        ${date("From", "from")}${date("To", "to")}</div></div>
+      ${section("Education", "edu")}${section("Certifications", "cert")}${section("LinkedIn", "web")}
+      <div role="group" id="skills"><h3>Skills</h3><label for="sk">Type to Add Skills</label><input id="sk" type="text" data-uxi-widget-type="selectinput">
+        <ul id="sk-list" role="listbox"></ul><div id="sk-chosen"></div></div></form>
+      <script>
+        const wire = (root) => {
+          for (const el of root.querySelectorAll('[role="spinbutton"]')) {
+            let digits = "";
+            const max = el.getAttribute("aria-label") === "Month" ? 2 : 4;
+            el.addEventListener("keydown", (e) => {
+              if (!/^\\d$/.test(e.key)) return;
+              e.preventDefault();
+              digits = (digits + e.key).slice(-max);
+              el.value = digits; el.setAttribute("aria-valuenow", digits);
+              el.nextElementSibling.textContent = digits;
+            });
+            el.addEventListener("input", () => { el.value = digits; });
+          }
+          for (const g of root.querySelectorAll(".dgroup")) {
+            g.addEventListener("focusout", (e) => {
+              if (g.contains(e.relatedTarget)) return;
+              const parts = [...g.querySelectorAll("input")].map((i) => i.value);
+              if (parts.some((p) => !p)) g.parentElement.querySelector(".err").textContent = "Invalid Date: " + parts.join("/");
+            });
+          }
+          for (const btn of root.querySelectorAll('button[aria-haspopup="listbox"]')) {
+            btn.addEventListener("click", () => {
+              const list = btn.nextElementSibling;
+              list.innerHTML = ["Associate's Degree", "Bachelor's Degree", "Master's Degree"].map((o) => '<li role="option">' + o + '</li>').join("");
+              for (const li of list.children) li.addEventListener("click", () => { btn.textContent = li.textContent; list.innerHTML = ""; });
+            });
+          }
+        };
+        wire(document);
+        const entry = { edu: (n) => '<label>School or University<input id="school' + n + '"></label>' +
+            '<label id="deg' + n + '-l">Degree</label><button type="button" aria-haspopup="listbox" aria-labelledby="deg' + n + '-l" id="deg' + n + '">Select One</button><ul role="listbox"></ul>' +
+            '<label>Field of Study<input id="field' + n + '"></label><label>Overall Result (GPA)<input id="gpa' + n + '"></label>' +
+            ${JSON.stringify(date("From", "PFX-from", false) + date("To", "PFX-to", false))}.replaceAll("PFX", "edu" + n),
+          web: (n) => '<label>URL<input id="url' + n + '"></label>', cert: () => '<label>Certification<input></label>' };
+        for (const sec of ["edu", "web", "cert"]) {
+          let n = 0;
+          document.querySelector("#" + sec + " .add").onclick = () => {
+            const div = document.createElement("div"); div.className = "entry"; div.innerHTML = entry[sec](n++);
+            document.querySelector("#" + sec + " .entries").appendChild(div); wire(div);
+          };
+        }
+        const catalog = ["TypeScript", "Python", "SQL", "Java", "JavaScript", "React", "Docker", "Amazon Web Services (AWS)", "Linux"];
+        const sk = document.getElementById("sk");
+        sk.addEventListener("keydown", (e) => {
+          if (e.key !== "Enter") return;
+          e.preventDefault();
+          const q = sk.value.toLowerCase();
+          const list = document.getElementById("sk-list");
+          list.innerHTML = catalog.filter((c) => q && c.toLowerCase().includes(q)).map((c) => '<li role="option">' + c + '</li>').join("");
+          for (const li of list.children) li.addEventListener("click", () => {
+            document.getElementById("sk-chosen").insertAdjacentHTML("beforeend", "<span>" + li.textContent + "</span>\\n");
+            list.innerHTML = ""; sk.value = "";
+          });
+        });
+      </script>`;
+    const { page, panel } = await openOn(session, `${SITE}/jobs/32/apply`, html);
+    await expectSoon(panel.locator("#btn-hero-autofill")).toBeEnabled();
+    await panel.locator("#btn-hero-autofill").click();
+    await expect(panel.locator("#autofill-result")).toContainText("Added 1 school, 3 websites, 8 skills", { timeout: 60_000 });
+
+    // Work dates are whole and Workday has nothing to complain about.
+    const job = [...profile.experience].sort((a: { start: string }, b: { start: string }) => b.start.localeCompare(a.start))[0];
+    await expect(page.locator("#from-m")).toHaveAttribute("aria-valuenow", job.start.slice(5, 7));
+    await expect(page.locator("#from-y")).toHaveAttribute("aria-valuenow", job.start.slice(0, 4));
+    await expect(page.locator("#to-y")).toHaveAttribute("aria-valuenow", job.end.slice(0, 4));
+    await expect(page.locator("#from-err")).toHaveText("");
+    await expect(page.locator("#to-err")).toHaveText("");
+
+    // Education: one entry, the degree picked from the dropdown, field and GPA split out.
+    const edu = profile.education[0];
+    await expect(page.locator("#edu .entry")).toHaveCount(1);
+    await expect(page.locator("#school0")).toHaveValue(edu.school);
+    await expect(page.locator("#deg0")).toHaveText("Bachelor's Degree");
+    await expect(page.locator("#field0")).toHaveValue("Computer Science");
+    await expect(page.locator("#gpa0")).toHaveValue("3.80");
+    await expect(page.locator("#edu0-from-y")).toHaveAttribute("aria-valuenow", "2022");
+    await expect(page.locator("#edu0-to-y")).toHaveAttribute("aria-valuenow", "2026");
+    await expect(page.locator("#edu0-from-err")).toHaveText("");
+
+    // Every profile link gets its own entry; certifications are left alone.
+    const urls = page.locator("#web input");
+    await expect(urls).toHaveCount(profile.links.length);
+    expect(await urls.evaluateAll((els) => els.map((e) => (e as HTMLInputElement).value))).toEqual(profile.links.map((l: { url: string }) => l.url));
+    await expect(page.locator("#cert .entry")).toHaveCount(0);
+
+    // Skills: only those the list offers, each picked from it.
+    const chosen = (await page.locator("#sk-chosen span").allTextContents()).sort();
+    expect(chosen).toEqual(["Amazon Web Services (AWS)", "Docker", "Java", "Linux", "Python", "React", "SQL", "TypeScript"].sort());
+    await expect(page.locator("#sk")).toHaveValue("");
+
+    // A second run adds nothing.
+    await panel.locator("#btn-hero-autofill").click();
+    await expectSoon(panel.locator("#btn-hero-autofill")).toBeEnabled();
+    await expect(page.locator("#edu .entry")).toHaveCount(1);
+    await expect(urls).toHaveCount(profile.links.length);
+    expect((await page.locator("#sk-chosen span").allTextContents()).length).toBe(chosen.length);
+  } finally { await session.context.close(); }
+});
+
+test("links go into the box named for their site, never another site's", async () => {
+  const session = await launch();
+  try {
+    // Lever-style: a "Links" section with one box per site.
+    const html = `<!doctype html><meta charset="utf-8"><title>Apply</title><form id="application_form" onsubmit="event.preventDefault()">
+      <div class="section"><h4>Links</h4>
+        <label for="tw">Twitter URL</label><input id="tw" type="text">
+        <label for="li">LinkedIn URL</label><input id="li" type="text">
+        <label for="gh">GitHub URL</label><input id="gh" type="text">
+        <label for="pf">Portfolio URL</label><input id="pf" type="text"></div></form>`;
+    const { page, panel } = await openOn(session, `${SITE}/jobs/33/apply`, html);
+    await expectSoon(panel.locator("#btn-hero-autofill")).toBeEnabled();
+    await panel.locator("#btn-hero-autofill").click();
+    const url = (label: string) => profile.links.find((l: { label: string }) => l.label === label).url;
+    await expectSoon(page.locator("#li")).toHaveValue(url("LinkedIn"));
+    await expect(page.locator("#gh")).toHaveValue(url("GitHub"));
+    await expect(page.locator("#pf")).toHaveValue(url("Portfolio"));
+    await expect(page.locator("#tw")).toHaveValue("");
+  } finally { await session.context.close(); }
+});
+
 test("a half-typed answer survives the page changing underneath it", async () => {
   const session = await launch();
   try {
@@ -433,6 +614,38 @@ test("AI field buttons stay on their field and hide when it is covered, scrolled
   } finally { await session.context.close(); }
 });
 
+test("single-line boxes that ask an open-ended question get an AI button; fact fields don't", async () => {
+  const session = await launch();
+  try {
+    await session.context.route(`${APP}/api/ai/generate`, (route) =>
+      route.fulfill({ json: { optimizedAnswer: "Our deploys kept failing.\n\nI rewrote the pipeline." } }));
+    const box = "display:block;width:600px;height:40px;margin-bottom:24px";
+    const html = `<!doctype html><meta charset="utf-8"><title>Application questions</title>
+      <form id="application_form">
+        <label for="impact">What is the most meaningful impact you've had as an engineer? Briefly describe the problem, your role, and the outcome. 3–5 sentences is plenty.</label>
+        <input id="impact" type="text" style="${box}">
+        <label for="hard">Describe a technically complex problem you worked on and how you approached it. Focus on what made it hard and the tradeoffs you had to make. 3–5 sentences is plenty.</label>
+        <input id="hard" type="text" style="${box}">
+        <label for="li">What is your LinkedIn profile URL?</label><input id="li" type="text" style="${box}">
+        <label for="hear">How did you hear about this job?</label><input id="hear" type="text" style="${box}">
+        <label for="city">City</label><input id="city" type="text" style="${box}">
+      </form>`;
+    const { page } = await openOn(session, `${SITE}/jobs/11/apply`, html);
+    const btns = page.locator(".ro-ai-gen-btn");
+    await expectSoon(btns).toHaveCount(2);
+    // Each button sits inside its one-line box.
+    for (const [i, id] of ["#impact", "#hard"].entries()) {
+      await expectSoon(btns.nth(i)).toBeVisible();
+      const [b, f] = [await btns.nth(i).boundingBox(), await page.locator(id).boundingBox()];
+      expect(b && f && b.y >= f.y && b.y + b.height <= f.y + f.height && b.x + b.width <= f.x + f.width).toBe(true);
+    }
+    // The answer lands in the one-line box with its paragraphs joined by a space.
+    await btns.nth(0).click();
+    await page.locator('.ro-ai-menu [data-act="generate"]').click();
+    await expectSoon(page.locator("#impact")).toHaveValue("Our deploys kept failing. I rewrote the pipeline.");
+  } finally { await session.context.close(); }
+});
+
 test("an AI answer is asked the whole question, with the form's other answers and the applicant's own draft", async () => {
   const session = await launch();
   try {
@@ -450,6 +663,9 @@ test("an AI answer is asked the whole question, with the form's other answers an
       <div class="question"><label for="story">What's the most memorable thing you've done for a family?</label>
         <textarea id="story" style="display:block;width:420px;height:140px">${other}</textarea></div></form>`;
     const { page } = await openOn(session, `${SITE}/jobs/12/apply`, html);
+    // Opening the panel syncs settings, including the user's own prompts and skills.
+    await expect.poll(() => session.worker.evaluate(async () =>
+      (await (globalThis as any).chrome.storage.local.get("aiPrompts")).aiPrompts), { timeout: 20_000 }).toEqual(SYNCED_PROMPTS); // eslint-disable-line @typescript-eslint/no-explicit-any
     const field = page.locator("#fit");
     await field.click();
     const fieldBox = (await field.boundingBox())!;
@@ -469,6 +685,7 @@ test("an AI answer is asked the whole question, with the form's other answers an
     expect(sent[0].applicationQuestion).toBe("Tell us why you're a fit for this role\nWhy are you interested in this role? What is your experience working with older adults and their families?");
     expect(sent[0].otherAnswers).toEqual([other]);
     expect(sent[0].draftAnswer).toBe("I like this");
+    expect(sent[0].aiPrompts).toEqual(SYNCED_PROMPTS);
 
     // Regenerating doesn't treat our own last answer as the applicant's draft.
     await mine!.click();
@@ -580,5 +797,52 @@ test("a tailored résumé is attached under the candidate's name, not as 'tailor
     const name = () => page.locator("#cv").evaluate((el: HTMLInputElement) => el.files?.[0]?.name ?? "");
     await expect.poll(name).toBe(`${profile.name.replace(/\s+/g, "_")}_Resume.pdf`);
     expect(await name()).not.toMatch(/tailor/i);
+  } finally { await session.context.close(); }
+});
+
+test("autofill fills work experience like an applicant would: one entry per job, newest first, with dates", async () => {
+  const session = await launch();
+  try {
+    // A plain form (no Workday markup): labelled inputs, year-only dates, a
+    // "most recent" box and a link that adds another entry.
+    const html = `<!doctype html><meta charset="utf-8"><title>Apply</title>
+      <form id="application_form" onsubmit="event.preventDefault()">
+      <label for="first">First name</label><input id="first">
+      <section id="work"><h3>Work experience</h3><div id="entries"></div>
+        <a href="#" id="add-work" onclick="event.preventDefault(); addEntry()">+ Add other work experience</a></section></form>
+      <script>
+        let n = 0;
+        function addEntry() {
+          const i = n++;
+          const div = document.createElement("div");
+          div.className = "entry";
+          div.innerHTML = '<label for="co' + i + '">* Company</label><input id="co' + i + '" placeholder="Company">' +
+            '<label for="ti' + i + '">* Job title</label><input id="ti' + i + '" placeholder="Job title">' +
+            '<label for="sy' + i + '">* Start year</label><input id="sy' + i + '" placeholder="Start year">' +
+            '<label for="ey' + i + '">End year</label><input id="ey' + i + '" placeholder="End year">' +
+            '<label><input type="checkbox" id="recent' + i + '"> This is my most recent work experience</label>';
+          document.getElementById("entries").appendChild(div);
+        }
+        addEntry();
+      </script>`;
+    const { page, panel } = await openOn(session, `${SITE}/jobs/30/apply`, html);
+    await expectSoon(panel.locator("#btn-hero-autofill")).toBeEnabled();
+    await panel.locator("#btn-hero-autofill").click();
+    await expectSoon(panel.locator("#autofill-result")).toContainText("Added 3 jobs to work experience");
+
+    const jobs = [...profile.experience].sort((a: { start: string }, b: { start: string }) => b.start.localeCompare(a.start));
+    await expect(page.locator(".entry")).toHaveCount(3);
+    for (const [i, job] of jobs.entries()) {
+      await expect(page.locator(`#co${i}`)).toHaveValue(job.company);
+      await expect(page.locator(`#ti${i}`)).toHaveValue(job.title);
+      await expect(page.locator(`#sy${i}`)).toHaveValue(job.start.slice(0, 4));
+      await expect(page.locator(`#ey${i}`)).toHaveValue(job.end.slice(0, 4));
+      await expect(page.locator(`#recent${i}`)).toBeChecked({ checked: i === 0 });
+    }
+
+    // Running again changes nothing and adds no duplicates.
+    await panel.locator("#btn-hero-autofill").click();
+    await expectSoon(panel.locator("#btn-hero-autofill")).toBeEnabled();
+    await expect(page.locator(".entry")).toHaveCount(3);
   } finally { await session.context.close(); }
 });

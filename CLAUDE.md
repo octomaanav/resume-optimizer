@@ -87,11 +87,29 @@ Next.js 16 App Router application (React 19, Tailwind CSS v4) for creating and A
 ### AI integration
 
 - Single API route at `app/api/ai/generate/route.ts` handles all AI generation (resume, cover letter, Q&A, profile bullet rewriting).
+- Every task's built-in instructions are registered in `app/lib/ai-prompts.ts`
+  (`PROMPT_TASKS`: resume, coverLetter, answer, bullet). Users can replace a
+  task's prompt and add a skill (a writing guide) in Settings → Prompts &
+  skills (`settings.aiPrompts`, `app/components/prompt-settings.tsx`); blank
+  means built-in. Prompt builders start with `instructionsFor()` and end with
+  `outputFormatFor()`, so data blocks, the reply format and the fact checks
+  stay in code and a custom prompt can't break parsing. Style checks
+  (`writingTells()`, `letterStyleProblems()`) run only with the built-in
+  prompt. Every caller sends `aiPrompts`; the extension adds it in
+  `callGenerate()` from what the sidebar synced.
 - Resume tailoring: `rankEntriesForJd()` in `app/lib/resume-selection.ts` picks
   the entries (code, not the model); the model only rewrites their bullets, and
   `guardResumeBulletFacts()` in `app/lib/resume-fact-guard.ts` reverts any
   rewrite that adds a skill, result or number its entry doesn't already state.
-  Tune what rewrites may say there, not in the prompt.
+  Tune what rewrites may say there, not in the prompt. The extension's Tailor
+  starts from the primary résumé: its template and Customize edits go along as
+  `baseResumeOverrides` (generate route) and `base` (`/api/extension/resume-pdf`);
+  an uploaded PDF can't be rewritten, so tailoring builds from the profile in
+  that résumé's template.
+- One page: `fitResumeToPageLimit()` first tries smaller bullet type
+  (`density`, `JAKE_ITEM_FONTS` in `jake-latex.ts`), and only then drops the
+  weakest bullets. Jake's bullet lists have no gaps between items, and the city
+  joins the contact line only while it stays one line (`CONTACT_LINE_CHARS`).
 - Cover letters: instructions live in `app/lib/cover-letter-prompt.ts` (edit
   wording there); the prompt gets only the best-fitting entries, notes about
   motivation, and the posting via `jdForLetter()` (no legal, benefits or
@@ -104,7 +122,11 @@ Next.js 16 App Router application (React 19, Tailwind CSS v4) for creating and A
 - Application answers get only the entries, notes sections and posting text
   the question needs (`buildApplicationAnswerPrompt`), then the same claim check
   plus `polishAnswer()` in `app/lib/answer-style.ts` (em dashes, stock phrases,
-  self-grading filler). Forward-looking questions are detected in
+  self-grading filler, "actually"/"genuinely"). `writingTells()` there flags
+  what makes an essay read as AI-written though every fact is right (framing
+  openers, stated traits, repeated "X instead of Y", award name-drops, stacked
+  numbers, growth-and-impact endings); the model revises those. The claim check
+  also catches written-out quantities ("two weeks", "thousands of"). Forward-looking questions are detected in
   `story-selection.ts`; add patterns there if one gets forced into a past story.
   The extension sends the label plus the description under it
   (`fieldQuestionText()` in content.js); `questionParts()` in
@@ -139,6 +161,12 @@ Next.js 16 App Router application (React 19, Tailwind CSS v4) for creating and A
   instead, seeded from `BLANK_LATEX_STARTER`.
 - `manualOrder` on a resume makes `defaults.experienceIds`/`projectIds` order
   authoritative; otherwise rows sort newest-first by date.
+- A résumé can also use an uploaded PDF (`uploadedPdf` on the doc, max 2 MB,
+  `app/lib/resume-upload.ts`): Upload résumé / Upload PDF on the Resume page,
+  and the "Upload PDF" tab beside Preview/Customize/LaTeX in the editor
+  (`uploaded-resume.tsx`). While `active` (`activeUpload()`), Preview, Download
+  and `/api/extension/resume-pdf` use the file as-is; switching to "built"
+  keeps the upload but builds from the profile again.
 - Per-resume overrides (`ResumeOverrides` in `document-schemas.ts`) allow customizing text for a specific resume without editing the global profile.
 - Subset selection: resumes can include only specific experience/project entries from the profile (`subsetEnabled` + ID lists).
 - PDF compilation via `node-latex-compiler` at `/api/latex/pdf`.
@@ -157,6 +185,24 @@ Next.js 16 App Router application (React 19, Tailwind CSS v4) for creating and A
   Resume page; else the most recently edited, see `app/lib/primary-resume.ts`),
   built by `/api/extension/resume-pdf` from its `resumeDoc` exactly like
   Download PDF. A tailored résumé is attached only by its own button.
+  Builds take seconds (LaTeX, fitted to one page), so `compileTrusted/IsolatedLatex`
+  cache PDFs by source hash and the sidebar keeps the last one in
+  `chrome.storage.local` (`primaryResumePdf`, keyed by résumé + profile).
+- Autofill fills work history first (`fillWorkExperience()` in content.js,
+  `auto: true`): one entry per profile job, newest first, found by field labels
+  (company/title) or Workday ids, dates in whatever shape the form wants
+  (`fillGenericDate()`), "current"/"most recent" boxes ticked. In auto mode it
+  only clicks an Add button that says experience/work/employment. Workday's
+  MM/YYYY date parts only take key presses, so `fillDateField()` types them
+  (`typeKeys()`) and leaves the field only after the year, or Workday keeps an
+  "Invalid Date" error.
+- Then `fillProfileSections()` fills Education (school, degree via the
+  dropdown, field of study and GPA split out of the profile's degree/details,
+  years), Websites/Links (one entry per profile link; `linkFitsBox()` keeps
+  GitHub out of a "Twitter URL" box) and Skills (searched in the typeahead one
+  at a time, only options it offers). Sections are found by heading
+  (`findSectionByHeading()`); Languages and Certifications are left alone
+  because the profile doesn't record them.
 - The sidebar's Cover letter card writes a letter (same route and guard as the
   app) and attaches it as a PDF from `/api/extension/cover-letter-pdf`
   (`app/lib/cover-letter-latex.ts`), or pastes it into a cover-letter text box.

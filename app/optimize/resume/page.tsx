@@ -589,6 +589,7 @@ function OptimizeResumeInner() {
           profile: resumeProfile,
           jd,
           skillsMd: settings.skillsMd ?? "",
+          aiPrompts: settings.aiPrompts ?? {},
           template: "jake",
         }),
       });
@@ -670,6 +671,7 @@ function OptimizeResumeInner() {
           profile: resumeProfile,
           jd,
           skillsMd: settings.skillsMd ?? "",
+          aiPrompts: settings.aiPrompts ?? {},
           selectedExperienceIds,
           selectedProjectIds,
         }),

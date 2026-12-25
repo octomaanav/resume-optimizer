@@ -18,6 +18,26 @@ const numbersIn = (text: string) => (text.match(NUMBER) ?? []).map(numberCore);
 const RESULT_VERBS = contentWords(`i my me we our reduced improved increased decreased boosted built added wrote tested
 lowered cut saved shortened accelerated grew raised scaled sped achieved delivered developed created designed led
 managed drove made helped enabled over more than about nearly almost up down`);
+// Quantities written out ("about two weeks", "thousands of hours"). "one" is
+// left alone: it is a pronoun far more often than a count.
+const NUMBER_WORDS: Record<string, string> = {
+  two: '2', three: '3', four: '4', five: '5', six: '6', seven: '7', eight: '8', nine: '9', ten: '10',
+  eleven: '11', twelve: '12', fifteen: '15', twenty: '20', thirty: '30', forty: '40', fifty: '50',
+  hundred: '100', hundreds: '', thousand: '1000', thousands: '', million: '', millions: '', dozen: '12', dozens: '',
+};
+const QUANTITY = new RegExp(`\\b(${Object.keys(NUMBER_WORDS).join('|')})\\s+(minutes?|hours?|days?|weeks?|months?|years?|times|people|users|students|teams|members|engineers|developers|participants|customers|requests|of)\\b`, 'gi');
+
+/** Written-out quantities the candidate's material never states, e.g. "two weeks" with no such line. */
+function unsupportedQuantities(claim: string, evidence: string): string[] {
+  const lower = evidence.toLowerCase();
+  return [...claim.matchAll(QUANTITY)].filter(m => {
+    const [word, unit] = [m[1].toLowerCase(), m[2].toLowerCase()];
+    const digits = NUMBER_WORDS[word];
+    const unitStem = unit.replace(/s$/, '');
+    return !(new RegExp(`\\b${word}\\s+${unitStem}`).test(lower) || (digits && new RegExp(`\\b${digits}\\+?\\s+${unitStem}`).test(lower)));
+  }).map(m => m[0]);
+}
+
 /** Words either side of a number that must echo the line it came from. */
 const NUMBER_WINDOW = 7;
 
@@ -90,7 +110,7 @@ export function unsupportedLetterClaims(letter: string, jd: string, sources: str
         const near = claim.slice(0, m.index).split(/\s+/).slice(-NUMBER_WINDOW)
           .concat(claim.slice(m.index + m[0].length).split(/\s+/).slice(0, NUMBER_WINDOW + 1)).join(' ');
         return !supported(contexts, numberCore(m[0]), contentWords(near));
-      }).map(m => m[0]);
+      }).map(m => m[0]).concat(unsupportedQuantities(claim, evidence));
       if (skills.length || numbers.length) claims.push({ sentence, skills, numbers });
     }
   }

@@ -45,3 +45,6 @@ export const LOGIN_RATE_LIMIT: RateLimit = { limit: 10, windowMs: 15 * 60_000 };
 export const LOGIN_IP_RATE_LIMIT: RateLimit = { limit: 30, windowMs: 15 * 60_000 };
 /** AI generations per signed-in user (each can be a paid provider call). */
 export const AI_GENERATE_RATE_LIMIT: RateLimit = { limit: 40, windowMs: 10 * 60_000 };
+
+/** Largest résumé PDF a user can upload in place of a built one (2 MB). */
+export const MAX_RESUME_UPLOAD_BYTES = 2 * 1024 * 1024;

@@ -117,6 +117,7 @@ function OptimizeApplicationQuestionInner() {
           profile,
           jd,
           skillsMd: settings.skillsMd ?? "",
+          aiPrompts: settings.aiPrompts ?? {},
           personalContext: settings.personalContext ?? "",
           applicationQuestion: baseDoc.question,
           draftAnswer: baseDoc.templateAnswer ?? "",

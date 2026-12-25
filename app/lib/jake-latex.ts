@@ -6,6 +6,12 @@ import {
 } from "./resume-filter";
 import { experienceSortKey, projectSortKey } from "./sort-profile";
 
+/** About how many characters fit on the one-line contact header at \\small. */
+const CONTACT_LINE_CHARS = 118;
+
+/** Bullet font per `density` level: 10pt (\small at 11pt), then 9.5pt, then 9.2pt. */
+export const JAKE_ITEM_FONTS = [String.raw`\small`, String.raw`\fontsize{9.5}{11.3}\selectfont`, String.raw`\fontsize{9.2}{10.9}\selectfont`];
+
 const LATEX_SPECIALS: Record<string, string> = {
   "\\": "\\textbackslash{}",
   "{": "\\{",
@@ -83,6 +89,8 @@ export function renderJakeResumeTex(args: {
   highlightMetrics?: boolean;
   /** When true, rows follow experienceIds/projectIds order instead of dates. */
   manualOrder?: boolean;
+  /** Bullet text size level, see JAKE_ITEM_FONTS. */
+  density?: number;
 }) {
   const {
     profile,
@@ -115,17 +123,25 @@ export function renderJakeResumeTex(args: {
       String.raw`\href{mailto:${latexEscape(email)}}{\underline{${latexEscape(email)}}}`
     );
   }
-  if ((profile.location ?? "").trim()) {
-    contactParts.push(latexEscape(profile.location ?? ""));
-  }
+  const linkParts: string[] = [];
+  const linkLabels: string[] = [];
   for (const link of profile.links.slice(0, 3)) {
     const url = normalizeUrl(link.url);
     if (!url) continue;
     const label = (link.label || link.url).trim();
-    contactParts.push(
+    linkLabels.push(label);
+    linkParts.push(
       String.raw`\href{${latexEscape(url)}}{\underline{${latexEscape(label)}}}`
     );
   }
+  // The city goes in only while the contact line still fits on one line: a
+  // second line costs a bullet further down the page.
+  const location = (profile.location ?? "").trim();
+  const visible = [profile.phone, profile.email, location, ...linkLabels].map((t) => (t ?? "").trim()).filter(Boolean);
+  if (location && visible.join(" | ").length <= CONTACT_LINE_CHARS) {
+    contactParts.push(latexEscape(location));
+  }
+  contactParts.push(...linkParts);
 
   const skillRows = profileSkillDisplayRows(profile);
 
@@ -189,8 +205,11 @@ export function renderJakeResumeTex(args: {
   lines.push(String.raw`% Custom commands`);
   lines.push(String.raw`\newcommand{\mainheadingsize}{\fontsize{14}{10}\selectfont}`);
   lines.push("");
+  // Bullet text size: \small normally; a touch smaller when the one-page fit
+  // asks for it (`density`), before any bullet is cut.
+  lines.push(String.raw`\newcommand{\resumeItemFont}{${JAKE_ITEM_FONTS[Math.min(Math.max(args.density ?? 0, 0), JAKE_ITEM_FONTS.length - 1)]}}`);
   lines.push(String.raw`\newcommand{\resumeItem}[1]{`);
-  lines.push(String.raw`  \item\small{#1}`);
+  lines.push(String.raw`  \item\resumeItemFont{#1}`);
   lines.push(String.raw`}`);
   lines.push("");
   lines.push(String.raw`\newcommand{\resumeSubheading}[4]{`);
@@ -217,10 +236,12 @@ export function renderJakeResumeTex(args: {
   lines.push(String.raw`\renewcommand\labelitemii{$\vcenter{\hbox{\tiny$\bullet$}}$}`);
   lines.push("");
   lines.push(
-    String.raw`\newcommand{\resumeSubHeadingListStart}{\begin{itemize}[leftmargin=0.15in, label={}]}`
+    String.raw`\newcommand{\resumeSubHeadingListStart}{\begin{itemize}[leftmargin=0.15in, label={}, itemsep=5pt]}`
   );
   lines.push(String.raw`\newcommand{\resumeSubHeadingListEnd}{\end{itemize} \vspace{-10pt}}`);
-  lines.push(String.raw`\newcommand{\resumeItemListStart}{\begin{itemize}}`);
+  // Bullets sit tight under their heading, with no gap between them, as in the
+  // original Jake layout: the default list spacing costs about a line per entry.
+  lines.push(String.raw`\newcommand{\resumeItemListStart}{\begin{itemize}[leftmargin=*, labelsep=0.5em, itemsep=0pt, parsep=0pt, topsep=1pt, partopsep=0pt]}`);
   lines.push(String.raw`\newcommand{\resumeItemListEnd}{\end{itemize}\vspace{-5pt}}`);
   lines.push("");
   lines.push(String.raw`\begin{document}`);

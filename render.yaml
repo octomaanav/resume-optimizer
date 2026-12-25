@@ -2,7 +2,7 @@
 # No Render database: its free database expires. No disk or paid resource here.
 services:
   - type: web
-    name: resume-optimizer
+    name: tailr
     runtime: docker
     plan: free
     region: oregon

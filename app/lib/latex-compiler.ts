@@ -1,4 +1,5 @@
 import { execFile } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { createRequire } from 'node:module';
 import { existsSync, readdirSync } from 'node:fs';
 import { mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
@@ -163,7 +164,7 @@ async function compileIsolatedWithRefill(latex: string): Promise<Uint8Array> {
 }
 
 // One compiler at a time, with a small bounded queue, protects a free 512 MB host.
-const compilerGlobal = globalThis as typeof globalThis & { __resumePdfQueue?: { tail: Promise<void>; pending: number } };
+const compilerGlobal = globalThis as typeof globalThis & { __resumePdfQueue?: { tail: Promise<void>; pending: number }; __compiledPdfCache?: Map<string, Uint8Array> };
 async function withCompilerSlot<T>(job: () => Promise<T>): Promise<T> {
   const queue = compilerGlobal.__resumePdfQueue ??= { tail: Promise.resolve(), pending: 0 };
   if (queue.pending >= 3) throw new LatexCompileError('PDF export is busy. Please try again shortly.', 429);
@@ -191,5 +192,31 @@ async function withCompilerSlot<T>(job: () => Promise<T>): Promise<T> {
     return await job();
   } finally { queue.pending--; release(); }
 }
-export function compileIsolatedLatex(latex: string) { return withCompilerSlot(() => compileIsolatedWithRefill(latex)); }
-export function compileTrustedTemplateLatex(latex: string) { return withCompilerSlot(() => compileTrustedTemplateLatexInner(latex)); }
+/**
+ * Recently compiled documents by their source. The same résumé is compiled
+ * again and again (every autofill attach, every Download PDF, each step of the
+ * one-page fit), and each compile takes seconds; identical TeX gives the same
+ * PDF, so it is built once. Small, so it never holds much memory.
+ */
+const COMPILED_CACHE_SIZE = 32;
+const compiledCache = compilerGlobal.__compiledPdfCache ??= new Map<string, Uint8Array>();
+async function cachedCompile(kind: string, latex: string, compile: () => Promise<Uint8Array>): Promise<Uint8Array> {
+  const key = `${kind}:${createHash('sha256').update(latex).digest('hex')}`;
+  const hit = compiledCache.get(key);
+  if (hit) {
+    compiledCache.delete(key);
+    compiledCache.set(key, hit); // most recently used last
+    return hit.slice();
+  }
+  const bytes = await compile();
+  compiledCache.set(key, bytes.slice());
+  while (compiledCache.size > COMPILED_CACHE_SIZE) compiledCache.delete(compiledCache.keys().next().value!);
+  return bytes;
+}
+
+export function compileIsolatedLatex(latex: string) {
+  return cachedCompile('isolated', latex, () => withCompilerSlot(() => compileIsolatedWithRefill(latex)));
+}
+export function compileTrustedTemplateLatex(latex: string) {
+  return cachedCompile('trusted', latex, () => withCompilerSlot(() => compileTrustedTemplateLatexInner(latex)));
+}

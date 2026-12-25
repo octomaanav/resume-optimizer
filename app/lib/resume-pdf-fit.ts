@@ -1,6 +1,7 @@
 import { PDFDocument } from "pdf-lib";
 
 import type { Profile } from "./profile-model";
+import { JAKE_ITEM_FONTS } from "./jake-latex";
 import { renderResumeTex } from "./resume-templates";
 import {
   resumeFilteredExperience,
@@ -177,6 +178,11 @@ export async function fitResumeToPageLimit(
     return true;
   }
 
+  // Before cutting bullets, try slightly smaller bullet text (Jake only): a
+  // page that's a few lines over keeps every bullet.
+  const maxDensity = template === "jake" ? JAKE_ITEM_FONTS.length - 1 : 0;
+  let density = 0;
+
   let bulletsDropped = 0;
   let lastLatex = "";
   let lastBytes: Uint8Array = new Uint8Array();
@@ -193,6 +199,7 @@ export async function fitResumeToPageLimit(
       experienceBulletsById: workingExp,
       projectBulletsById: workingProj,
       highlightMetrics,
+      density,
     });
 
     const pdfBytes = await compile(latex);
@@ -206,7 +213,12 @@ export async function fitResumeToPageLimit(
       return { latex, pdfBytes, pages, bulletsDropped, fits: true, keptBullets: { experience: workingExp, projects: workingProj } };
     }
 
-    if (attempt === maxIterations - 1 || !dropOneBullet()) {
+    if (attempt === maxIterations - 1) break;
+    if (density < maxDensity) {
+      density++;
+      continue;
+    }
+    if (!dropOneBullet()) {
       // Nothing left to trim — return the best (smallest) attempt we have.
       break;
     }

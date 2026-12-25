@@ -223,3 +223,9 @@ test("a flagged letter is revised as a whole, not left with holes", async () => 
     fake.close();
   }
 });
+
+test("quantities written out in words must come from the candidate too", () => {
+  const own = "Built a registration system for 700+ participants over 3 weeks.\nWorked two years at Mimeo.";
+  const out = unsupportedLetterClaims("It took me about two weeks to set up. It saves thousands of hours. It took three weeks. I spent two years at Mimeo. I built two projects.", "", own);
+  expect(out.map((c) => c.numbers)).toEqual([["two weeks"], ["thousands of"]]);
+});

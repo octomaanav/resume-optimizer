@@ -442,7 +442,7 @@ function arrayBufferToBase64(buffer) {
  *  2. Rewrite bullets for those selected items only.
  *  3. Compile PDF with only the selected items.
  */
-async function handleOptimizeResume({ jd, profile, settings }) {
+async function handleOptimizeResume({ jd, profile, settings, base }) {
   const appUrl = (settings.appUrl || "http://localhost:3000").replace(/\/$/, "");
   const skillsMd = settings.skillsMd || "";
 
@@ -472,6 +472,8 @@ async function handleOptimizeResume({ jd, profile, settings }) {
     jd: jd || "",
     profile,
     skillsMd,
+    // Rewrite the primary résumé's wording, not the profile's, when it has its own.
+    ...(base?.overrides ? { baseResumeOverrides: base.overrides } : {}),
   });
 
   // Validate IDs returned by the AI; pad to 4/2 with remaining profile entries
@@ -504,6 +506,7 @@ async function handleOptimizeResume({ jd, profile, settings }) {
       selectedProjectIds,
       subsetEnabled: true,
       jd: jd || "",
+      ...(base ? { base } : {}),
     }),
   });
 
@@ -600,11 +603,13 @@ function decodeKeptBullets(header) {
 }
 
 async function callGenerate(endpoint, headers, body) {
+  // The user's own prompts and skills (Settings → Prompts & skills), synced from the app.
+  const { aiPrompts } = await chrome.storage.local.get("aiPrompts");
   const res = await fetch(endpoint, {
     method: "POST",
     credentials: "include",
     headers,
-    body: JSON.stringify(body),
+    body: JSON.stringify({ aiPrompts: aiPrompts && typeof aiPrompts === "object" ? aiPrompts : {}, ...body }),
   });
   if (!res.ok) {
     const text = await res.text();

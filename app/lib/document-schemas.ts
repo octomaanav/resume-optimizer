@@ -1,5 +1,7 @@
 import { AI_PROVIDER_IDS, DEFAULT_OPENAI_COMPATIBLE_BASE_URL } from "./ai-providers";
 import { z } from "zod";
+import { MAX_PROMPT_CHARS, PROMPT_TASK_IDS } from "./ai-prompts";
+import { MAX_RESUME_UPLOAD_BYTES } from "./constants";
 
 import { RESUME_TEMPLATE_IDS } from "./resume-templates";
 import { ProfileSchema, SkillCategorySchema, type Profile } from "./profile-model";
@@ -112,6 +114,19 @@ export const ResumeDocSchema = z.object({
   customLatex: z.string().default(""),
   /** Copy/edit fields for this resume only (merged on top of Profile when generating). */
   overrides: ResumeOverridesSchema.optional(),
+  /**
+   * A PDF the user uploaded instead of building one. While `active`, it IS this
+   * résumé: previews, Download PDF and the extension's autofill use it as-is.
+   */
+  uploadedPdf: z.object({
+    filename: z.string().trim().min(1).max(200),
+    /** The file, base64-encoded (no data: prefix). */
+    dataBase64: z.string().min(8).max(Math.ceil((MAX_RESUME_UPLOAD_BYTES * 4) / 3) + 4),
+    size: z.number().int().positive().max(MAX_RESUME_UPLOAD_BYTES),
+    uploadedAt: z.number(),
+    /** Off: the upload is kept but this résumé is built from the profile again. */
+    active: z.boolean().default(true),
+  }).optional(),
   defaults: z
     .object({
       experienceIds: z.array(z.string()).default([]),
@@ -175,6 +190,13 @@ export const CoverLetterOptimizationSchema = z.object({
 
 export type CoverLetterOptimization = z.infer<typeof CoverLetterOptimizationSchema>;
 
+/** A user's own prompt and skill for one AI task ("" = use the built-in). */
+export const PromptCustomizationSchema = z.object({
+  prompt: z.string().max(MAX_PROMPT_CHARS).default(""),
+  skill: z.string().max(MAX_PROMPT_CHARS).default(""),
+});
+export const AiPromptsSchema = z.partialRecord(z.enum(PROMPT_TASK_IDS), PromptCustomizationSchema);
+
 export const SettingsSchema = z.object({
   aiProvider: z.enum(AI_PROVIDER_IDS).default("gemini"),
   /** API keys for the registry providers without a field of their own, by provider id. Device-only. */
@@ -195,6 +217,8 @@ export const SettingsSchema = z.object({
   personalContext: z.string().default(""),
   /** The saved résumé the extension attaches when autofilling ("" = the most recently edited one). */
   primaryResumeId: z.string().default(""),
+  /** Custom prompts and skills per AI task; a missing or blank one uses the built-in prompt. */
+  aiPrompts: AiPromptsSchema.default({}),
 });
 
 export type Settings = z.infer<typeof SettingsSchema>;
@@ -216,6 +240,7 @@ const SettingsPatchSchema = z.object({
   skillsMd: SettingsSchema.shape.skillsMd.removeDefault().optional(),
   personalContext: SettingsSchema.shape.personalContext.removeDefault().optional(),
   primaryResumeId: SettingsSchema.shape.primaryResumeId.removeDefault().optional(),
+  aiPrompts: SettingsSchema.shape.aiPrompts.removeDefault().optional(),
 }).strict();
 
 export const ApplicationQuestionSchema = z.object({

@@ -5,7 +5,7 @@
  * buildCoverLetterPrompt in the generate route; edit the wording here.
  */
 import { segmentJd } from "./jd-sections";
-import { sentencesOf } from "./answer-style";
+import { sentencesOf, writingTells } from "./answer-style";
 
 export const COVER_LETTER_INSTRUCTIONS = `You write cover letters on behalf of a candidate. Your goal is a short letter a hiring manager reads to the end because it sounds like a specific person explaining why this job makes sense for them, not a résumé rewritten as paragraphs.
 
@@ -23,14 +23,18 @@ Instructions
 Avoid
 - Résumé bullets disguised as paragraphs, keyword stuffing and lists of technologies.
 - Sentences that grade the candidate: "This demonstrates…", "Both projects show…", "These experiences have prepared me…".
+- Stating traits instead of showing them: "I tend to favor…", "I'm someone who…", "I have a hard time walking away from problems".
+- The "X instead of Y" / "not just X, but Y" / "it wasn't about X, it was about Y" construction more than once, and award names dropped mid-sentence.
+- Endings about growth or impact ("…where I can learn from experienced engineers", "…make a real impact") and earnest filler ("actually", "genuinely", "real problems", "systems people depend on").
 - Generic enthusiasm or company flattery: "I've long admired", "I'm thrilled", "passionate about", "aligns with my values".
 - Responding to the posting's hiring-process, legal, AI-screening or benefits text. It is not about the job.
 - Em dashes, rhetorical questions, corporate jargon, and phrases like "I am confident that", "track record", "leverage", "I thrive", "at the intersection of", "I look forward to discussing".
 - Placeholders such as [Company] or [Hiring Manager].
 
-Before responding, silently check that every fact comes from the candidate's material, that the stories fit what this job needs, and that the letter reads naturally out loud.
+Before responding, silently check that every fact comes from the candidate's material, that the stories fit what this job needs, and that the letter reads naturally out loud.`;
 
-Return only valid JSON, no Markdown fences or commentary:
+/** How a letter must come back; added by code so a custom prompt can't break parsing. */
+export const COVER_LETTER_OUTPUT_FORMAT = `Return only valid JSON, no Markdown fences or commentary:
 { "title": string, "companyName": string, "outputMarkdown": string }
 title is a short label such as "Cover letter – <company> <role>"; companyName is the hiring company or an empty string; outputMarkdown is the whole letter, paragraphs separated by blank lines.`;
 
@@ -99,6 +103,11 @@ export function letterStyleProblems(letter: string): LetterStyleProblem[] {
       }
     });
   });
+  // The tells shared with answers (stated traits, repeated contrasts, award
+  // name-drops, growth endings), for sentences not already flagged.
+  for (const tell of writingTells(paragraphs.join("\n\n"), { maxNumbers: Number.POSITIVE_INFINITY })) {
+    if (!problems.some((p) => p.sentence === tell.sentence)) problems.push(tell);
+  }
   if (numbers > 6) {
     problems.push({ sentence: "", problem: `the letter has ${numbers} numbers; keep only the two or three that matter most and let the stories carry the rest` });
   }

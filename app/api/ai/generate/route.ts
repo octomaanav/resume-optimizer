@@ -3,7 +3,7 @@ import { rankEntriesForJd, selectByRequiredEvidence, termsShownIn } from "@/app/
 import { relevantJdText, segmentJd } from "@/app/lib/jd-sections";
 import { extractJdKeywordsDeterministic } from "@/app/lib/jd-keyword-extract";
 import { hasUnsupportedCachePolicy } from "@/app/lib/answer-fact-guard";
-import { polishAnswer, sentencesOf } from "@/app/lib/answer-style";
+import { polishAnswer, sentencesOf, writingTells } from "@/app/lib/answer-style";
 import { contentWords, guardResumeBulletFacts } from "@/app/lib/resume-fact-guard";
 import { companyFromJd, dropSentences, finishLetter, flattenText, sentencesOf as letterSentences, unsupportedLetterClaims, type LetterEntry } from "@/app/lib/cover-letter-guard";
 import { generateOpenAiCompatibleJson } from "@/app/lib/openai-compatible";
@@ -28,8 +28,12 @@ import { AI_CONFIG, GEMINI_MODEL_CANDIDATES } from "@/app/lib/ai-config";
 import { AI_GENERATE_RATE_LIMIT, ANSWER_JD_CHARS, COVER_LETTER_EXPERIENCE_COUNT, COVER_LETTER_PROJECT_COUNT, DEFAULT_OLLAMA_BASE_URL, OLLAMA_KEEP_ALIVE, TAILORED_BULLETS_PER_ENTRY } from "@/app/lib/constants";
 import { selectStories } from "@/app/lib/story-selection";
 import { entriesUsedIn, questionParts, unansweredParts } from "@/app/lib/answer-question";
-import { ANSWER_INSTRUCTIONS, echoedExample } from "@/app/lib/answer-prompt";
-import { COVER_LETTER_INSTRUCTIONS, jdForLetter, letterStyleProblems } from "@/app/lib/cover-letter-prompt";
+import { echoedExample } from "@/app/lib/answer-prompt";
+import { jdForLetter, letterStyleProblems } from "@/app/lib/cover-letter-prompt";
+import { instructionsFor, outputFormatFor, usesCustomPrompt } from "@/app/lib/ai-prompts";
+import { AiPromptsSchema, ResumeOverridesSchema, type ResumeDoc } from "@/app/lib/document-schemas";
+import { mergeProfileForResume } from "@/app/lib/merge-profile-for-resume";
+import { ProfileSchema } from "@/app/lib/profile-model";
 
 export const runtime = "nodejs";
 export const maxDuration = 300;
@@ -47,6 +51,11 @@ const GenerateRequestSchema = z.object({
   mode: z.enum(["select", "bullets"]).optional().default("select"),
   /** When true with mode=bullets: AI picks best 4 exp + 2 proj AND rewrites bullets in one call. */
   selectBest: z.boolean().optional().default(false),
+  /**
+   * The base résumé's own edits (the primary résumé's Customize tab). Tailoring
+   * starts from the profile with these applied, like that résumé shows it.
+   */
+  baseResumeOverrides: ResumeOverridesSchema.optional(),
   template: z.string().optional(),
   jd: clipped(60_000),
   coverLetterTemplate: clipped(20_000),
@@ -61,6 +70,8 @@ const GenerateRequestSchema = z.object({
   otherAnswers: z.array(z.string().max(2000)).max(6).optional().default([]),
   /** Free-text user guidance, e.g. "use my Web Lead role and focus on leadership". */
   customInstructions: z.string().max(5_000).optional().default(""),
+  /** The user's own prompt and skill per task (Settings → Prompts & skills); blank = built-in. */
+  aiPrompts: AiPromptsSchema.optional().default({}),
   /** Field length limits detected from the form (0 = none). */
   maxChars: z.number().int().min(0).max(100_000).catch(0).optional().default(0),
   maxWords: z.number().int().min(0).max(20_000).catch(0).optional().default(0),
@@ -347,24 +358,7 @@ function buildProfileBulletPrompt(input: GenerateInput) {
   const ctx = (input.profileBulletContext ?? "").trim();
   const skillsMd = input.skillsMd ?? "";
   return [
-    "You are an expert resume editor trained on Google-style resume guidance.",
-    "Goal: rewrite ONE resume bullet using the XYZ formula when it fits the facts:",
-    '  "Accomplished [X] as measured by [Y], by doing [Z]"',
-    "- X: the strongest outcome or scope (what changed).",
-    "- Y: quantified or concrete evidence (metric, scale, baseline→result, adoption, latency). Use numbers ONLY if they are clearly implied or stated in the draft or profile—never invent metrics.",
-    "- Z: how you did it (actions, tools, methods, collaboration).",
-    "If a truthful numeric Y is not available, use a concrete non-numeric Y (e.g. role of system, user group, production scope) or a tight single-line bullet that still leads with impact—do not fabricate percentages or dollar amounts.",
-    "",
-    "Hard rules:",
-    "- Output exactly ONE bullet line. No markdown, no quotes wrapping the whole line, no leading bullet character.",
-    "- Past tense, strong verb, concise (aim for one line).",
-    "- Do not add employers, titles, dates, or degrees not already supported by the draft/profile.",
-    "- Return ONLY valid JSON. No markdown fences. No backticks.",
-    "",
-    "Return JSON schema:",
-    "{",
-    '  "optimizedBullet": string',
-    "}",
+    instructionsFor(input.aiPrompts, "bullet"),
     "",
     "Context for this bullet (role, company, project, dates—may be empty):",
     ctx || "(none)",
@@ -378,6 +372,7 @@ function buildProfileBulletPrompt(input: GenerateInput) {
     "skills.md (optional):",
     skillsMd,
     "",
+    outputFormatFor("bullet"),
     "Now produce the JSON result.",
   ].join("\n");
 }
@@ -518,7 +513,7 @@ function buildApplicationAnswerPrompt(input: GenerateInput, feedback = "") {
 
   const block = (title: string, body: string) => (body.trim() ? `${title}:\n${body.trim()}` : "");
   return [
-    ANSWER_INSTRUCTIONS,
+    instructionsFor(input.aiPrompts, "answer"),
     "",
     "Each fact in RELEVANT WORK belongs to the entry it is listed under; never move a number or tool to another job or project.",
     "",
@@ -531,6 +526,7 @@ function buildApplicationAnswerPrompt(input: GenerateInput, feedback = "") {
     block("LENGTH", length),
     block("CANDIDATE'S REQUEST", instructions),
     feedback ? `\n${feedback}` : "",
+    outputFormatFor("answer"),
   ].filter(Boolean).join("\n\n");
 }
 
@@ -576,29 +572,7 @@ function buildBulletRewritePrompt(input: GenerateInput) {
   const keySkills = extractJdKeywordsDeterministic(jd).slice(0, 15);
 
   return [
-    "You tailor resume bullets to a job. Rewrite every bullet below so a recruiter for THIS job sees the relevant part first.",
-    "",
-    "How to rewrite each bullet:",
-    "1. Start with a strong past-tense verb. Never start with the same words as the source bullet, and never return a bullet unchanged.",
-    "   Each source bullet has an (Emphasise: ...) note; put those words near the start. Never copy the note itself into a bullet.",
-    "2. Put the part most relevant to the job first. Use the job's exact wording for skills and tasks the bullet already shows (see 'Job skills this entry shows').",
-    "3. Shape: what you did + how (tools from that entry) + the result, keeping the source's numbers exactly (\"700+\" stays \"700+\").",
-    "4. One sentence, 15-35 words, no period at the end.",
-    "",
-    "Never:",
-    "- add a tool, skill, number, result, team, user group or responsibility the entry does not already state, even if the job asks for it;",
-    "- move facts between entries;",
-    "- drop a number from the source bullet;",
-    "- use: spearheaded, leveraged, utilized, robust, seamless, cutting-edge, synergy, passionate.",
-    "",
-    "Example (not from this candidate):",
-    "  Job wants: data pipelines, SQL, reporting",
-    "  Source: Made Python scripts that cleaned sales data in SQL and cut weekly report time by 50%",
-    "  Rewrite: Automated weekly sales reporting with Python and SQL data cleaning, cutting report time by 50%",
-    "",
-    "Return JSON in this shape, with exactly one rewritten bullet per source bullet, in the same order:",
-    '{ "experienceBulletsById": { "<id>": ["...", "..."] }, "projectBulletsById": { "<id>": ["..."] }, "bulletRationaleByKey": { "e:<id>:<0-based index>": "max 140 chars on how it fits the job" } }',
-    "bulletRationaleByKey is optional; use keys starting with p: for projects.",
+    instructionsFor(input.aiPrompts, "resume"),
     "",
     `Key job skills: ${keySkills.join(", ") || "(none detected)"}`,
     "",
@@ -609,6 +583,7 @@ function buildBulletRewritePrompt(input: GenerateInput) {
     ...entries,
     "",
     input.skillsMd ? `Extra context from the candidate (do not copy claims from here into bullets):\n${input.skillsMd}\n` : "",
+    outputFormatFor("resume"),
     "Now return the JSON.",
   ].join("\n");
 }
@@ -622,6 +597,7 @@ function buildResumePrompt(input: GenerateInput) {
 
   return [
     "You are an expert resume optimizer.",
+    input.aiPrompts?.resume?.skill?.trim() ? `Follow the candidate's own guide where it doesn't conflict with the rules below:\n${input.aiPrompts.resume.skill.trim()}` : "",
     "Goal: from the user's full profile, select the most relevant experiences/projects for the job description and output a tailored resume in the Jake's Resume template style as Markdown.",
     "",
     "Hard rules:",
@@ -697,7 +673,7 @@ function buildCoverLetterPrompt(input: GenerateInput, feedback = "") {
 
   const block = (title: string, body: string) => (body.trim() ? `${title}:\n${body.trim()}` : "");
   return [
-    COVER_LETTER_INSTRUCTIONS,
+    instructionsFor(input.aiPrompts, "coverLetter"),
     "",
     "Each fact in RELEVANT WORK belongs to the entry it is listed under; never move a number or tool to another job or project.",
     lacks.length ? `The job asks for these, which the candidate's material does NOT show: ${lacks.join(", ")}. Don't say or imply they've used them.` : "",
@@ -713,6 +689,7 @@ function buildCoverLetterPrompt(input: GenerateInput, feedback = "") {
     block("BASE LETTER", baseTemplate),
     block("CANDIDATE'S REQUEST", instructions),
     feedback ? `\n${feedback}` : "",
+    outputFormatFor("coverLetter"),
   ].filter(Boolean).join("\n\n").replace(/\n{3,}/g, "\n\n");
 }
 
@@ -866,6 +843,10 @@ export async function POST(req: Request) {
   }
 
   const input = parsed.data;
+  if (input.baseResumeOverrides) {
+    const merged = mergeProfileForResume(ProfileSchema.parse(input.profile), { overrides: input.baseResumeOverrides } as ResumeDoc);
+    input.profile = merged as unknown as typeof input.profile;
+  }
 
   // Choosing entries is ranking, which code does reliably; the model only
   // rewrites what was chosen. Asking a small model to do both in one call made
@@ -1033,15 +1014,20 @@ async function finishAnswer(req: Request, input: GenerateInput, text: string): P
 
   const parts = questionParts(input.applicationQuestion ?? "");
   const missing = (a: string) => unansweredParts(parts, polishAnswer(a));
-  // Fewer unsupported claims first, then fewer skipped parts, then more kept text.
-  const cost = (a: string, c: { sentence: string }[]) => c.length * 2 + missing(a).length;
+  // Phrasing that reads as generated. Only with the built-in prompt: a user's
+  // own prompt may want exactly what these checks discourage.
+  const builtIn = !usesCustomPrompt(input.aiPrompts, "answer");
+  const tellsOf = (a: string) => (builtIn ? writingTells(polishAnswer(a), { question: input.applicationQuestion }) : []);
+  // Fewer unsupported claims first, then fewer skipped parts, then fewer tells, then more kept text.
+  const cost = (a: string, c: { sentence: string }[]) => c.length * 4 + missing(a).length * 2 + tellsOf(a).length;
 
   let claims = check(answer);
   // Validate, then revise only what was flagged. Deleting a sentence leaves
   // holes ("it took them…" with no "them"), and redrafting from scratch loses
   // what was already good, so the model edits its own answer once.
   const unanswered = missing(answer);
-  if (claims.length || unanswered.length) {
+  const tells = tellsOf(answer);
+  if (claims.length || unanswered.length || tells.length) {
     const notes: string[] = [];
     if (claims.length) {
       const madeUp = [...new Set(claims.flatMap((c) => [...c.skills, ...c.numbers]))].join(", ");
@@ -1049,6 +1035,9 @@ async function finishAnswer(req: Request, input: GenerateInput, text: string): P
     }
     if (unanswered.length) {
       notes.push(`These parts of the question aren't answered yet. Answer each (if the candidate has no such experience, say so briefly and connect to the closest real experience):\n${unanswered.map((u) => `- ${u}`).join("\n")}`);
+    }
+    if (tells.length) {
+      notes.push(`These make the answer read as AI-written. Rewrite each so it sounds like the candidate talking, using only facts already given:\n${tells.map((t) => (t.sentence ? `- "${t.sentence}": ${t.problem}` : `- ${t.problem}`)).join("\n")}`);
     }
     const retry = await generateText(req, input, buildApplicationAnswerPrompt(input,
       `REVISION:\nYour previous answer:\n${polishAnswer(answer)}\n\n${notes.join("\n\n")}\n\nKeep everything else as it is. Return the full revised answer; it must read as one coherent piece.`));
@@ -1110,10 +1099,13 @@ async function finishCoverLetter(req: Request, input: GenerateInput, text: strin
   const kept = (d: CoverLetterOutput, c: { sentence: string }[]) => dropSentences(d.outputMarkdown, c.map((x) => x.sentence));
   const words = (t: string) => t.split(/\s+/).filter(Boolean).length;
   // Made-up facts weigh most; style problems only decide between honest drafts.
-  const cost = (d: CoverLetterOutput, c: unknown[]) => c.length * 3 + letterStyleProblems(d.outputMarkdown).length;
+  // Style checks only with the built-in prompt; a user's own may want otherwise.
+  const builtIn = !usesCustomPrompt(input.aiPrompts, "coverLetter");
+  const styleOf = (d: CoverLetterOutput) => (builtIn ? letterStyleProblems(d.outputMarkdown) : []);
+  const cost = (d: CoverLetterOutput, c: unknown[]) => c.length * 3 + styleOf(d).length;
 
   let claims = check(draft);
-  const style = letterStyleProblems(draft.outputMarkdown);
+  const style = styleOf(draft);
   if (claims.length || style.length) {
     const notes: string[] = [];
     if (claims.length) {

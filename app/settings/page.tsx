@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import { StorageSettings } from "../components/storage-settings";
+import { PromptSettings } from "../components/prompt-settings";
 import {
   Boxes,
   Check,
@@ -375,6 +376,11 @@ export default function SettingsPage() {
             className={`${inputClass} mt-4 resize-y leading-relaxed`}
           />
         </Tile>
+
+        <PromptSettings
+          value={settings.aiPrompts ?? {}}
+          onChange={(aiPrompts) => setSettings((s) => ({ ...s, aiPrompts }))}
+        />
       </Bento>
     </div>
   );

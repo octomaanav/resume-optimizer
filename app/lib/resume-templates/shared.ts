@@ -37,6 +37,11 @@ export type ResumeRenderArgs = {
    * being sorted by date — per-resume manual ordering.
    */
   manualOrder?: boolean;
+  /**
+   * 0 = normal. Higher levels set bullets slightly smaller; the one-page fit
+   * tries them before cutting bullets. Templates without levels ignore it.
+   */
+  density?: number;
 };
 
 export type ContactLink = { label: string; url: string };

@@ -5,9 +5,10 @@ import { currentUserId } from "@/auth";
 
 import { RESUME_TEMPLATE_IDS } from "@/app/lib/resume-templates";
 import { ProfileSchema, type Profile } from "@/app/lib/profile-model";
-import { ResumeDocSchema } from "@/app/lib/document-schemas";
+import { ResumeDocSchema, ResumeOverridesSchema, type ResumeDoc } from "@/app/lib/document-schemas";
 import { mergeProfileForResume } from "@/app/lib/merge-profile-for-resume";
 import { fitResumeToPageLimit } from "@/app/lib/resume-pdf-fit";
+import { activeUpload, looksLikePdf, uploadedPdfBytes } from "@/app/lib/resume-upload";
 
 export const runtime = "nodejs";
 export const maxDuration = 120;
@@ -30,6 +31,11 @@ const BodySchema = z.object({
    * the app's Download PDF exactly.
    */
   resumeDoc: ResumeDocSchema.optional(),
+  /**
+   * When tailoring: the base résumé's template and own edits. Unlike
+   * `resumeDoc`, the entries and bullets sent above still decide what's shown.
+   */
+  base: z.object({ template: z.enum(RESUME_TEMPLATE_IDS).catch("jake"), overrides: ResumeOverridesSchema.optional() }).optional(),
 });
 
 /** "Manav Sharma" → "Manav_Sharma_Resume.pdf": the name a recruiter sees on the upload. */
@@ -56,8 +62,12 @@ export async function POST(req: Request) {
     );
   }
 
-  const { experienceBulletsById, projectBulletsById, jd, resumeDoc } = parsed.data;
+  const { experienceBulletsById, projectBulletsById, jd, resumeDoc, base } = parsed.data;
   let { profile, selectedExperienceIds, selectedProjectIds, subsetEnabled, manualOrder, title, template } = parsed.data;
+  if (base && !resumeDoc) {
+    if (base.overrides) profile = mergeProfileForResume(profile, { overrides: base.overrides } as ResumeDoc);
+    template = base.template;
+  }
   if (resumeDoc) {
     profile = mergeProfileForResume(profile, resumeDoc);
     selectedExperienceIds = resumeDoc.defaults.experienceIds;
@@ -67,6 +77,17 @@ export async function POST(req: Request) {
   }
   const filename = resumeFilename(profile);
 
+
+  // An uploaded résumé is the file itself: attach it exactly as the user made it.
+  const upload = activeUpload(resumeDoc);
+  if (upload) {
+    const bytes = uploadedPdfBytes(upload);
+    if (!looksLikePdf(bytes)) return NextResponse.json({ error: "The uploaded résumé isn't a readable PDF. Upload it again on the Resume page." }, { status: 422 });
+    return new NextResponse(new Uint8Array(bytes), {
+      status: 200,
+      headers: { "Content-Type": "application/pdf", "Content-Disposition": `attachment; filename="${filename}"`, "X-Resume-Filename": filename },
+    });
+  }
 
   try {
     // Hand-written LaTeX is compiled as written, like the app's Download PDF.
