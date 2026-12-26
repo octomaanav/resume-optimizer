@@ -8,7 +8,7 @@
 
 // ─── State ────────────────────────────────────────────────────────────────────
 
-const DEFAULT_APP_URL = "http://localhost:3000";
+const DEFAULT_APP_URL = globalThis.TAILR_CONFIG?.defaultAppUrl || "http://localhost:3000";
 const SYNC_INTERVAL_MS = 60_000;
 const VIEWS = ["autofill", "keywords", "profile", "settings"];
 
@@ -788,6 +788,7 @@ async function loadSettings() {
     demographics: { ...DEFAULT_DEMOGRAPHICS, ...(stored.demographics || {}) },
   };
   $("inp-app-url").value = state.settings.appUrl;
+  $("inp-app-url").placeholder = DEFAULT_APP_URL;
   renderDemographics();
 }
 
@@ -841,7 +842,7 @@ function parseAppUrl(raw) {
 async function connectAndSync({ silent }) {
   const appUrl = silent ? state.settings.appUrl : parseAppUrl($("inp-app-url").value);
   if (!appUrl) {
-    setConnectStatus("That isn't a valid address. Try http://localhost:3000.", "bad");
+    setConnectStatus(`That isn't a valid address. Try ${DEFAULT_APP_URL}.`, "bad");
     return false;
   }
   state.lastSyncAt = Date.now();

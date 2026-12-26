@@ -473,6 +473,29 @@ test("links go into the box named for their site, never another site's", async (
   } finally { await session.context.close(); }
 });
 
+test("a phone box with its own country-code picker gets the number without the code", async () => {
+  const session = await launch();
+  try {
+    // Workday: "Country Phone Code" dropdown, then a digits-only number box. A plain form keeps the saved format.
+    const html = `<!doctype html><meta charset="utf-8"><title>Apply</title><form id="application_form" onsubmit="event.preventDefault()">
+      <div data-automation-id="phoneNumberSection">
+        <div data-automation-id="formField-countryPhoneCode"><label for="cc">Country Phone Code</label>
+          <input id="cc" data-automation-id="countryPhoneCode" value="United States of America (+1)" readonly></div>
+        <div data-automation-id="formField-phoneNumber"><label for="wd">Phone Number</label>
+          <input id="wd" type="text" data-automation-id="phone-number"></div>
+      </div>
+      <div class="iti"><label for="iti">Mobile phone</label><input id="iti" type="tel"></div>
+      <div><label for="plain">Phone</label><input id="plain" type="tel"></div></form>`;
+    const { page, panel } = await openOn(session, `${SITE}/jobs/34/apply`, html);
+    await expectSoon(panel.locator("#btn-hero-autofill")).toBeEnabled();
+    await panel.locator("#btn-hero-autofill").click();
+    await expectSoon(page.locator("#wd")).toHaveValue("2025550148");
+    await expect(page.locator("#iti")).toHaveValue("202-555-0148");
+    await expect(page.locator("#plain")).toHaveValue(profile.phone);
+    await expect(page.locator("#cc")).toHaveValue("United States of America (+1)");
+  } finally { await session.context.close(); }
+});
+
 test("a half-typed answer survives the page changing underneath it", async () => {
   const session = await launch();
   try {

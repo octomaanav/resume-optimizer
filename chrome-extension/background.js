@@ -1,3 +1,7 @@
+import "./config.js";
+
+const DEFAULT_APP_URL = globalThis.TAILR_CONFIG?.defaultAppUrl || "http://localhost:3000";
+
 /**
  * background.js — MV3 Service Worker
  *
@@ -268,7 +272,7 @@ async function deviceWorkspaceFromApp(appUrl, applicationAnswerDocs) {
 }
 
 async function syncProfileFromApp(appUrl) {
-  const base = (appUrl || "http://localhost:3000").replace(/\/$/, "");
+  const base = (appUrl || DEFAULT_APP_URL).replace(/\/$/, "");
 
   const device = await deviceWorkspaceFromApp(base);
   // Only when the app is set to keep data in this browser. An old browser copy
@@ -356,7 +360,7 @@ function buildAiHeaders(settings) {
 
 async function assertOllamaReachable(appUrl, settings) {
   if (settings?.aiProvider && settings.aiProvider !== "ollama") return;
-  const base = (appUrl || "http://localhost:3000").replace(/\/$/, "");
+  const base = (appUrl || DEFAULT_APP_URL).replace(/\/$/, "");
   const headers = buildAiHeaders(settings);
   let res;
   try {
@@ -379,7 +383,7 @@ async function assertOllamaReachable(appUrl, settings) {
 }
 
 async function handleOptimize({ jd, questions, profile, settings }) {
-  const appUrl = (settings.appUrl || "http://localhost:3000").replace(/\/$/, "");
+  const appUrl = (settings.appUrl || DEFAULT_APP_URL).replace(/\/$/, "");
   const skillsMd = settings.skillsMd || "";
 
   await assertOllamaReachable(appUrl, settings);
@@ -443,7 +447,7 @@ function arrayBufferToBase64(buffer) {
  *  3. Compile PDF with only the selected items.
  */
 async function handleOptimizeResume({ jd, profile, settings, base }) {
-  const appUrl = (settings.appUrl || "http://localhost:3000").replace(/\/$/, "");
+  const appUrl = (settings.appUrl || DEFAULT_APP_URL).replace(/\/$/, "");
   const skillsMd = settings.skillsMd || "";
 
   await assertOllamaReachable(appUrl, settings);
@@ -541,7 +545,7 @@ function resumeFilenameFor(profile) {
 
 /** A cover letter for this job, written by the app from the profile (and base letter, if any). */
 async function handleGenerateCoverLetter({ jd, profile, settings, coverLetterTemplate }) {
-  const appUrl = (settings.appUrl || "http://localhost:3000").replace(/\/$/, "");
+  const appUrl = (settings.appUrl || DEFAULT_APP_URL).replace(/\/$/, "");
   await assertOllamaReachable(appUrl, settings);
   return callGenerate(`${appUrl}/api/ai/generate`, buildAiHeaders(settings), {
     kind: "coverLetter",
@@ -555,7 +559,7 @@ async function handleGenerateCoverLetter({ jd, profile, settings, coverLetterTem
 
 /** The letter as a one-page PDF named after the candidate. */
 async function handleBuildCoverLetterPdf({ appUrl, profile, letter }) {
-  const base = (appUrl || "http://localhost:3000").replace(/\/$/, "");
+  const base = (appUrl || DEFAULT_APP_URL).replace(/\/$/, "");
   const res = await fetch(`${base}/api/extension/cover-letter-pdf`, {
     method: "POST",
     credentials: "include",
@@ -574,7 +578,7 @@ async function handleBuildCoverLetterPdf({ appUrl, profile, letter }) {
 
 /** One of the user's saved résumés as a PDF, built by the app exactly like its Download PDF. */
 async function handleBuildResumePdf({ appUrl, profile, resumeDoc }) {
-  const base = (appUrl || "http://localhost:3000").replace(/\/$/, "");
+  const base = (appUrl || DEFAULT_APP_URL).replace(/\/$/, "");
   const res = await fetch(`${base}/api/extension/resume-pdf`, {
     method: "POST",
     credentials: "include",
@@ -622,7 +626,7 @@ async function callGenerate(endpoint, headers, body) {
 
 /** PUT the full applicationAnswerDocs list to the workspace, saving new Q&A templates. */
 async function saveQaTemplates({ appUrl, applicationAnswerDocs }) {
-  const base = (appUrl || "http://localhost:3000").replace(/\/$/, "");
+  const base = (appUrl || DEFAULT_APP_URL).replace(/\/$/, "");
   const { workspaceStorageMode } = await chrome.storage.local.get("workspaceStorageMode");
   if (workspaceStorageMode === "local") {
     const saved = await deviceWorkspaceFromApp(base, applicationAnswerDocs);
@@ -649,7 +653,7 @@ async function warmAiModel() {
   const stored = await chrome.storage.local.get(["appUrl", "aiProvider", "ollamaBaseUrl", "ollamaModel"]);
   if ((stored.aiProvider || "ollama") !== "ollama") return { ok: true, skipped: true };
   lastWarmAt = Date.now();
-  const appUrl = (stored.appUrl || "http://localhost:3000").replace(/\/$/, "");
+  const appUrl = (stored.appUrl || DEFAULT_APP_URL).replace(/\/$/, "");
   const headers = buildAiHeaders({
     aiProvider: "ollama",
     ollamaBaseUrl: stored.ollamaBaseUrl || "http://127.0.0.1:11434",
@@ -675,7 +679,7 @@ async function handleGenerateFieldAnswer({ question, jd, customInstructions, max
   }
 
   const settings = {
-    appUrl: (stored.appUrl || "http://localhost:3000").replace(/\/$/, ""),
+    appUrl: (stored.appUrl || DEFAULT_APP_URL).replace(/\/$/, ""),
     aiProvider: stored.aiProvider || "ollama",
     geminiApiKey: stored.geminiApiKey || "",
     groqApiKey: stored.groqApiKey || "",
@@ -710,7 +714,7 @@ async function handleGenerateFieldAnswer({ question, jd, customInstructions, max
 
 /** Generate AI answers for a list of questions only — no resume/cover-letter generation. */
 async function handleGenerateAnswers({ jd, questions, profile, settings }) {
-  const appUrl = (settings.appUrl || "http://localhost:3000").replace(/\/$/, "");
+  const appUrl = (settings.appUrl || DEFAULT_APP_URL).replace(/\/$/, "");
   const skillsMd = settings.skillsMd || "";
   const personalContext = settings.personalContext || "";
   const headers = buildAiHeaders(settings);

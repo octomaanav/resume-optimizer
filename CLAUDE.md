@@ -61,7 +61,7 @@ Auth.js v5 (`auth.ts`), three sign-in paths, all against the local DB:
 Session strategy is JWT, because the Credentials provider cannot use database
 sessions in Auth.js v5. Route handlers get the current user via
 `currentUserId()` from `auth.ts`. Middleware redirects unauthenticated users to
-`/login`; public paths are `/`, `/login`, `/signup`, `/api/*`, `/_next/*`.
+`/login`; public paths are `/`, `/login`, `/signup`, `/privacy`, `/api/*`, `/_next/*`.
 
 ## Architecture
 
@@ -177,6 +177,13 @@ Next.js 16 App Router application (React 19, Tailwind CSS v4) for creating and A
   `sidebar/keyword-engine.js`, which is generated from
   `app/lib/jd-keyword-extract.ts`. After changing any `app/lib/jd-*.ts` file run
   `npm run build:extension` (a test fails if the bundle is stale).
+- Two copies: `chrome-extension/` is the dev copy (default app address
+  `http://localhost:3000`, from `config.js`); `npm run package:extension`
+  writes the store copy to `dist/` with the production address
+  (`--app-url=` / `TAILR_APP_URL`), no localhost permissions, and a zip for the
+  Chrome Web Store. Use `DEFAULT_APP_URL`, never a literal address, in
+  extension code. The store listing's privacy policy is `app/privacy/page.tsx`;
+  keep it in step with what the extension stores and sends.
 - Autofill never calls AI. `sidebar/answer-match.js` picks a stored answer
   (profile, saved Q&A, self-ID settings) or returns null, and null means skip.
   `content.js` finds questions once in `collectQuestions()` and scores options

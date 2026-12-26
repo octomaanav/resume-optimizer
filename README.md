@@ -46,4 +46,4 @@ Step by step: [docs/DEPLOY_RENDER.md](docs/DEPLOY_RENDER.md) (Render web service
 
 The prepared configuration uses a Render Free Docker service and Neon Free Postgres. No paid resources are declared. Render and Neon accounts must be connected before live provisioning, and free tiers have sleep/usage limits.
 
-See [deployment setup and release checks](DEPLOYMENT.md), [Dockerfile](Dockerfile), and [Render blueprint](render.yaml). The Chrome extension lives in `chrome-extension/`; Connect & Sync reads a saved device workspace from an open signed-in app tab.
+See [deployment setup and release checks](DEPLOYMENT.md), [Dockerfile](Dockerfile), and [Render blueprint](render.yaml). The Chrome extension lives in `chrome-extension/`; Connect & Sync reads a saved device workspace from an open signed-in app tab. Installing it locally or publishing it to the Chrome Web Store: [docs/CHROME_EXTENSION.md](docs/CHROME_EXTENSION.md).

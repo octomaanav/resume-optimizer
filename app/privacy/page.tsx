@@ -1,0 +1,127 @@
+import type { Metadata } from "next";
+
+import { PageHeader } from "../components/ui";
+
+export const metadata: Metadata = {
+  title: "Privacy policy · Tailr",
+  description: "What the Tailr web app and Chrome extension store, where it lives, and who it is sent to.",
+};
+
+const UPDATED = "December 25, 2026";
+const REPO_ISSUES = "https://github.com/octomaanav/resume-optimizer/issues";
+
+function Section({ title, children }: { title: string; children: React.ReactNode }) {
+  return (
+    <section className="flex flex-col gap-2">
+      <h2 className="text-lg">{title}</h2>
+      <div className="flex flex-col gap-2 text-sm leading-relaxed text-muted [&_li]:ml-5 [&_li]:list-disc [&_strong]:text-foreground">
+        {children}
+      </div>
+    </section>
+  );
+}
+
+/**
+ * Public privacy policy for the hosted app and the Chrome Web Store listing.
+ * Keep it in step with the code: storage-policy.ts (what stays on the device),
+ * the extension's chrome.storage keys, and the AI request headers.
+ */
+export default function PrivacyPage() {
+  return (
+    <div className="mx-auto flex max-w-3xl flex-col gap-8">
+      <PageHeader
+        eyebrow="Legal"
+        title="Privacy policy"
+        description={`Covers the Tailr web app and the Tailr Chrome extension. Last updated ${UPDATED}.`}
+      />
+
+      <Section title="The short version">
+        <ul>
+          <li>Your profile, résumés, cover letters and saved answers are stored in your own browser, not on our server.</li>
+          <li>Our server keeps only what your account needs: your name, email, and a password hash or the Google/GitHub account you sign in with.</li>
+          <li>AI features use your own API key for the provider you pick. Your key stays on your device and is sent only with the request it is needed for.</li>
+          <li>No ads, no analytics, no tracking, and nothing is sold or shared for marketing.</li>
+        </ul>
+      </Section>
+
+      <Section title="What the server stores">
+        <p>
+          <strong>Account details.</strong> Your name, email address and profile picture (if your Google or
+          GitHub account has one), plus either a bcrypt hash of your password or the link to the Google or
+          GitHub account you signed in with. This is used only to sign you in.
+        </p>
+        <p>
+          <strong>Nothing else, by default.</strong> On the hosted app your workspace (profile, documents,
+          settings and AI results) lives in your browser&apos;s storage on your device. Clearing site data or
+          switching browsers removes it, so export an encrypted backup from Settings if you want a copy.
+        </p>
+      </Section>
+
+      <Section title="What passes through the server without being kept">
+        <ul>
+          <li>
+            <strong>PDF builds.</strong> To make a résumé or cover-letter PDF, the document text is sent to the
+            server, compiled, and returned. The finished PDF may stay in server memory for a short time so a
+            repeat download is fast; it is gone when the server restarts.
+          </li>
+          <li>
+            <strong>AI requests.</strong> When you ask for a tailored résumé, cover letter or answer, the parts of
+            your profile and the job posting that request needs are sent through the server to the AI provider
+            you chose (for example Anthropic, OpenAI or Google), with your API key. The server doesn&apos;t save the
+            request, the reply or your key. The provider handles the request under its own privacy policy.
+          </li>
+        </ul>
+      </Section>
+
+      <Section title="The Chrome extension">
+        <p>The extension only works with the Tailr web app address set in its settings. It:</p>
+        <ul>
+          <li>
+            <strong>Reads the page you are on</strong> (the job description and the application form&apos;s fields)
+            when you open its sidebar, so it can match keywords and fill in the form.
+          </li>
+          <li>
+            <strong>Fills in forms</strong> with answers from your own profile and saved answers, and attaches
+            your résumé or cover-letter PDF when you ask it to. You review and submit the application yourself.
+          </li>
+          <li>
+            <strong>Stores on your device</strong> (Chrome&apos;s extension storage): its settings, your AI provider
+            choice and API key, a copy of your profile and saved answers synced from the web app, and the last
+            résumé PDF it built.
+          </li>
+          <li>
+            <strong>Sends data only to the Tailr web app</strong>, and from there to the AI provider you picked,
+            as described above. It doesn&apos;t send your browsing history anywhere and doesn&apos;t read pages
+            you don&apos;t open the sidebar on.
+          </li>
+        </ul>
+        <p>
+          It asks for access to all websites because job applications are hosted on many different sites and
+          often inside embedded frames from another domain.
+        </p>
+      </Section>
+
+      <Section title="Your choices">
+        <ul>
+          <li>Delete documents and answers in the web app at any time, or clear the site&apos;s storage in your browser to remove everything stored there.</li>
+          <li>Remove the extension to delete everything it stored.</li>
+          <li>Remove or change your AI key in Settings whenever you like.</li>
+          <li>
+            To have your account deleted from the server, open an issue at{" "}
+            <a className="text-accent underline" href={REPO_ISSUES}>
+              github.com/octomaanav/resume-optimizer
+            </a>{" "}
+            saying so. Don&apos;t post your email there; we&apos;ll arrange the details privately.
+          </li>
+        </ul>
+      </Section>
+
+      <Section title="Changes">
+        <p>
+          If this policy changes, the new version will be posted on this page with a new date. The source code is
+          public, so you can check exactly what the app and extension do.
+        </p>
+      </Section>
+    </div>
+  );
+}

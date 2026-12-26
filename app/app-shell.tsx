@@ -69,7 +69,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           <header className="workspace-topbar">
             <div className="flex min-w-0 items-center gap-2 text-xs text-muted">
               <span className="hidden sm:inline">Workspace</span><span className="hidden sm:inline text-faint" aria-hidden>/</span>
-              <span className="truncate font-medium text-foreground">{dockItems.find(item => isActive(pathname, item.href))?.label ?? (pathname === "/login" ? "Sign in" : pathname === "/signup" ? "Create account" : "Document editor")}</span>
+              <span className="truncate font-medium text-foreground">{dockItems.find(item => isActive(pathname, item.href))?.label ?? (pathname === "/login" ? "Sign in" : pathname === "/signup" ? "Create account" : pathname === "/privacy" ? "Privacy" : "Document editor")}</span>
             </div>
             <div className="ml-auto flex shrink-0 items-center gap-2 sm:gap-4"><ThemeToggle /><AuthHeader /></div>
           </header>

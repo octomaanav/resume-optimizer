@@ -1569,7 +1569,7 @@ async function fillText({ el, label }, answer) {
     return el.innerText.trim() ? { ok: true } : skip("This field didn't accept the answer");
   }
 
-  const value = valueForInput(el, answer);
+  const value = valueForInput(el, answer, label);
   if (value == null) return skip(`${quote(answer)} isn't valid for this field`);
   const limit = getFieldLimit(el, label).maxChars;
   // Cutting an answer mid-thought is worse than leaving it to the user.
@@ -1586,8 +1586,9 @@ async function fillText({ el, label }, answer) {
 }
 
 /** The answer in the form this input accepts, or null when it can't be. */
-function valueForInput(el, answer) {
+function valueForInput(el, answer, label = "") {
   const type = (el.type || "").toLowerCase();
+  if (isPhoneInput(el, label) && hasSeparateCountryCode(el)) return phoneForNumberBox(el, answer);
   if (type === "email") return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(answer) ? answer : null;
   if (type === "url") {
     if (/^https?:\/\//i.test(answer)) return answer;
@@ -1606,6 +1607,53 @@ function valueForInput(el, answer) {
     return parts.day ? `${month}-${parts.day}` : null; // never invent a day
   }
   return answer;
+}
+
+// ─── Phone numbers ───────────────────────────────────────────────────────────
+
+const PHONE_LABEL = /\b(?:phone|mobile|telephone|cell)\b/i;
+const COUNTRY_CODE_CONTROL = /country[\s_-]*(?:phone[\s_-]*)?code|dial(?:ing)?[\s_-]*code|phone[\s_-]*code/i;
+
+function isPhoneInput(el, label) {
+  if ((el.type || "").toLowerCase() === "tel" || /^tel(?:-national)?$/i.test(el.autocomplete || "")) return true;
+  if (/phone/i.test(el.getAttribute("data-automation-id") || "")) return true;
+  return PHONE_LABEL.test(label || "") && !COUNTRY_CODE_CONTROL.test(label || "");
+}
+
+/**
+ * The number box has its own country-code picker beside it (Workday's
+ * "Country Phone Code", intl-tel-input's flag menu), so a "+1" typed into the
+ * box makes it invalid.
+ */
+function hasSeparateCountryCode(el) {
+  if (el.closest(".iti, .intl-tel-input, .react-tel-input")) return true;
+  let node = el.parentElement;
+  for (let depth = 0; node && depth < 6; depth++, node = node.parentElement) {
+    // Stay inside this number's own group: stop at the form, or where other
+    // phone boxes or many other fields share the container.
+    if (node.matches("form, body")) break;
+    const controls = node.querySelectorAll("input:not([type=hidden]), select, textarea, [role=combobox]");
+    const otherPhone = Array.from(controls).some((c) => c !== el && ((c.type || "").toLowerCase() === "tel" || /phone-number/i.test(c.getAttribute("data-automation-id") || "")));
+    if (otherPhone || controls.length > 6) break;
+    for (const c of node.querySelectorAll("[data-automation-id], [aria-label], [name], [id], label")) {
+      if (c === el || c.contains(el)) continue;
+      const text = [c.getAttribute("data-automation-id"), c.getAttribute("aria-label"), c.getAttribute("name"), c.id, c.tagName === "LABEL" ? c.textContent : ""].join(" ");
+      if (COUNTRY_CODE_CONTROL.test(text)) return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * "(+1) 716-547-1887" → "716-547-1887" for a box whose country code is picked
+ * separately. Workday accepts digits only there.
+ */
+function phoneForNumberBox(el, phone) {
+  const raw = phone.trim();
+  const nanp = raw.match(/^\+1(\d{10})$/);
+  const coded = raw.match(/^\(?\+\s*\d{1,3}\)?(?:\)|[\s.-])[\s.-]*(.+)$/) || raw.match(/^\(\+\s*\d{1,3}\)(.+)$/);
+  const national = (nanp?.[1] || coded?.[1] || raw).trim();
+  return /phone/i.test(el.getAttribute("data-automation-id") || "") ? national.replace(/\D/g, "") : national;
 }
 
 function setNativeValue(el, value) {

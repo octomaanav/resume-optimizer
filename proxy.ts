@@ -6,6 +6,7 @@ function isPublicPath(pathname: string) {
   if (pathname === "/") return true;
   if (pathname.startsWith("/login")) return true;
   if (pathname.startsWith("/signup")) return true;
+  if (pathname === "/privacy") return true;
   if (pathname.startsWith("/api/")) return true;
   if (pathname.startsWith("/_next/")) return true;
   return false;
