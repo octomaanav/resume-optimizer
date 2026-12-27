@@ -61,7 +61,9 @@ Auth.js v5 (`auth.ts`), three sign-in paths, all against the local DB:
 Session strategy is JWT, because the Credentials provider cannot use database
 sessions in Auth.js v5. Route handlers get the current user via
 `currentUserId()` from `auth.ts`. Middleware redirects unauthenticated users to
-`/login`; public paths are `/`, `/login`, `/signup`, `/privacy`, `/api/*`, `/_next/*`.
+`/login`; public paths are `/`, `/login`, `/signup`, `/privacy`, `/api/*`, `/_next/*`,
+`/.well-known/*` (OAuth discovery) and `/oauth/*` (the MCP consent page signs
+users in itself, keeping the request).
 
 ## Architecture
 
@@ -86,7 +88,7 @@ Next.js 16 App Router application (React 19, Tailwind CSS v4) for creating and A
 
 ### AI integration
 
-- Single API route at `app/api/ai/generate/route.ts` handles all AI generation (resume, cover letter, Q&A, profile bullet rewriting).
+- Single API route at `app/api/ai/generate/route.ts` handles all AI generation (resume, cover letter, Q&A, profile bullet rewriting). Its logic is `generateForUser()` in `app/lib/ai-generate.ts`, which the MCP tools call too; edit it there.
 - Every task's built-in instructions are registered in `app/lib/ai-prompts.ts`
   (`PROMPT_TASKS`: resume, coverLetter, answer, bullet). Users can replace a
   task's prompt and add a skill (a writing guide) in Settings → Prompts &
@@ -217,6 +219,33 @@ Next.js 16 App Router application (React 19, Tailwind CSS v4) for creating and A
   also reads the section text around label-less inputs such as Workday's.
 - Add a skill in `jd-keyword-allowlist.ts`; add its other spellings, label casing
   or ambiguity rules in `jd-keyword-concepts.ts`.
+
+### MCP (AI apps)
+
+- Tools are defined once in `app/lib/mcp/tools.ts` (`TOOLS`: name, scope
+  `read`/`write`/`ai`, zod input, `run`). Add a tool there and both entry
+  points get it. Tools read and write through a `DataSource`
+  (`app/lib/mcp/data-source.ts`): the cloud rows, or a browser snapshot whose
+  changes come back as `writes`. Settings (and API keys) are never changed or
+  returned over MCP.
+- Remote server: `app/api/mcp/route.ts` (stateless Streamable HTTP, bearer
+  auth). Tokens: `app/lib/mcp/tokens.ts`, `api_tokens` table, SHA-256 hashes
+  only. OAuth 2.1 for MCP clients: `app/lib/mcp/oauth.ts` (discovery via
+  `next.config.ts` rewrites, `/api/oauth/{register,token,revoke,authorize}`,
+  consent page `app/oauth/authorize/page.tsx`). Settings UI:
+  `app/components/mcp-settings.tsx`. With cloud workspaces off, data tools
+  return an explanation instead of data.
+- Local bridge: `mcp-bridge/tailr-mcp.mjs` (MCP over stdio, a Native
+  Messaging host, and `install`/`status`). It only carries messages to
+  `chrome-extension/mcp-bridge.js`, which runs the browser tools (read page,
+  autofill, fill, attach; never submit) and sends app tools to
+  `/api/mcp/extension` with the browser workspace and the device AI keys.
+- The "context + check" tools (`get_writing_context`, `check_answer`,
+  `check_cover_letter`, `check_resume_bullets`) let the client's own model
+  write; the checks are `checkAnswerDraft()` etc. in `ai-generate.ts`, the
+  same guards generation uses.
+- Tests: `tests/e2e/mcp-server.spec.ts` (needs the running app) and
+  `tests/e2e/mcp-bridge.spec.ts` (real extension + native host, app routed).
 
 ### Navigation
 

@@ -48,3 +48,19 @@ export const AI_GENERATE_RATE_LIMIT: RateLimit = { limit: 40, windowMs: 10 * 60_
 
 /** Largest résumé PDF a user can upload in place of a built one (2 MB). */
 export const MAX_RESUME_UPLOAD_BYTES = 2 * 1024 * 1024;
+
+/* ── MCP server (app/lib/mcp, /api/mcp) ─────────────────────────────────── */
+/** Tool calls per user. AI tools also count against AI_GENERATE_RATE_LIMIT. */
+export const MCP_RATE_LIMIT: RateLimit = { limit: 120, windowMs: 60_000 };
+/** Failed bearer-token checks per IP, so tokens can't be guessed. */
+export const MCP_AUTH_FAILURE_RATE_LIMIT: RateLimit = { limit: 30, windowMs: 10 * 60_000 };
+/** OAuth dynamic client registrations per IP. */
+export const OAUTH_REGISTER_RATE_LIMIT: RateLimit = { limit: 20, windowMs: 60 * 60_000 };
+/** OAuth token requests per IP. */
+export const OAUTH_TOKEN_RATE_LIMIT: RateLimit = { limit: 60, windowMs: 10 * 60_000 };
+/** Lifetimes of OAuth-issued tokens. Personal tokens last until revoked unless given an expiry. */
+export const OAUTH_ACCESS_TOKEN_TTL_MS = 60 * 60_000;
+export const OAUTH_REFRESH_TOKEN_TTL_MS = 30 * 24 * 60 * 60_000;
+export const OAUTH_CODE_TTL_MS = 10 * 60_000;
+/** Personal tokens one account may hold at once. */
+export const MAX_PERSONAL_TOKENS = 20;

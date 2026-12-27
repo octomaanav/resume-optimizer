@@ -51,6 +51,12 @@ export default function PrivacyPage() {
           GitHub account you signed in with. This is used only to sign you in.
         </p>
         <p>
+          <strong>AI app connections, if you make any.</strong> When you create an access token or connect an
+          AI app (Claude, ChatGPT and others, under Settings → AI apps &amp; MCP), the server keeps a one-way hash
+          of each token, its name, its permissions, the app&apos;s name and redirect address, and when it was
+          last used, so it can check the token and you can revoke it. The token itself is never stored.
+        </p>
+        <p>
           <strong>Nothing else, by default.</strong> On the hosted app your workspace (profile, documents,
           settings and AI results) lives in your browser&apos;s storage on your device. Clearing site data or
           switching browsers removes it, so export an encrypted backup from Settings if you want a copy.
@@ -95,6 +101,15 @@ export default function PrivacyPage() {
             you don&apos;t open the sidebar on.
           </li>
         </ul>
+        <p>
+          <strong>Optional local AI bridge.</strong> If you install the TailR MCP bridge on your computer, AI apps
+          you run there (such as Claude Desktop or Cursor) can ask the extension to do the same things: read the
+          page in a tab, fill its form, attach your PDFs, and read or change your profile and saved answers. The
+          bridge talks to the extension through Chrome&apos;s native messaging, only on your computer; the
+          extension still sends data only to the Tailr web app. Without the bridge installed, the extension never
+          uses this permission. The AI app itself, and the model it uses, handle what they receive under their own
+          privacy policies.
+        </p>
         <p>
           It asks for access to all websites because job applications are hosted on many different sites and
           often inside embedded frames from another domain.

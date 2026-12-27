@@ -1,0 +1,12 @@
+{
+  "name": "tailr-mcp",
+  "version": "1.0.0",
+  "description": "Local MCP bridge: lets desktop AI apps use TailR in Chrome (profile, documents, job pages, autofill).",
+  "type": "module",
+  "bin": { "tailr-mcp": "tailr-mcp.mjs" },
+  "files": ["tailr-mcp.mjs", "README.md"],
+  "engines": { "node": ">=20" },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.3"
+  }
+}

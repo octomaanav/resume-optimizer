@@ -6,7 +6,6 @@
  * returns null and autofill skips it, so every rule here prefers skipping over
  * putting the wrong answer on an application.
  */
-// eslint-disable-next-line @typescript-eslint/no-unused-vars -- used by sidebar.js
 var TailrAnswers = (() => {
   const normalize = (s) =>
     String(s || "").toLowerCase().replace(/[’']/g, "").replace(/[^a-z0-9+#\s]/g, " ").replace(/\s+/g, " ").trim();
@@ -209,3 +208,7 @@ var TailrAnswers = (() => {
 
   return { resolve, normalize, questionScore };
 })();
+
+// The service worker loads this file as a module (mcp-bridge.js), where a
+// top-level var stays private; the sidebar loads it as a plain script.
+globalThis.TailrAnswers ??= TailrAnswers;

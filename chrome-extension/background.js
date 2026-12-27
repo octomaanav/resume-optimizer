@@ -1,4 +1,5 @@
 import "./config.js";
+import { startMcpBridge } from "./mcp-bridge.js";
 
 const DEFAULT_APP_URL = globalThis.TAILR_CONFIG?.defaultAppUrl || "http://localhost:3000";
 
@@ -740,3 +741,7 @@ async function handleGenerateAnswers({ jd, questions, profile, settings }) {
 
   return { answers };
 }
+
+// ─── Local MCP bridge (mcp-bridge.js) ─────────────────────────────────────────
+// Connects only when the user installed the bridge's native host.
+startMcpBridge({ DEFAULT_APP_URL, buildAiHeaders, deviceWorkspaceFromApp, relayToOriginTab });

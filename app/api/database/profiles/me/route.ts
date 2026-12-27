@@ -1,13 +1,12 @@
-import { eq } from "drizzle-orm";
 import { NextResponse } from "next/server";
 
 import { currentUserId } from "@/auth";
-import { db } from "@/app/lib/db";
-import { profiles } from "@/app/lib/db/schema";
-import { profileToRow, rowToProfile } from "@/app/lib/database/profiles-row";
+import { cloudWorkspacesEnabled, loadCloudProfile, saveCloudProfile } from "@/app/lib/database/cloud-workspace";
 import { ProfileSchema } from "@/app/lib/profile-model";
 
 export const runtime = "nodejs";
+
+const DISABLED = "Cloud workspaces are disabled. Your data stays in device storage.";
 
 /**
  * GET /api/database/profiles/me — full Profile JSON for the signed-in user.
@@ -18,35 +17,14 @@ export async function GET() {
   if (!userId) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
-  if (process.env.NEXT_PUBLIC_CLOUD_WORKSPACES_ENABLED !== "true") {
-    return NextResponse.json({ error: "Cloud workspaces are disabled. Your data stays in device storage." }, { status: 403 });
+  if (!cloudWorkspacesEnabled()) {
+    return NextResponse.json({ error: DISABLED }, { status: 403 });
   }
-
-  let row = await db.query.profiles.findFirst({
-    where: eq(profiles.id, userId),
-  });
-
-  if (!row) {
-    [row] = await db
-      .insert(profiles)
-      .values({ id: userId })
-      .onConflictDoNothing()
-      .returning();
-
-    // A concurrent request may have inserted it first.
-    row ??= await db.query.profiles.findFirst({
-      where: eq(profiles.id, userId),
-    });
+  try {
+    return NextResponse.json({ profile: await loadCloudProfile(userId) });
+  } catch {
+    return NextResponse.json({ error: "Profile could not be created" }, { status: 500 });
   }
-
-  if (!row) {
-    return NextResponse.json(
-      { error: "Profile could not be created" },
-      { status: 500 },
-    );
-  }
-
-  return NextResponse.json({ profile: rowToProfile(row) });
 }
 
 /**
@@ -57,8 +35,8 @@ export async function PUT(request: Request) {
   if (!userId) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
-  if (process.env.NEXT_PUBLIC_CLOUD_WORKSPACES_ENABLED !== "true") {
-    return NextResponse.json({ error: "Cloud workspaces are disabled. Your data stays in device storage." }, { status: 403 });
+  if (!cloudWorkspacesEnabled()) {
+    return NextResponse.json({ error: DISABLED }, { status: 403 });
   }
 
   let body: unknown;
@@ -77,15 +55,6 @@ export async function PUT(request: Request) {
     return NextResponse.json({ error: parsed.error.flatten() }, { status: 400 });
   }
 
-  const row = profileToRow(userId, parsed.data);
-
-  await db
-    .insert(profiles)
-    .values(row)
-    .onConflictDoUpdate({
-      target: profiles.id,
-      set: { ...row, updatedAt: new Date() },
-    });
-
+  await saveCloudProfile(userId, parsed.data);
   return NextResponse.json({ profile: parsed.data });
 }

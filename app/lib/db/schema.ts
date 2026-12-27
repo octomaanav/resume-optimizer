@@ -140,6 +140,61 @@ export const userWorkspace = pgTable("user_workspace", {
     .defaultNow(),
 });
 
+/* ── MCP access (app/lib/mcp) ────────────────────────────────────────────── */
+
+/**
+ * Bearer tokens for the MCP server at /api/mcp. Only a SHA-256 hash is kept:
+ * a token is shown once, when it's made. `kind` is "personal" (made in
+ * Settings), "oauth_access" or "oauth_refresh" (issued to a connected app).
+ */
+export const apiTokens = pgTable(
+  "api_tokens",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    kind: text("kind").$type<"personal" | "oauth_access" | "oauth_refresh">().notNull(),
+    name: text("name").notNull().default(""),
+    /** OAuth client the token was issued to; null for personal tokens. */
+    clientId: text("client_id"),
+    tokenHash: text("token_hash").notNull().unique(),
+    /** First characters, so the Settings list can tell tokens apart. */
+    prefix: text("prefix").notNull(),
+    /** Space-separated: read, write, ai. */
+    scopes: text("scopes").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    lastUsedAt: timestamp("last_used_at", { withTimezone: true }),
+    expiresAt: timestamp("expires_at", { withTimezone: true }),
+    revokedAt: timestamp("revoked_at", { withTimezone: true }),
+  },
+  (t) => [index("api_tokens_user_id_idx").on(t.userId)],
+);
+
+/** Apps registered through OAuth dynamic client registration (public clients, PKCE only). */
+export const oauthClients = pgTable("oauth_clients", {
+  clientId: text("client_id").primaryKey(),
+  clientName: text("client_name").notNull().default(""),
+  redirectUris: jsonb("redirect_uris").$type<string[]>().notNull(),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+/** One-time authorization codes (10 minutes), stored hashed. */
+export const oauthCodes = pgTable("oauth_codes", {
+  codeHash: text("code_hash").primaryKey(),
+  clientId: text("client_id")
+    .notNull()
+    .references(() => oauthClients.clientId, { onDelete: "cascade" }),
+  userId: uuid("user_id")
+    .notNull()
+    .references(() => users.id, { onDelete: "cascade" }),
+  redirectUri: text("redirect_uri").notNull(),
+  codeChallenge: text("code_challenge").notNull(),
+  scopes: text("scopes").notNull(),
+  expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+});
+
 export type UserRow = typeof users.$inferSelect;
 export type ProfileRow = typeof profiles.$inferSelect;
 export type WorkspaceRow = typeof userWorkspace.$inferSelect;
+export type ApiTokenRow = typeof apiTokens.$inferSelect;

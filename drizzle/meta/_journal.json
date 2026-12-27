@@ -8,6 +8,13 @@
       "when": 1788754116602,
       "tag": "0000_black_lionheart",
       "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "7",
+      "when": 1798412992668,
+      "tag": "0001_noisy_kree",
+      "breakpoints": true
     }
   ]
 }

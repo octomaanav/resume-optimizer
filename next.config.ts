@@ -74,6 +74,18 @@ const nextConfig: NextConfig = {
   async headers() {
     return [{ source: "/:path*", headers: SECURITY_HEADERS }];
   },
+  // OAuth discovery for MCP clients (app/lib/mcp/oauth.ts). Clients ask for
+  // the bare path or one suffixed with the resource path (/api/mcp).
+  async rewrites() {
+    const as = "/api/oauth/metadata/authorization-server";
+    const pr = "/api/oauth/metadata/protected-resource";
+    return [
+      { source: "/.well-known/oauth-authorization-server", destination: as },
+      { source: "/.well-known/oauth-authorization-server/:path*", destination: as },
+      { source: "/.well-known/oauth-protected-resource", destination: pr },
+      { source: "/.well-known/oauth-protected-resource/:path*", destination: pr },
+    ];
+  },
 };
 
 export default nextConfig;

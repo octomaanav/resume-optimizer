@@ -3,6 +3,7 @@
 import { useState } from "react";
 import { StorageSettings } from "../components/storage-settings";
 import { PromptSettings } from "../components/prompt-settings";
+import { McpSettings } from "../components/mcp-settings";
 import {
   Boxes,
   Check,
@@ -381,6 +382,8 @@ export default function SettingsPage() {
           value={settings.aiPrompts ?? {}}
           onChange={(aiPrompts) => setSettings((s) => ({ ...s, aiPrompts }))}
         />
+
+        <McpSettings />
       </Bento>
     </div>
   );
