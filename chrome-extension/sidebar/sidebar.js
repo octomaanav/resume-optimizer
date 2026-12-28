@@ -10,6 +10,8 @@
 
 const DEFAULT_APP_URL = globalThis.TAILR_CONFIG?.defaultAppUrl || "http://localhost:3000";
 const SYNC_INTERVAL_MS = 60_000;
+// While signed out, look again this often so signing in in another tab shows up here.
+const SESSION_RECHECK_MS = 8_000;
 const VIEWS = ["autofill", "keywords", "profile", "settings"];
 
 const state = {
@@ -47,6 +49,7 @@ const state = {
   savedResumePdfs: new Map(),   // "<id>:<updatedAt>" → Promise of { pdfBase64, filename } or { error }
   lastResumeOptimize: null,
   kwSource: "resume",          // Keywords tab: score the tailored résumé or the whole profile
+  session: { status: "unknown" }, // app sign-in: unknown | signed-in (+ user) | signed-out | offline
 };
 
 const $ = (id) => document.getElementById(id);
@@ -80,10 +83,13 @@ async function init() {
   renderAll();
 
   requestCachedScrape().catch(() => {});
+  await checkSession({ sync: false });
   connectAndSync({ silent: true }).catch(() => {});
+  watchSession();
 }
 
 function renderAll() {
+  renderAccount();
   renderConnectionNotice();
   renderJobBar();
   renderFields();
@@ -911,7 +917,79 @@ function setConnectStatus(text, kind = "") {
 }
 
 function renderConnectionNotice() {
-  $("not-connected").classList.toggle("hidden", hasProfile() || state.view === "settings");
+  const signedOut = state.session.status === "signed-out";
+  $("signed-out").classList.toggle("hidden", !signedOut);
+  $("signed-out-sub").textContent = hasProfile()
+    ? `Autofill keeps using the profile from your last sync (${state.settings.profile.name}). Sign in to refresh it and save answers.`
+    : "Sign in to Tailr to sync your profile, then autofill can use it.";
+  $("not-connected").classList.toggle("hidden", signedOut || hasProfile() || state.view === "settings");
+}
+
+// ─── App sign-in ──────────────────────────────────────────────────────────────
+
+const initials = (name, email) => {
+  const words = String(name || "").trim().split(/\s+/).filter(Boolean);
+  const letters = words.length ? words[0][0] + (words.length > 1 ? words[words.length - 1][0] : "") : String(email || "?")[0];
+  return letters.toUpperCase();
+};
+
+/** Ask the app (through background.js) who is signed in; resync when that changes. */
+async function checkSession({ sync = true } = {}) {
+  const previous = state.session;
+  const response = await sendToBackground({ type: "APP_SESSION", appUrl: state.settings.appUrl });
+  state.session = response?.status ? response : { status: "offline" };
+  renderAccount();
+  renderConnectionNotice();
+  const now = state.session;
+  const cameIn = now.status === "signed-in" && (previous.status !== "signed-in" || previous.user?.id !== now.user.id);
+  if (sync && cameIn && previous.status !== "unknown") {
+    if (await connectAndSync({ silent: true }).catch(() => false)) toast(`Signed in as ${now.user.name || now.user.email}`);
+  }
+  return now;
+}
+
+let sessionTimer = null;
+function watchSession() {
+  const recheck = () => { if (document.visibilityState === "visible") checkSession().catch(() => {}); };
+  window.addEventListener("focus", recheck);
+  document.addEventListener("visibilitychange", recheck);
+  clearInterval(sessionTimer);
+  sessionTimer = setInterval(() => {
+    if (state.session.status !== "signed-in" && document.visibilityState === "visible") checkSession().catch(() => {});
+  }, SESSION_RECHECK_MS);
+}
+
+function renderAccount() {
+  const { status, user } = state.session;
+  const chip = $("account");
+  chip.classList.toggle("hidden", status === "unknown");
+  chip.dataset.status = status;
+  const label = $("account-label");
+  const avatar = $("account-avatar");
+  if (status === "signed-in") {
+    avatar.textContent = initials(user.name, user.email);
+    label.textContent = "";
+    chip.title = `Signed in as ${user.name || user.email}${user.name && user.email ? ` (${user.email})` : ""}`;
+  } else {
+    avatar.textContent = "";
+    label.textContent = status === "signed-out" ? "Sign in" : "Offline";
+    chip.title = status === "signed-out" ? "Sign in to Tailr" : `Can't reach Tailr at ${state.settings.appUrl}`;
+  }
+  chip.setAttribute("aria-label", chip.title);
+
+  const line = $("account-line");
+  line.className = `account-line ${status}`;
+  line.innerHTML = status === "signed-in"
+    ? `<span class="account-dot"></span><span>Signed in as <strong>${esc(user.name || user.email)}</strong>${user.name && user.email ? ` <span class="muted">${esc(user.email)}</span>` : ""}</span>`
+    : status === "signed-out"
+      ? `<span class="account-dot"></span><span>Not signed in to Tailr in this browser.</span>`
+      : status === "offline"
+        ? `<span class="account-dot"></span><span>Can't reach Tailr right now.</span>`
+        : "";
+}
+
+function openSignIn() {
+  openAppPath("/login");
 }
 
 /** Accepts "localhost:3000" as well as a full URL. */
@@ -942,6 +1020,7 @@ async function connectAndSync({ silent }) {
   if (!silent) buttons.forEach((b) => { b.disabled = false; });
 
   if (!response || response.error) {
+    if (/sign in|not logged in/i.test(response?.error || "")) checkSession({ sync: false }).catch(() => {});
     const reason = /failed to fetch|networkerror/i.test(response?.error || "")
       ? `Can't reach Tailr at ${appUrl}. Check that the app is running.`
       : response?.error || "Tailr didn't respond.";
@@ -976,6 +1055,7 @@ async function connectAndSync({ silent }) {
   renderProfile();
   renderSavedAnswers();
   renderAttachChoice();
+  if (!silent || state.session.status !== "signed-in") checkSession({ sync: false }).catch(() => {});
   setConnectStatus(hasProfile() ? `Connected as ${state.settings.profile.name}.` : "Connected, but your Tailr profile has no name yet. Fill it in, then refresh.", hasProfile() ? "ok" : "bad");
   return true;
 }
@@ -1007,6 +1087,8 @@ function bindEvents() {
   on("btn-close-overlay", "click", () => window.parent.postMessage({ type: "RO_CLOSE" }, "*"));
   on("btn-toggle-view", "click", () => showView(state.view === "settings" ? state.lastTab : "settings"));
   on("btn-open-settings", "click", () => showView("settings"));
+  on("btn-sign-in", "click", openSignIn);
+  on("account", "click", () => (state.session.status === "signed-out" ? openSignIn() : showView("settings")));
   for (const name of ["autofill", "keywords", "profile"]) {
     on(`tab-${name}`, "click", () => { clearMessages(); showView(name); });
   }

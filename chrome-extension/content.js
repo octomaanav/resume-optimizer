@@ -185,10 +185,10 @@ function createPill() {
     width: ${PILL_SIZE}px !important;
     height: ${PILL_SIZE}px !important;
     border-radius: 12px !important;
-    background: #5e6ad2 !important;
-    color: #ffffff !important;
+    background: linear-gradient(180deg, #3f3f46, #09090b) !important;
+    color: #fafafa !important;
     z-index: 2147483647 !important;
-    box-shadow: 0 8px 24px rgba(20,22,40,0.28), inset 0 1px 0 rgba(255,255,255,0.2) !important;
+    box-shadow: 0 0 0 1px rgba(255,255,255,0.08), 0 8px 24px rgba(9,9,11,0.35), inset 0 1px 0 rgba(255,255,255,0.18) !important;
     cursor: grab !important;
     display: flex !important;
     align-items: center !important;
@@ -213,12 +213,12 @@ function createPill() {
   pill.addEventListener("mouseenter", () => {
     if (!pill.dataset.dragging) {
       pill.style.transform = "scale(1.08)";
-      pill.style.boxShadow = "0 10px 28px rgba(20,22,40,0.34), inset 0 1px 0 rgba(255,255,255,0.2)";
+      pill.style.boxShadow = "0 0 0 1px rgba(255,255,255,0.12), 0 10px 28px rgba(9,9,11,0.45), inset 0 1px 0 rgba(255,255,255,0.18)";
     }
   });
   pill.addEventListener("mouseleave", () => {
     pill.style.transform = "scale(1)";
-    pill.style.boxShadow = "0 8px 24px rgba(20,22,40,0.28), inset 0 1px 0 rgba(255,255,255,0.2)";
+    pill.style.boxShadow = "0 0 0 1px rgba(255,255,255,0.08), 0 8px 24px rgba(9,9,11,0.35), inset 0 1px 0 rgba(255,255,255,0.18)";
   });
 
   // ─── Drag handling ────────────────────────────────────────────────
@@ -322,10 +322,10 @@ function createOverlay() {
     max-width: calc(100vw - 24px) !important;
     height: min(calc(100vh - 24px), 820px) !important;
     z-index: 2147483647 !important;
-    box-shadow: 0 0 0 1px rgba(125,140,150,0.28), 0 16px 48px rgba(0,0,0,0.28) !important;
+    box-shadow: 0 0 0 1px rgba(113,113,122,0.35), 0 24px 64px -12px rgba(9,9,11,0.45) !important;
     background: transparent !important;
     border: none !important;
-    border-radius: 12px !important;
+    border-radius: 16px !important;
     overflow: hidden !important;
     display: block !important;
     pointer-events: auto !important;

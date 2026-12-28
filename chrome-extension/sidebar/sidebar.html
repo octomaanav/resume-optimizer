@@ -24,13 +24,20 @@
   <header class="header">
     <div class="brand">
       <svg class="logo" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-        <defs><linearGradient id="logo-g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#8b93f0"/><stop offset="1" stop-color="#5e6ad2"/></linearGradient></defs>
-        <rect x="1.5" y="1.5" width="21" height="21" rx="6" fill="url(#logo-g)"/>
-        <path d="M7.5 8h9M12 8v8.5" stroke="#fff" stroke-width="2.2" stroke-linecap="round"/>
+        <defs>
+          <linearGradient id="logo-g" x1="0" y1="0" x2="0.4" y2="1"><stop offset="0" stop-color="#52525b"/><stop offset="1" stop-color="#09090b"/></linearGradient>
+          <linearGradient id="logo-edge" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#fff" stop-opacity="0.35"/><stop offset="1" stop-color="#fff" stop-opacity="0.04"/></linearGradient>
+        </defs>
+        <rect x="1.5" y="1.5" width="21" height="21" rx="6.5" fill="url(#logo-g)"/>
+        <rect x="2" y="2" width="20" height="20" rx="6" stroke="url(#logo-edge)"/>
+        <path d="M7.5 8h9M12 8v8.5" stroke="#fafafa" stroke-width="2.2" stroke-linecap="round"/>
       </svg>
       <span>Tailr</span>
     </div>
     <div class="header-actions">
+      <button id="account" class="account-chip hidden" type="button" data-status="unknown">
+        <span id="account-avatar" class="account-avatar" aria-hidden="true"></span><span id="account-label"></span>
+      </button>
       <button id="btn-toggle-view" class="icon-btn" type="button" title="Settings" aria-label="Settings" aria-pressed="false">
         <svg class="icon"><use href="#i-settings"/></svg>
       </button>
@@ -60,6 +67,13 @@
 
     <!-- Messages live outside every card so they are visible whatever is open. -->
     <div class="messages" aria-live="polite">
+      <div id="signed-out" class="notice notice-signin hidden">
+        <div class="notice-text">
+          <strong>You're signed out of Tailr</strong>
+          <span id="signed-out-sub"></span>
+        </div>
+        <button id="btn-sign-in" class="btn btn-primary btn-sm" type="button">Sign in</button>
+      </div>
       <div id="not-connected" class="notice hidden">
         <span>Connect your Tailr profile to autofill and match keywords.</span>
         <button id="btn-open-settings" class="btn btn-sm" type="button">Connect</button>
@@ -209,6 +223,7 @@
           <button id="btn-open-app" class="link-btn" type="button">Open Tailr <svg class="icon"><use href="#i-external"/></svg></button>
         </div>
         <div class="card stack-sm">
+          <p id="account-line" class="account-line"></p>
           <label class="hint" for="inp-app-url">Web app address</label>
           <div class="input-row">
             <input id="inp-app-url" class="input" type="url" spellcheck="false" placeholder="http://localhost:3000" />

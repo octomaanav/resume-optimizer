@@ -32,9 +32,9 @@ const form = `<!doctype html><meta charset="utf-8"><title>Backend Engineer appli
 /** The user's own prompts, as the app's settings hold them. */
 const SYNCED_PROMPTS = { answer: { prompt: "", skill: "Write like I talk." } };
 
-type Session = { context: BrowserContext; worker: Worker; workspace: { docs: Record<string, unknown>[] }; aiCalls: () => number };
+type Session = { context: BrowserContext; worker: Worker; workspace: { docs: Record<string, unknown>[] }; aiCalls: () => number; auth: { signedIn: boolean } };
 
-async function launch(opts: { appUp?: boolean; colorScheme?: "light" | "dark" } = {}): Promise<Session> {
+async function launch(opts: { appUp?: boolean; colorScheme?: "light" | "dark"; signedIn?: boolean } = {}): Promise<Session> {
   const extension = path.resolve("chrome-extension");
   const context = await chromium.launchPersistentContext(test.info().outputPath("profile"), {
     channel: "chromium",
@@ -45,10 +45,13 @@ async function launch(opts: { appUp?: boolean; colorScheme?: "light" | "dark" } 
   });
   const worker = context.serviceWorkers()[0] || (await context.waitForEvent("serviceworker"));
   const workspace = { docs: [] as Record<string, unknown>[] };
+  const auth = { signedIn: opts.signedIn ?? true };
   let aiCalls = 0;
   await context.route(`${APP}/**`, async (route) => {
     if (opts.appUp === false) return route.abort();
     const url = route.request().url();
+    if (url.endsWith("/api/auth/session")) return route.fulfill({ json: auth.signedIn ? { user: { id: "u1", name: profile.name, email: "candidate@example.com" } } : {} });
+    if (!auth.signedIn && url.includes("/api/database/")) return route.fulfill({ status: 401, json: { error: "Unauthorized" } });
     if (url.endsWith("/profiles/me")) return route.fulfill({ json: { profile } });
     if (url.endsWith("/workspace/me")) {
       if (route.request().method() === "PUT") workspace.docs = route.request().postDataJSON().applicationAnswerDocs;
@@ -59,7 +62,7 @@ async function launch(opts: { appUp?: boolean; colorScheme?: "light" | "dark" } 
     return route.fulfill({ status: 503, body: "AI provider is not configured" });
   });
   await worker.evaluate((appUrl) => (globalThis as any).chrome.storage.local.set({ appUrl }), APP); // eslint-disable-line @typescript-eslint/no-explicit-any
-  return { context, worker, workspace, aiCalls: () => aiCalls };
+  return { context, worker, workspace, aiCalls: () => aiCalls, auth };
 }
 
 async function openOn(session: Session, url: string, html: string) {
@@ -589,6 +592,7 @@ test("errors are visible and say what is wrong", async () => {
     await expectSoon(panel.locator("#af-error")).toContainText("No profile synced yet");
     await panel.locator("#btn-connect").click();
     await expectSoon(panel.locator("#connect-status")).toContainText("Can't reach Tailr");
+    await expect(panel.locator("#account")).toHaveAttribute("data-status", "offline");
     await shot(page, "settings");
   } finally { await session.context.close(); }
 });
@@ -964,4 +968,34 @@ test("Settings → AI apps: allow this site for AI apps, remove it, and copy the
   await expect(panel.locator("#mcp-setup-cmd")).toHaveValue(`curl -fsSL ${APP}/tailr-mcp.mjs -o tailr-mcp.mjs && node tailr-mcp.mjs install --extension-id=${id}`);
   await shot(page, "settings-ai-apps");
   await session.context.close();
+});
+
+test("the sidebar notices when the app is signed out, and picks up a sign-in made in another tab", async () => {
+  const session = await launch({ signedIn: false });
+  try {
+    const { page, panel } = await openOn(session, `${SITE}/jobs/1`, posting("Backend Engineer", ["TypeScript"]));
+    await expectSoon(panel.locator("#signed-out")).toBeVisible();
+    await expect(panel.locator("#signed-out")).toContainText("You're signed out of Tailr");
+    await expect(panel.locator("#not-connected")).toBeHidden();
+    await expect(panel.locator("#account")).toHaveAttribute("data-status", "signed-out");
+    await expect(panel.locator("#account")).toHaveText("Sign in");
+    await shot(page, "signed-out");
+
+    const [login] = await Promise.all([
+      session.context.waitForEvent("request", (r) => r.url() === `${APP}/login` && r.isNavigationRequest()),
+      panel.locator("#btn-sign-in").click(),
+    ]);
+    await login.frame().page().close();
+
+    // Signing in elsewhere: the panel sees it on its next check and syncs.
+    session.auth.signedIn = true;
+    await page.bringToFront();
+    await expectSoon(panel.locator("#signed-out")).toBeHidden();
+    await expect(panel.locator("#account")).toHaveAttribute("data-status", "signed-in");
+    await expect(panel.locator("#account-avatar")).toHaveText(/^[A-Z]{1,2}$/);
+    await expectSoon(panel.locator("#prof-name")).toHaveText(profile.name);
+    await panel.locator("#btn-toggle-view").click();
+    await expect(panel.locator("#account-line")).toContainText(`Signed in as ${profile.name}`);
+    await shot(page, "signed-in-settings");
+  } finally { await session.context.close(); }
 });

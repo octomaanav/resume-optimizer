@@ -186,6 +186,12 @@ Next.js 16 App Router application (React 19, Tailwind CSS v4) for creating and A
   Chrome Web Store. Use `DEFAULT_APP_URL`, never a literal address, in
   extension code. The store listing's privacy policy is `app/privacy/page.tsx`;
   keep it in step with what the extension stores and sends.
+- The sidebar checks who is signed in to the app (`APP_SESSION` in
+  background.js reads `/api/auth/session`; `checkSession()` in sidebar.js) on
+  open, on focus and every few seconds while signed out. Signed out shows a
+  banner and a "Sign in" chip; signing in elsewhere or switching accounts
+  resyncs on its own. The look is the zinc theme in `sidebar.css` (tokens at
+  the top; `--good` is the only colour, for done/matched).
 - Autofill never calls AI. `sidebar/answer-match.js` picks a stored answer
   (profile, saved Q&A, self-ID settings) or returns null, and null means skip.
   `TailrAnswers.explain()` also says where the answer came from; the sidebar

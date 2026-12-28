@@ -58,6 +58,11 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
         .catch((e) => sendResponse({ error: e.message }));
       return true;
 
+    case "APP_SESSION":
+      if (!_sender.url?.startsWith(chrome.runtime.getURL("sidebar/"))) { sendResponse({ error: "Only the sidebar can ask." }); return; }
+      appSession(message.appUrl).then(sendResponse).catch((e) => sendResponse({ status: "offline", error: e.message }));
+      return true;
+
     case "OPTIMIZE":
       handleOptimize(message.payload)
         .then(sendResponse)
@@ -309,6 +314,25 @@ async function deviceWorkspaceFromApp(appUrl, applicationAnswerDocs, tabId) {
   });
   if (result?.result?.error) throw new Error(result.result.error);
   return result?.result ?? null;
+}
+
+/**
+ * Who is signed in to the app in this browser, from its cookies.
+ * status: "signed-in" (with user), "signed-out", or "offline" (app unreachable or erroring).
+ */
+async function appSession(appUrl) {
+  const base = (appUrl || DEFAULT_APP_URL).replace(/\/$/, "");
+  let res;
+  try {
+    res = await fetch(`${base}/api/auth/session`, { credentials: "include", cache: "no-store" });
+  } catch {
+    return { status: "offline" };
+  }
+  if (!res.ok) return { status: "offline" };
+  const session = await res.json().catch(() => null);
+  const user = session?.user;
+  if (!user?.id) return { status: "signed-out" };
+  return { status: "signed-in", user: { id: String(user.id), name: String(user.name || ""), email: String(user.email || "") } };
 }
 
 async function syncProfileFromApp(appUrl) {
