@@ -2,6 +2,7 @@ import { ollamaAllowed } from "./ollama-config";
 import {
   AI_PROVIDERS,
   DEFAULT_OPENAI_COMPATIBLE_BASE_URL,
+  missingKeyMessage,
   type AiProviderId,
 } from "./ai-providers";
 
@@ -56,7 +57,7 @@ export async function generateOpenAiCompatibleJson(req: Request, provider: AiPro
 
   const key = header(req, provider, "api-key") || process.env[config.envKey]?.trim() || "";
   if (config.keyRequired && !key) {
-    return new Response(`Missing ${label} API key. Add it in Settings or set ${config.envKey} on the server.`, { status: 401 });
+    return new Response(missingKeyMessage(label), { status: 401 });
   }
   const model = header(req, provider, "model") || process.env[config.envModel]?.trim() || info.defaultModel;
   if (!model) return new Response(`Choose a model for ${label} in Settings.`, { status: 400 });

@@ -1,11 +1,12 @@
 import { headers } from "next/headers";
-import { redirect } from "next/navigation";
+import Link from "next/link";
+import type { ReactNode } from "react";
 import { connection } from "next/server";
 import { KeyRound, ShieldAlert } from "lucide-react";
 
 import { auth } from "@/auth";
 import { buttonPrimary, buttonSecondary } from "@/app/components/ui";
-import { originFromHeaders, parseAuthorizeRequest, redirectWith, signConsent } from "@/app/lib/mcp/oauth";
+import { originFromHeaders, parseAuthorizeRequest, signConsent } from "@/app/lib/mcp/oauth";
 import { SCOPE_LABELS } from "@/app/lib/mcp/tokens";
 
 type SearchParams = Promise<Record<string, string | string[] | undefined>>;
@@ -21,12 +22,25 @@ function destination(uri: string) {
   }
 }
 
+function Problem({ title, children }: { title: string; children: ReactNode }) {
+  return (
+    <div className="mx-auto flex w-full max-w-md flex-col items-center gap-4 py-10 text-center">
+      <span className="flex h-11 w-11 items-center justify-center rounded-xl bg-danger-light text-danger"><ShieldAlert size={20} /></span>
+      <h1 className="text-2xl">{title}</h1>
+      {children}
+    </div>
+  );
+}
+
 /**
  * OAuth consent: an AI app (claude.ai, ChatGPT, Claude Code, …) asks to use
- * TailR as the signed-in user. Approving posts to /api/oauth/authorize, which
- * sends the user back to the app with a one-time code.
+ * TailR as the signed-in user. Apps arrive through /oauth/authorize
+ * (route.ts), which already sent bad requests back and signed-out users to
+ * /login; this page checks again and only explains when something's off.
+ * Approving posts to /api/oauth/authorize, which sends the user back to the
+ * app with a one-time code.
  */
-export default async function AuthorizePage({ searchParams }: { searchParams: SearchParams }) {
+export default async function ConsentPage({ searchParams }: { searchParams: SearchParams }) {
   await connection();
   const raw = await searchParams;
   const params = new URLSearchParams();
@@ -34,21 +48,22 @@ export default async function AuthorizePage({ searchParams }: { searchParams: Se
 
   const origin = originFromHeaders(await headers());
   const parsed = await parseAuthorizeRequest(params, origin);
-  if (!parsed.ok && !parsed.fatal) {
-    redirect(redirectWith(parsed.redirectUri!, { error: parsed.error, error_description: parsed.description, state: parsed.state ?? "" }));
-  }
   if (!parsed.ok) {
     return (
-      <div className="mx-auto flex w-full max-w-md flex-col items-center gap-4 py-10 text-center">
-        <span className="flex h-11 w-11 items-center justify-center rounded-xl bg-danger-light text-danger"><ShieldAlert size={20} /></span>
-        <h1 className="text-2xl">Can&apos;t connect this app</h1>
+      <Problem title="Can’t connect this app">
         <p className="text-sm text-muted">{parsed.description}</p>
-      </div>
+      </Problem>
     );
   }
 
   const session = await auth();
-  if (!session?.user?.id) redirect(`/login?next=${encodeURIComponent(`/oauth/authorize?${params.toString()}`)}`);
+  if (!session?.user?.id) {
+    return (
+      <Problem title="Sign in to connect this app">
+        <Link href={`/login?next=${encodeURIComponent(`/oauth/authorize?${params.toString()}`)}`} className={buttonPrimary}>Sign in</Link>
+      </Problem>
+    );
+  }
 
   const { request } = parsed;
   const consent = signConsent(session.user.id, request);

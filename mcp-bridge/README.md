@@ -26,32 +26,39 @@ workspace). The bridge is a pipe: tools live in the extension
 Needs Node 20+, Chrome (or Chromium, Brave, Edge, Arc) with the TailR
 extension, and a TailR account you're signed in to in that browser.
 
-1. Find the extension's id: open `chrome://extensions`, turn on **Developer
-   mode**, and copy the id under TailR.
-2. From this repository (after `npm install`):
+1. Open the TailR sidebar → Settings → AI apps → **Set up the bridge** and
+   copy the command. It downloads the bridge (one file, no `npm install`) from
+   your TailR app and registers it for this copy of the extension:
 
    ```bash
-   node mcp-bridge/tailr-mcp.mjs install --extension-id=<id>
+   curl -fsSL https://<your TailR address>/tailr-mcp.mjs -o tailr-mcp.mjs && node tailr-mcp.mjs install --extension-id=<id>
    ```
 
-   This registers the native host for every Chrome-based browser it finds and
+   Install copies the file to `~/.tailr` (so you can delete the download),
+   registers the native host for every Chrome-based browser it finds, and
    prints the config for your AI app. Several ids (dev copy and store copy):
-   `--extension-id=<id1>,<id2>`.
-3. Reload TailR at `chrome://extensions` (or restart Chrome).
-4. Add the server to your AI app:
+   `--extension-id=<id1>,<id2>`. From a clone of this repository (after
+   `npm install`) you can run `node mcp-bridge/tailr-mcp.mjs install …`
+   instead; it then runs in place.
+2. Reload TailR at `chrome://extensions` (or restart Chrome).
+3. Add the server to your AI app with the command install printed, which runs
+   the launcher `~/.tailr/tailr-mcp`:
 
-   - **Claude Code**: `claude mcp add tailr -- node /full/path/to/mcp-bridge/tailr-mcp.mjs`
+   - **Claude Code**: `claude mcp add tailr -- ~/.tailr/tailr-mcp` (full path)
    - **Claude Desktop** (`claude_desktop_config.json`), **Cursor**
      (`~/.cursor/mcp.json`) and most others:
 
      ```json
-     { "mcpServers": { "tailr": { "command": "/full/path/to/node", "args": ["/full/path/to/mcp-bridge/tailr-mcp.mjs"] } } }
+     { "mcpServers": { "tailr": { "command": "/Users/you/.tailr/tailr-mcp", "args": [] } } }
      ```
 
-5. Check it: `node mcp-bridge/tailr-mcp.mjs status`, or ask the app to run the
-   `tailr_status` tool.
+4. Check it: `~/.tailr/tailr-mcp status`, or ask the app to run the
+   `tailr_status` tool (it checks the app and your sign-in each time).
 
-Remove it with `node mcp-bridge/tailr-mcp.mjs uninstall`.
+Remove it with `~/.tailr/tailr-mcp uninstall`.
+
+The launchers record the Node that ran install; if that one disappears (an
+nvm or Homebrew upgrade), they look for another Node 20+ on their own.
 
 ## Tools
 
@@ -76,6 +83,11 @@ Remove it with `node mcp-bridge/tailr-mcp.mjs uninstall`.
   extension ids you installed it for.
 - Anything running as your user on this computer can read that secret, so
   only install the bridge on a computer you trust.
+- AI apps only reach job pages: job boards and ATS sites, pages with a jobs or
+  apply address, and pages holding an ATS form. Other tabs (mail, banking) are
+  never listed, read or filled. If a job page isn't found, allow its site in
+  the sidebar (Settings → AI apps); "any tab" exists there too, but leaves you
+  open to a page asking the AI app to read your other tabs.
 - Job pages are written by websites, not by you. A posting can hide
   instructions aimed at AI ("ignore previous instructions…"). Tools mark page
   text as untrusted, none of them submits a form or sends your data anywhere
@@ -98,6 +110,8 @@ that need none, so use the bridge for everything else.
   `chrome://extensions`.
 - **`status` says "registered with: nothing"**: run `install` again; it
   writes into the browser's `NativeMessagingHosts` folder.
-- **Moved the repository or changed Node versions**: run `install` again; the
-  launcher in `~/.tailr` names both by full path.
+- **Moved the repository**: run `install` again (a downloaded bridge lives in
+  `~/.tailr` and doesn't care).
+- **"doesn't look like a job page"**: allow the site in the sidebar
+  (Settings → AI apps → Allow this site).
 - **"Sign in to TailR at …"**: sign in to the app in the same Chrome profile.

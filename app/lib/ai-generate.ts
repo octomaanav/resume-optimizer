@@ -7,7 +7,7 @@ import { polishAnswer, sentencesOf, writingTells } from "@/app/lib/answer-style"
 import { contentWords, guardResumeBulletFacts } from "@/app/lib/resume-fact-guard";
 import { companyFromJd, dropSentences, finishLetter, flattenText, sentencesOf as letterSentences, unsupportedLetterClaims, type LetterEntry } from "@/app/lib/cover-letter-guard";
 import { generateOpenAiCompatibleJson } from "@/app/lib/openai-compatible";
-import { AI_PROVIDERS, isAiProviderId } from "@/app/lib/ai-providers";
+import { AI_PROVIDERS, isAiProviderId, missingKeyMessage } from "@/app/lib/ai-providers";
 import { generateAnthropicJson } from "@/app/lib/anthropic";
 import { GoogleGenerativeAI } from "@google/generative-ai";
 import { rateLimit } from "@/app/lib/rate-limit";
@@ -744,7 +744,7 @@ async function generateText(req: Request, input: GenerateInput, prompt: string):
     const apiKey = getApiKey(req);
     if (!apiKey) {
       return new Response(
-        "Missing Gemini API key. Set it in Settings (sent as x-gemini-api-key) or server env GEMINI_API_KEY.",
+        missingKeyMessage("Gemini"),
         { status: 401 }
       );
     }

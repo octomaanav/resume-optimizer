@@ -165,6 +165,7 @@ var TailrAnswers = (() => {
     return ratio >= 0.6 ? ratio * 0.85 : 0;
   }
 
+  /** The saved Q&A doc that answers this question, or null. */
   function savedAnswer(label, docs, site, { exactOnly = false } = {}) {
     const asked = normalize(label);
     const askedLine = normalize(questionLine(label));
@@ -183,30 +184,44 @@ var TailrAnswers = (() => {
       // The same question on another board is still the same question; this
       // board's own wording only breaks ties.
       const rank = score + ((doc.source || "").trim().toLowerCase() === (site || "").toLowerCase() ? 0.01 : 0) + (doc.updatedAt || 0) / 1e16;
-      if (rank > bestRank) { bestRank = rank; best = text; }
+      if (rank > bestRank) { bestRank = rank; best = doc; }
     }
     return best;
   }
 
   /**
+   * The answer for a field and where it came from, so the sidebar can show it
+   * and let the user change it at its source.
    * @param field {{label: string, kind?: string}}
    * @param ctx {{profile, docs, demographics, site}}
-   * @returns {string|null} null means "nothing stored, leave it to the user"
+   * @returns {{text: string, from: "profile"|"saved"|"selfid", doc?: object}|null}
+   *   null means "nothing stored, leave it to the user"
    */
-  function resolve(field, { profile, docs, demographics, site } = {}) {
+  function explain(field, { profile, docs, demographics, site } = {}) {
     const label = field?.label;
     if (!label) return null;
     const clean = (v) => String(v ?? "").trim() || null;
-    const exact = () => savedAnswer(label, docs, site, { exactOnly: true });
+    const saved = (doc) => (doc ? { text: doc.templateAnswer.trim(), from: "saved", doc } : null);
+    const exact = () => saved(savedAnswer(label, docs, site, { exactOnly: true }));
+    const fromProfile = () => {
+      const text = clean(profileAnswer(label, profile));
+      return text ? { text, from: "profile" } : null;
+    };
+    const fromSelfId = () => {
+      const text = clean(selfIdAnswer(field, demographics));
+      return text ? { text, from: "selfid" } : null;
+    };
 
     if (isFollowUp(label)) return exact();
-    const fromProfile = clean(profileAnswer(label, profile));
-    if (IDENTITY_RE.test(questionLine(label))) return fromProfile || exact();
-    if (DEMOGRAPHIC_RE.test(label)) return exact() || selfIdAnswer(field, demographics);
-    return savedAnswer(label, docs, site) || fromProfile;
+    if (IDENTITY_RE.test(questionLine(label))) return fromProfile() || exact();
+    if (DEMOGRAPHIC_RE.test(label)) return exact() || fromSelfId();
+    return saved(savedAnswer(label, docs, site)) || fromProfile();
   }
 
-  return { resolve, normalize, questionScore };
+  /** @returns {string|null} the answer text only */
+  const resolve = (field, ctx) => explain(field, ctx)?.text ?? null;
+
+  return { resolve, explain, normalize, questionScore };
 })();
 
 // The service worker loads this file as a module (mcp-bridge.js), where a

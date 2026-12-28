@@ -190,6 +190,14 @@
           <button id="btn-edit-profile" class="link-btn" type="button">Edit <svg class="icon"><use href="#i-external"/></svg></button>
         </div>
       </div>
+      <div class="group">
+        <div class="group-head">
+          <h2>Saved answers <span id="saved-answers-count" class="count"></span></h2>
+          <button id="btn-answers-app" class="link-btn" type="button">Open in Tailr <svg class="icon"><use href="#i-external"/></svg></button>
+        </div>
+        <p class="hint">Autofill uses these. Changes save to Tailr.</p>
+        <div id="saved-answers" class="card rows"></div>
+      </div>
       <div id="profile-body"></div>
     </section>
 
@@ -207,6 +215,27 @@
             <button id="btn-connect" class="btn btn-primary" type="button">Connect</button>
           </div>
           <p id="connect-status" class="status-line" aria-live="polite"></p>
+        </div>
+      </div>
+
+      <div class="group">
+        <div class="group-head"><h2>AI apps</h2></div>
+        <div class="card stack-sm">
+          <p class="hint">AI apps connected through the TailR bridge (Claude, Cursor, …) can read and fill job pages: job boards, application forms and pages with a jobs or apply address. Allow a site here if a job page isn't found.</p>
+          <div class="input-row">
+            <span id="mcp-this-site" class="hint wrap"></span>
+            <button id="btn-mcp-allow" class="btn" type="button">Allow this site</button>
+          </div>
+          <ul id="mcp-sites" class="stack-sm"></ul>
+          <details class="bridge-setup">
+            <summary>Set up the bridge</summary>
+            <p class="hint">Needs Node.js 20 or newer. Run this in Terminal, then follow what it prints:</p>
+            <div class="input-row">
+              <input id="mcp-setup-cmd" class="input mono" type="text" readonly spellcheck="false" />
+              <button id="btn-mcp-copy" class="btn" type="button">Copy</button>
+            </div>
+          </details>
+          <label class="field-check"><input id="mcp-any-tab" type="checkbox" /> <span>Let AI apps use any tab (not recommended: a page could ask the AI app to read your other tabs)</span></label>
         </div>
       </div>
 

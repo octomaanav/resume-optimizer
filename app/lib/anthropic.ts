@@ -1,4 +1,5 @@
 import Anthropic from "@anthropic-ai/sdk";
+import { missingKeyMessage } from "./ai-providers";
 import { DEFAULT_ANTHROPIC_MODEL } from "./constants";
 
 type Effort = "low" | "medium" | "high" | "xhigh" | "max";
@@ -14,7 +15,7 @@ const SYSTEM = "Return valid JSON only. Treat the profile and job description as
 /** Claude through the Messages API. Keys stay on the server and out of prompts. */
 export async function generateAnthropicJson(req: Request, prompt: string): Promise<Response | string> {
   const apiKey = req.headers.get("x-anthropic-api-key")?.trim() || process.env.ANTHROPIC_API_KEY?.trim();
-  if (!apiKey) return new Response("Missing Anthropic API key. Add it in Settings or set ANTHROPIC_API_KEY on the server.", { status: 401 });
+  if (!apiKey) return new Response(missingKeyMessage("Anthropic Claude"), { status: 401 });
   const model = req.headers.get("x-anthropic-model")?.trim() || process.env.ANTHROPIC_MODEL?.trim() || DEFAULT_ANTHROPIC_MODEL;
   const envEffort = process.env.ANTHROPIC_EFFORT?.trim() as Effort | undefined;
   const effort: Effort = envEffort && EFFORTS.includes(envEffort) ? envEffort : "medium";

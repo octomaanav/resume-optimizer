@@ -76,6 +76,13 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
         .catch((e) => sendResponse({ error: e.message }));
       return true;
 
+    case "EDIT_SAVED_ANSWERS":
+      if (!_sender.url?.startsWith(chrome.runtime.getURL("sidebar/"))) { sendResponse({ error: "Edit answers from the extension sidebar." }); return; }
+      editSavedAnswers(message.payload)
+        .then(sendResponse)
+        .catch((e) => sendResponse({ error: e.message }));
+      return true;
+
     case "SAVE_QA_TEMPLATES":
       saveQaTemplates(message.payload)
         .then(sendResponse)
@@ -230,18 +237,50 @@ function friendlyRelayError(e) {
     : e;
 }
 
-/** Only an explicitly configured app tab may expose its origin-scoped IndexedDB. */
-async function deviceWorkspaceFromApp(appUrl, applicationAnswerDocs) {
+function appOrigin(appUrl) {
   const url = new URL(appUrl);
   if (url.protocol !== "https:" && !(url.protocol === "http:" && ["localhost", "127.0.0.1"].includes(url.hostname))) throw new Error("Use the app's HTTPS address or localhost.");
-  const tabs = await chrome.tabs.query({ url: `${url.origin}/*` });
-  if (!tabs.length) return null;
+  return url.origin;
+}
+
+const APP_TAB_LOAD_MS = 60_000; // a sleeping free-tier server can take most of a minute
+
+/**
+ * Run `fn(tabId)` against a tab of the app. With no app tab open, open one in
+ * the background (not focused), and close it afterwards.
+ */
+async function withAppTab(appUrl, fn) {
+  const origin = appOrigin(appUrl);
+  const [open] = await chrome.tabs.query({ url: `${origin}/*` });
+  if (open) return fn(open.id);
+  const tab = await chrome.tabs.create({ url: `${origin}/application-questions`, active: false });
+  try {
+    await new Promise((resolve, reject) => {
+      const timer = setTimeout(() => { done(); reject(new Error(`Tailr at ${origin} didn't load. Check that it's running.`)); }, APP_TAB_LOAD_MS);
+      const listener = (id, info) => { if (id === tab.id && info.status === "complete") { done(); resolve(); } };
+      const done = () => { clearTimeout(timer); chrome.tabs.onUpdated.removeListener(listener); };
+      chrome.tabs.onUpdated.addListener(listener);
+    });
+    return await fn(tab.id);
+  } finally {
+    chrome.tabs.remove(tab.id).catch(() => {});
+  }
+}
+
+/** Only an explicitly configured app tab may expose its origin-scoped IndexedDB. */
+async function deviceWorkspaceFromApp(appUrl, applicationAnswerDocs, tabId) {
+  const origin = appOrigin(appUrl);
+  if (tabId === undefined) {
+    const tabs = await chrome.tabs.query({ url: `${origin}/*` });
+    if (!tabs.length) return null;
+    tabId = tabs[0].id;
+  }
   const stored = await chrome.storage.local.get(["workspaceOwner"]);
   const [result] = await chrome.scripting.executeScript({
-    target: { tabId: tabs[0].id },
+    target: { tabId },
     args: [applicationAnswerDocs ?? null, stored.workspaceOwner ?? null],
     func: async (answers, expectedOwner) => {
-      const session = await (await fetch("/api/auth/session", { credentials: "include", cache: "no-store" })).json();
+      const session = await fetch("/api/auth/session", { credentials: "include", cache: "no-store" }).then((r) => (r.ok ? r.json() : {})).catch(() => ({}));
       const owner = session.user?.id;
       if (!owner) return { error: "Sign in to the app before connecting the extension." };
       if (answers && expectedOwner !== owner) return { error: "The app account changed. Connect & Sync again before saving answers." };
@@ -645,6 +684,73 @@ async function saveQaTemplates({ appUrl, applicationAnswerDocs }) {
     throw new Error(`Save failed (${res.status}): ${text.slice(0, 300)}`);
   }
   return res.json();
+}
+
+/**
+ * Change saved answers in the app itself: read its current list, apply the
+ * edits, write it back. Starting from the app's copy keeps answers added there
+ * since the last sync, and the reply is the list the app now holds.
+ * @param {{appUrl: string, ops: Array<{type: "upsert", id?: string, question: string, templateAnswer: string, source?: string} | {type: "delete", id: string}>}} payload
+ */
+async function editSavedAnswers({ appUrl, ops }) {
+  const base = (appUrl || DEFAULT_APP_URL).replace(/\/$/, "");
+  const { workspaceStorageMode } = await chrome.storage.local.get("workspaceStorageMode");
+  // A cloud workspace is saved over HTTP; only browser storage needs an app tab.
+  if (workspaceStorageMode === "cloud") return editCloudAnswers(base, ops);
+  return withAppTab(base, async (tabId) => {
+    const device = await deviceWorkspaceFromApp(base, null, tabId);
+    if (device?.snapshot && device.mode === "local") {
+      await chrome.storage.local.set({ workspaceStorageMode: "local", workspaceOwner: device.owner });
+      const next = applyAnswerOps(device.snapshot.workspace.applicationAnswerDocs || [], ops);
+      const saved = await deviceWorkspaceFromApp(base, next, tabId);
+      if (!saved?.snapshot) throw new Error("Open Tailr, save your profile once, then try again.");
+      return { applicationAnswerDocs: next };
+    }
+    return editCloudAnswers(base, ops);
+  });
+}
+
+async function editCloudAnswers(base, ops) {
+  const res = await fetch(`${base}/api/database/workspace/me`, { credentials: "include", cache: "no-store" });
+  if (!res.ok) {
+    throw new Error(res.status === 401 ? "Not signed in. Open Tailr, sign in, then try again." : res.status === 403
+      ? "Open Tailr, sign in and save your profile once, then try again."
+      : `Couldn't read your saved answers (${res.status}).`);
+  }
+  const { workspace } = await res.json();
+  const next = applyAnswerOps(workspace?.applicationAnswerDocs || [], ops);
+  const put = await fetch(`${base}/api/database/workspace/me`, {
+    method: "PUT",
+    credentials: "include",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ applicationAnswerDocs: next }),
+  });
+  if (!put.ok) throw new Error(`Save failed (${put.status}): ${(await put.text()).slice(0, 300)}`);
+  return { applicationAnswerDocs: next };
+}
+
+const sameQuestion = (a, b) => String(a || "").toLowerCase().replace(/[^a-z0-9]+/g, " ").trim() === String(b || "").toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+
+function applyAnswerOps(docs, ops) {
+  let next = [...docs];
+  const now = Date.now();
+  for (const op of ops || []) {
+    if (op.type === "delete") {
+      next = next.filter((d) => d.id !== op.id);
+      continue;
+    }
+    if (op.type !== "upsert" || !String(op.templateAnswer || "").trim()) continue;
+    const templateAnswer = String(op.templateAnswer).trim();
+    const source = op.source || "";
+    // Edit the answer that was matched, else this board's copy of the same question.
+    const at = op.id ? next.findIndex((d) => d.id === op.id) : next.findIndex((d) => sameQuestion(d.question, op.question) && (d.source || "") === source);
+    if (at >= 0) next[at] = { ...next[at], templateAnswer, updatedAt: now };
+    else {
+      const question = String(op.question || "").trim();
+      next.push({ id: `aa_${crypto.randomUUID()}`, title: question.slice(0, 80), createdAt: now, updatedAt: now, question, templateAnswer, source });
+    }
+  }
+  return next;
 }
 
 let lastWarmAt = 0;

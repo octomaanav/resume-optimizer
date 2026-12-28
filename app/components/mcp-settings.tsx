@@ -120,9 +120,18 @@ export function McpSettings() {
           <div className="min-w-0 flex-1 basis-80">
             <p className="text-sm font-medium">Local bridge (desktop apps + your browser)</p>
             <p className="mt-1 text-xs leading-relaxed text-muted">
-              For Claude Desktop, Claude Code, Cursor and other apps on this computer. It works through the TailR Chrome extension, so it can use the data and API keys stored in this browser, read job pages and fill application forms (it never submits them). Setup is in <code>mcp-bridge/README.md</code>:
+              For Claude Desktop, Claude Code, Cursor and other apps on this computer. It works through the TailR Chrome extension, so it can use the data and API keys stored in this browser, read job pages and fill application forms (it never submits them). It needs Node.js 20 or newer. Run this in Terminal:
             </p>
-            <pre className="mt-3 overflow-x-auto rounded-md bg-surface-sunken p-3 text-[11px] leading-relaxed">{`node mcp-bridge/tailr-mcp.mjs install --extension-id=<id from chrome://extensions>`}</pre>
+            <div className="mt-3">
+              {url ? (
+                <CopyField value={`curl -fsSL ${new URL(url).origin}/tailr-mcp.mjs -o tailr-mcp.mjs && node tailr-mcp.mjs install --extension-id=<id>`} label="Bridge setup command" />
+              ) : (
+                <p className="text-xs text-muted">Loading…</p>
+              )}
+            </div>
+            <p className="mt-2 text-xs leading-relaxed text-muted">
+              The TailR sidebar shows this command with your extension&apos;s id filled in (Settings → AI apps). Install prints what to add to your AI app. AI apps can only use job pages, plus sites you allow in the sidebar.
+            </p>
           </div>
         </div>
 

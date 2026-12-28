@@ -4,7 +4,8 @@
   "private": true,
   "scripts": {
     "dev": "next dev",
-    "build": "next build --webpack",
+    "build": "node scripts/build-mcp-bridge.mjs && next build --webpack",
+    "build:mcp-bridge": "node scripts/build-mcp-bridge.mjs",
     "start": "node scripts/start.mjs",
     "lint": "eslint",
     "build:extension": "node scripts/build-extension.mjs",

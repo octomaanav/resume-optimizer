@@ -34,6 +34,7 @@ const state = {
   fillState: new Map(),         // selector → { filled: boolean, reason?: string }
   drafts: new Map(),            // selector → text typed but not saved
   openDrawers: new Set(),
+  editingAnswer: null,          // id of the saved answer open for editing in Profile
   choices: new Map(),           // selector → { options, multi } read from a dropdown
   busy: false,
   stopRequested: false,
@@ -88,6 +89,7 @@ function renderAll() {
   renderFields();
   renderKeywords();
   renderProfile();
+  renderSavedAnswers();
   updateResumeAttachHint();
   renderAttachChoice();
   renderCoverLetter();
@@ -193,13 +195,16 @@ function renderJobBar() {
 
 // ─── Form fields ──────────────────────────────────────────────────────────────
 
-const answerFor = (field) =>
-  TailrAnswers.resolve(field, {
+/** The stored answer for a field and where it came from (saved answer, profile, self-ID), or null. */
+const answerSource = (field) =>
+  TailrAnswers.explain(field, {
     profile: state.settings.profile,
     docs: state.settings.applicationAnswerDocs,
     demographics: state.settings.demographics,
     site: state.scraped?.site,
   });
+const answerFor = (field) => answerSource(field)?.text ?? null;
+const sameText = (a, b) => String(a || "").trim().toLowerCase() === String(b || "").trim().toLowerCase();
 
 function renderFields() {
   const list = $("af-questions-list");
@@ -232,22 +237,59 @@ function renderFields() {
       .join(", "),
   );
 
-  const readyHtml = ready
-    .map(({ field, value, filled: done }) => `
-      <div class="row">
-        <div class="row-text">
-          <div class="row-label">${esc(fieldLabel(field.label))}</div>
-          ${value ? `<div class="row-value">${esc(value)}</div>` : ""}
-        </div>
-        ${done ? `<span class="row-state filled">${icon("check")}Filled</span>` : ""}
-      </div>`)
-    .join("");
+  const readyHtml = ready.map((r, i) => readyRow(r, todo.length + i)).join("");
+  const editing = ready.some((r) => state.openDrawers.has(r.field.selector));
 
   list.innerHTML =
     todo.map(fieldRow).join("") +
     (ready.length
-      ? `<details ${todo.length ? "" : "open"}><summary>${filled === ready.length ? `${filled} filled` : `${ready.length} ready to fill`}</summary>${readyHtml}</details>`
+      ? `<details ${todo.length && !editing ? "" : "open"}><summary>${filled === ready.length ? `${filled} filled` : `${ready.length} ready to fill`}</summary>${readyHtml}</details>`
       : "");
+}
+
+/** Where an answer came from, so a wrong one can be fixed at its source. */
+function sourceNote(source, field) {
+  if (source.from === "profile") return "From your profile";
+  if (source.from === "selfid") return "From your self-identification settings";
+  const asked = TailrAnswers.normalize(fieldLabel(field.label));
+  const savedQ = source.doc.question || source.doc.title || "";
+  return TailrAnswers.normalize(savedQ) === asked ? "Saved answer" : `Saved answer to “${savedQ.length > 70 ? `${savedQ.slice(0, 70)}…` : savedQ}”`;
+}
+
+/** A field that has (or will get) an answer, with a way to change that answer. */
+function readyRow({ field, value, filled: done }, index) {
+  const source = answerSource(field);
+  // Only credit a source when the form shows its answer, not something typed by hand.
+  const shown = source && (!field.currentValue || sameText(field.currentValue, source.text)) ? source : null;
+  const open = state.openDrawers.has(field.selector);
+  const action = !shown
+    ? ""
+    : shown.from === "saved"
+      ? `<button class="btn btn-quiet btn-sm" type="button" data-act="toggle" data-idle="Edit" aria-expanded="${open}" aria-controls="drawer-${index}">${open ? "Cancel" : "Edit"}</button>`
+      : shown.from === "profile"
+        ? `<button class="btn btn-quiet btn-sm" type="button" data-act="edit-profile" title="Edit in Tailr">Edit ${icon("external")}</button>`
+        : `<button class="btn btn-quiet btn-sm" type="button" data-act="edit-selfid">Change</button>`;
+  const draft = state.drafts.get(field.selector) ?? value ?? "";
+  return `
+    <div class="field-item" data-selector="${esc(field.selector)}">
+      <div class="row">
+        <div class="row-text">
+          <div class="row-label">${esc(fieldLabel(field.label))}</div>
+          ${value ? `<div class="row-value">${esc(value)}</div>` : ""}
+          ${shown ? `<div class="row-source">${esc(sourceNote(shown, field))}</div>` : ""}
+        </div>
+        ${done && !open ? `<span class="row-state filled">${icon("check")}Filled</span>` : ""}
+        ${action}
+      </div>
+      ${shown?.from === "saved" ? `
+      <div class="drawer ${open ? "" : "hidden"}" id="drawer-${index}">
+        ${open ? answerInput(field, draft) : ""}
+        <div class="actions">
+          <button class="btn btn-quiet btn-sm danger" type="button" data-act="delete-saved">Delete saved answer</button>
+          <button class="btn btn-primary btn-sm" type="button" data-act="save">Save and fill</button>
+        </div>
+      </div>` : ""}
+    </div>`;
 }
 
 function fieldRow({ field, value, reason }, index) {
@@ -342,6 +384,16 @@ function handleFieldClick(event) {
   if (btn.dataset.act === "toggle") {
     const open = !state.openDrawers.has(selector);
     state.openDrawers[open ? "add" : "delete"](selector);
+    if (open && !state.drafts.has(selector) && btn.dataset.idle) state.drafts.set(selector, answerFor(field) || field.currentValue || "");
+    if (!open && btn.dataset.idle) state.drafts.delete(selector);
+    if (btn.dataset.idle) {
+      // Edit rows build their input only while open.
+      renderFields();
+      if (open && choicesFor(field) === "loading") safeAsync(loadChoices)(field);
+      else if (open) focusAnswer(selector);
+      if (!open) state.choices.delete(selector);
+      return;
+    }
     item.querySelector(".drawer").classList.toggle("hidden", !open);
     btn.textContent = open ? "Cancel" : "Answer";
     btn.setAttribute("aria-expanded", String(open));
@@ -366,6 +418,14 @@ function handleFieldClick(event) {
     }
   } else if (btn.dataset.act === "save") {
     safeAsync(saveAndFill)(field, item, btn);
+  } else if (btn.dataset.act === "delete-saved") {
+    const source = answerSource(field);
+    if (source?.from === "saved") safeAsync(deleteSavedAnswer)(source.doc, btn, selector);
+  } else if (btn.dataset.act === "edit-profile") {
+    openAppPath("/profile");
+  } else if (btn.dataset.act === "edit-selfid") {
+    showView("settings");
+    $("demo-gender")?.closest(".group")?.scrollIntoView({ block: "start" });
   }
 }
 
@@ -386,9 +446,12 @@ async function saveAndFill(field, item, btn) {
   btn.disabled = true;
   btn.textContent = "Saving…";
 
+  // Editing an answer that came from a saved one changes that saved answer.
+  const source = answerSource(field);
+  const savedId = source?.from === "saved" ? source.doc.id : undefined;
   const { filled, error } = await fillOnPage([{ selector, label: field.label, text }]);
   if (filled) field.currentValue = text;
-  const saveError = await saveAnswer(field.label, text);
+  const saveError = await saveAnswer(field.label, text, savedId);
 
   state.drafts.delete(selector);
   if (filled) state.openDrawers.delete(selector);
@@ -401,27 +464,49 @@ async function saveAndFill(field, item, btn) {
   else if (filled) toast("Filled and saved");
 }
 
-/** @returns {Promise<string|null>} an error message, or null when saved */
-async function saveAnswer(question, templateAnswer) {
-  const appUrl = state.settings.appUrl;
-  // The save replaces the whole list, so start from the app's current copy or
-  // answers added there since the last sync would be lost.
-  const latest = await sendToBackground({ type: "SYNC_PROFILE", appUrl });
-  if (latest?.error) return latest.error;
-  const docs = Array.isArray(latest?.applicationAnswerDocs) ? latest.applicationAnswerDocs : [];
+/**
+ * Save an answer in Tailr: update the saved answer `id`, or this board's answer
+ * to the same question, or add a new one.
+ * @returns {Promise<string|null>} an error message, or null when saved
+ */
+function saveAnswer(question, templateAnswer, id) {
+  return editSavedAnswers([{ type: "upsert", id, question, templateAnswer, source: state.scraped?.site || "" }]);
+}
 
-  const now = Date.now();
-  const source = state.scraped?.site || "";
-  const same = (d) => TailrAnswers.normalize(d.question) === TailrAnswers.normalize(question) && (d.source || "") === source;
-  const next = docs.some(same)
-    ? docs.map((d) => (same(d) ? { ...d, templateAnswer, updatedAt: now } : d))
-    : [...docs, { id: `aa_${crypto.randomUUID()}`, title: question.slice(0, 80), createdAt: now, updatedAt: now, question, templateAnswer, source }];
-
-  const response = await sendToBackground({ type: "SAVE_QA_TEMPLATES", payload: { appUrl, applicationAnswerDocs: next } });
-  if (response?.error) return response.error;
-  state.settings.applicationAnswerDocs = next;
-  chrome.storage.local.set({ applicationAnswerDocs: next }).catch(() => {});
+/**
+ * Change saved answers in the app (not just this sidebar's copy). The app's
+ * list comes back and replaces the local one, which also clears answers that
+ * were deleted in the app since the last sync.
+ * @returns {Promise<string|null>} an error message, or null when saved
+ */
+async function editSavedAnswers(ops) {
+  const response = await sendToBackground({ type: "EDIT_SAVED_ANSWERS", payload: { appUrl: state.settings.appUrl, ops } });
+  if (!response || response.error) return response?.error || "Tailr didn't respond.";
+  const docs = Array.isArray(response.applicationAnswerDocs) ? response.applicationAnswerDocs : [];
+  state.settings.applicationAnswerDocs = docs;
+  await chrome.storage.local.set({ applicationAnswerDocs: docs }).catch(() => {});
+  renderFields();
+  renderSavedAnswers();
   return null;
+}
+
+async function deleteSavedAnswer(doc, btn, selector) {
+  clearMessages();
+  btn.disabled = true;
+  btn.textContent = "Deleting…";
+  const error = await editSavedAnswers([{ type: "delete", id: doc.id }]);
+  if (error) {
+    btn.disabled = false;
+    btn.textContent = "Delete";
+    showError(`The answer wasn't deleted: ${error}`);
+    return;
+  }
+  if (selector) {
+    state.openDrawers.delete(selector);
+    state.drafts.delete(selector);
+    renderFields();
+  }
+  toast(selector ? "Deleted. The form keeps what's in it." : "Deleted");
 }
 
 // ─── Autofill ─────────────────────────────────────────────────────────────────
@@ -790,6 +875,7 @@ async function loadSettings() {
   $("inp-app-url").value = state.settings.appUrl;
   $("inp-app-url").placeholder = DEFAULT_APP_URL;
   renderDemographics();
+  renderAiAppSites().catch(() => {});
 }
 
 /** Populate the self-ID inputs from storage. */
@@ -888,6 +974,7 @@ async function connectAndSync({ silent }) {
   renderFields();
   renderKeywords();
   renderProfile();
+  renderSavedAnswers();
   renderAttachChoice();
   setConnectStatus(hasProfile() ? `Connected as ${state.settings.profile.name}.` : "Connected, but your Tailr profile has no name yet. Fill it in, then refresh.", hasProfile() ? "ok" : "bad");
   return true;
@@ -955,6 +1042,7 @@ function bindEvents() {
     openAppPath("/optimize/cover-letter" + (jd ? `#jd=${encodeURIComponent(jd)}` : ""));
   });
   on("btn-answers", "click", () => openAppPath("/application-questions"));
+  on("btn-answers-app", "click", () => openAppPath("/application-questions"));
   on("btn-edit-profile", "click", () => openAppPath("/profile"));
   on("btn-open-app", "click", () => openAppPath("/"));
 
@@ -964,7 +1052,78 @@ function bindEvents() {
     if (e.key === "Enter") $("btn-connect").click();
   });
   on("profile-body", "click", safeAsync(handleCopy));
+  on("saved-answers", "click", safeAsync(handleSavedAnswerClick));
   for (const key of DEMOGRAPHIC_KEYS) on(`demo-${key}`, "change", saveDemographics);
+  on("btn-mcp-allow", "click", safeAsync(toggleThisSiteForAiApps));
+  on("mcp-sites", "click", safeAsync(handleAiAppSiteClick));
+  on("btn-mcp-copy", "click", safeAsync(async () => {
+    await navigator.clipboard.writeText(bridgeSetupCommand());
+    toast("Copied");
+  }));
+  on("mcp-any-tab", "change", safeAsync(async (e) => {
+    await chrome.storage.local.set({ mcpAnyTab: e.target.checked });
+    toast(e.target.checked ? "AI apps can use any tab" : "AI apps can use job pages only");
+  }));
+}
+
+// ─── AI apps (MCP bridge) ─────────────────────────────────────────────────────
+
+/** The page this sidebar sits on (it's a frame inside that page). */
+function pageHost() {
+  try { return new URL(location.ancestorOrigins?.[0] || document.referrer).hostname; } catch { return ""; }
+}
+
+async function renderAiAppSites() {
+  const { mcpAllowedSites, mcpAnyTab } = await chrome.storage.local.get(["mcpAllowedSites", "mcpAnyTab"]);
+  const sites = Array.isArray(mcpAllowedSites) ? mcpAllowedSites : [];
+  const host = pageHost();
+  const here = $("mcp-this-site");
+  const btn = $("btn-mcp-allow");
+  if (here) here.textContent = host ? `This site: ${host}` : "";
+  if (btn) {
+    btn.hidden = !host;
+    btn.textContent = sites.includes(host) ? "Remove this site" : "Allow this site";
+  }
+  const list = $("mcp-sites");
+  if (list) {
+    list.innerHTML = sites.map((site) =>
+      `<li class="input-row"><span class="hint wrap">${esc(site)}</span><button type="button" class="link-btn" data-remove-site="${esc(site)}">Remove</button></li>`).join("");
+  }
+  const any = $("mcp-any-tab");
+  if (any) any.checked = mcpAnyTab === true;
+  const cmd = $("mcp-setup-cmd");
+  if (cmd) cmd.value = bridgeSetupCommand();
+}
+
+/** The bridge's one-line install, for this copy of the extension and its app. */
+function bridgeSetupCommand() {
+  const app = String(state.settings?.appUrl || DEFAULT_APP_URL).replace(/\/$/, "");
+  return `curl -fsSL ${app}/tailr-mcp.mjs -o tailr-mcp.mjs && node tailr-mcp.mjs install --extension-id=${chrome.runtime.id}`;
+}
+
+async function setAiAppSites(change) {
+  const { mcpAllowedSites } = await chrome.storage.local.get("mcpAllowedSites");
+  const next = change(Array.isArray(mcpAllowedSites) ? mcpAllowedSites : []);
+  await chrome.storage.local.set({ mcpAllowedSites: [...new Set(next)].sort() });
+  await renderAiAppSites();
+}
+
+async function toggleThisSiteForAiApps() {
+  const host = pageHost();
+  if (!host) return;
+  let added = false;
+  await setAiAppSites((sites) => {
+    added = !sites.includes(host);
+    return added ? [...sites, host] : sites.filter((s) => s !== host);
+  });
+  toast(added ? `AI apps can use ${host}` : `Removed ${host}`);
+}
+
+async function handleAiAppSiteClick(e) {
+  const site = e.target.closest("[data-remove-site]")?.dataset.removeSite;
+  if (!site) return;
+  await setAiAppSites((sites) => sites.filter((s) => s !== site));
+  toast(`Removed ${site}`);
 }
 
 function openAppPath(path) {
@@ -1020,6 +1179,85 @@ function renderProfile() {
     section("Projects", (p.projects || []).map((x) => entry(x.name, [x.role, (x.tech || []).join(", "), formatYears(x.start, x.end)], x.bullets)).join("")) +
     section("Education", (p.education || []).map((e) => entry(e.school, [e.degree, formatYears(e.start, e.end)], e.details)).join("")) +
     section("Skills", skillsHtml);
+}
+
+// ─── Saved answers ────────────────────────────────────────────────────────────
+
+/** Every saved answer autofill can use, newest first, each editable in place. */
+function renderSavedAnswers() {
+  const box = $("saved-answers");
+  if (!box) return;
+  const docs = [...(state.settings.applicationAnswerDocs || [])]
+    .filter((d) => d.templateAnswer?.trim())
+    .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+  setText("saved-answers-count", docs.length ? String(docs.length) : "");
+  if (!docs.length) {
+    box.innerHTML = `<div class="rows-empty">No saved answers yet. Answers you save while filling a form appear here.</div>`;
+    return;
+  }
+  box.innerHTML = docs.map((d) => {
+    const editing = state.editingAnswer === d.id;
+    const question = d.question || d.title || "Untitled question";
+    return `
+      <div class="saved-answer" data-id="${esc(d.id)}">
+        <div class="row">
+          <div class="row-text">
+            <div class="row-label wrap">${esc(question)}</div>
+            ${editing ? "" : `<div class="row-value wrap">${esc(d.templateAnswer)}</div>`}
+            ${d.source ? `<div class="row-source">${esc(d.source)}</div>` : ""}
+          </div>
+          <button class="btn btn-quiet btn-sm" type="button" data-act="${editing ? "cancel" : "edit"}">${editing ? "Cancel" : "Edit"}</button>
+        </div>
+        ${editing ? `
+        <div class="drawer">
+          <textarea class="input" rows="3" aria-label="Answer to ${esc(question)}">${esc(d.templateAnswer)}</textarea>
+          <div class="actions">
+            <button class="btn btn-quiet btn-sm danger" type="button" data-act="delete">Delete</button>
+            <button class="btn btn-primary btn-sm" type="button" data-act="save">Save</button>
+          </div>
+        </div>` : ""}
+      </div>`;
+  }).join("");
+}
+
+async function handleSavedAnswerClick(event) {
+  const btn = event.target.closest("[data-act]");
+  const item = btn?.closest(".saved-answer");
+  if (!item) return;
+  const doc = state.settings.applicationAnswerDocs.find((d) => d.id === item.dataset.id);
+  if (!doc) return;
+  const act = btn.dataset.act;
+  if (act === "edit" || act === "cancel") {
+    state.editingAnswer = act === "edit" ? doc.id : null;
+    renderSavedAnswers();
+    if (act === "edit") document.querySelector(`.saved-answer[data-id="${CSS.escape(doc.id)}"] textarea`)?.focus();
+    return;
+  }
+  if (act === "delete") {
+    state.editingAnswer = null;
+    await deleteSavedAnswer(doc, btn);
+    return;
+  }
+  if (act === "save") {
+    const text = item.querySelector("textarea")?.value.trim() || "";
+    if (!text) {
+      item.querySelector("textarea")?.focus();
+      return;
+    }
+    clearMessages();
+    btn.disabled = true;
+    btn.textContent = "Saving…";
+    const error = await editSavedAnswers([{ type: "upsert", id: doc.id, question: doc.question, templateAnswer: text, source: doc.source }]);
+    if (error) {
+      btn.disabled = false;
+      btn.textContent = "Save";
+      showError(`The answer wasn't saved: ${error}`);
+      return;
+    }
+    state.editingAnswer = null;
+    renderSavedAnswers();
+    toast("Saved");
+  }
 }
 
 function formatYears(start, end) {

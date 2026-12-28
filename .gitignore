@@ -59,3 +59,4 @@ next-env.d.ts
 
 # packaged Chrome extension (npm run package:extension)
 /dist/
+public/tailr-mcp.mjs

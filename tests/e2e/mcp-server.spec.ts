@@ -162,7 +162,8 @@ test("OAuth: registration, consent, PKCE, single-use codes, rotation, disconnect
   expect((await api.delete(`/api/mcp/tokens/${app.id}`, { headers: { origin: baseURL } })).ok()).toBe(true);
   expect((await rpc(rotated.access_token, "tools/list")).status).toBe(401);
 
-  const unregistered = await api.get(`/oauth/authorize?${new URLSearchParams({ ...Object.fromEntries(query), redirect_uri: "https://evil.example/cb" })}`, { maxRedirects: 0 });
+  const unregistered = await api.get(`/oauth/authorize?${new URLSearchParams({ ...Object.fromEntries(query), redirect_uri: "https://evil.example/cb" })}`);
+  expect(unregistered.url()).toMatch(/\/oauth\/consent\?/);
   expect(unregistered.status()).toBe(200);
   expect(await unregistered.text()).toContain("redirect address it didn");
 });

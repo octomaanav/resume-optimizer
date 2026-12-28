@@ -199,3 +199,12 @@ export const AI_PROVIDER_GROUPS: { id: AiProviderGroup; label: string }[] = [
 export function isAiProviderId(value: unknown): value is AiProviderId {
   return typeof value === "string" && (AI_PROVIDER_IDS as readonly string[]).includes(value);
 }
+
+/**
+ * What a user sees when the chosen provider has no key: where to add it, in
+ * the app's words. (Whoever runs the server can also set the provider's env
+ * key; .env.example says so.)
+ */
+export function missingKeyMessage(label: string): string {
+  return `No ${label} API key yet. Add your key in TailR → Settings → AI provider, or pick another provider there.`;
+}

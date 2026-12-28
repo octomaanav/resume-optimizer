@@ -5,7 +5,7 @@
  *  - metadata:      /.well-known/oauth-authorization-server (RFC 8414) and
  *                   /.well-known/oauth-protected-resource (RFC 9728)
  *  - registration:  POST /api/oauth/register (RFC 7591, public clients only)
- *  - authorize:     /oauth/authorize, a consent page for the signed-in user
+ *  - authorize:     /oauth/authorize (HTTP redirects), then the consent page /oauth/consent
  *  - token:         POST /api/oauth/token (authorization_code with PKCE S256,
  *                   refresh_token with rotation)
  *  - revoke:        POST /api/oauth/revoke (RFC 7009)

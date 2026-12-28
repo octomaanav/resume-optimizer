@@ -188,6 +188,13 @@ Next.js 16 App Router application (React 19, Tailwind CSS v4) for creating and A
   keep it in step with what the extension stores and sends.
 - Autofill never calls AI. `sidebar/answer-match.js` picks a stored answer
   (profile, saved Q&A, self-ID settings) or returns null, and null means skip.
+  `TailrAnswers.explain()` also says where the answer came from; the sidebar
+  shows that under each filled field, and a saved answer can be edited or
+  deleted there or in Profile → Saved answers. Those edits go to the app via
+  `EDIT_SAVED_ANSWERS` (`editSavedAnswers()` in background.js), which reads the
+  app's current list, applies the change and returns the list that replaces
+  the sidebar's copy. Browser-storage workspaces need an app tab, so
+  `withAppTab()` opens one in the background when none is open and closes it.
   `content.js` finds questions once in `collectQuestions()` and scores options
   only in `optionScore()`; fix matching there rather than per job board.
 - Autofill attaches the primary résumé (`settings.primaryResumeId`, set on the
@@ -201,10 +208,14 @@ Next.js 16 App Router application (React 19, Tailwind CSS v4) for creating and A
   `auto: true`): one entry per profile job, newest first, found by field labels
   (company/title) or Workday ids, dates in whatever shape the form wants
   (`fillGenericDate()`), "current"/"most recent" boxes ticked. In auto mode it
-  only clicks an Add button that says experience/work/employment. Workday's
+  only clicks an Add button that says experience/work/employment, or, when the
+  section is empty (fresh Workday page), the Add button of a section that holds
+  no other section's heading (`isOnlyWorkHistory()`). Workday's
   MM/YYYY date parts only take key presses, so `fillDateField()` types them
   (`typeKeys()`) and leaves the field only after the year, or Workday keeps an
-  "Invalid Date" error.
+  "Invalid Date" error. A phone box with its own country-code picker
+  (Workday's Country Phone Code, intl-tel-input) gets the number without the
+  "+1" (`phoneForNumberBox()`; digits only on Workday).
 - Then `fillProfileSections()` fills Education (school, degree via the
   dropdown, field of study and GPA split out of the profile's degree/details,
   years), Websites/Links (one entry per profile link; `linkFitsBox()` keeps
@@ -232,7 +243,7 @@ Next.js 16 App Router application (React 19, Tailwind CSS v4) for creating and A
   auth). Tokens: `app/lib/mcp/tokens.ts`, `api_tokens` table, SHA-256 hashes
   only. OAuth 2.1 for MCP clients: `app/lib/mcp/oauth.ts` (discovery via
   `next.config.ts` rewrites, `/api/oauth/{register,token,revoke,authorize}`,
-  consent page `app/oauth/authorize/page.tsx`). Settings UI:
+  `/oauth/authorize` sends real redirects (`app/oauth/authorize/route.ts`), consent page `app/oauth/consent/page.tsx`). Settings UI:
   `app/components/mcp-settings.tsx`. With cloud workspaces off, data tools
   return an explanation instead of data.
 - Local bridge: `mcp-bridge/tailr-mcp.mjs` (MCP over stdio, a Native
@@ -240,6 +251,17 @@ Next.js 16 App Router application (React 19, Tailwind CSS v4) for creating and A
   `chrome-extension/mcp-bridge.js`, which runs the browser tools (read page,
   autofill, fill, attach; never submit) and sends app tools to
   `/api/mcp/extension` with the browser workspace and the device AI keys.
+- Browser tools reach only job pages (`tabAllowed()` in mcp-bridge.js: job
+  board/ATS hosts, jobs/apply paths, ATS markup) plus sites the user allowed in
+  the sidebar (Settings → AI apps, `mcpAllowedSites` / `mcpAnyTab` in
+  `chrome.storage.local`); other tabs are never listed. App tools borrow one
+  background app tab for a burst of calls (`withAppTab()`, closed after
+  `APP_TAB_IDLE_MS`). `tailr_status` asks the extension (`app_status`) each time.
+- `npm run build` first runs `scripts/build-mcp-bridge.mjs`, which bundles the
+  bridge with its SDK into `public/tailr-mcp.mjs` (generated, not committed);
+  the app serves it at `/tailr-mcp.mjs` and the sidebar shows the one-line
+  install. Install copies a downloaded bridge into `~/.tailr` and writes
+  launchers there that find another Node 20+ if the recorded one disappears.
 - The "context + check" tools (`get_writing_context`, `check_answer`,
   `check_cover_letter`, `check_resume_bullets`) let the client's own model
   write; the checks are `checkAnswerDraft()` etc. in `ai-generate.ts`, the

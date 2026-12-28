@@ -57,7 +57,7 @@ test("Missing keys, rejected keys and empty answers come back as clear errors", 
   try {
     const missing = await generateOpenAiCompatibleJson(req({}), "mistral", "x");
     expect((missing as Response).status).toBe(401);
-    expect(await (missing as Response).text()).toContain("MISTRAL_API_KEY");
+    expect(await (missing as Response).text()).toMatch(/No Mistral.*API key yet.*Settings → AI provider/);
   } finally { if (saved !== undefined) process.env.MISTRAL_API_KEY = saved; }
 
   const rejected = await withFetch(async () => Response.json({ error: { message: "bad key test-only-secret" } }, { status: 401 }),

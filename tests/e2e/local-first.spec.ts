@@ -93,6 +93,23 @@ test('extension explicitly syncs the app’s IndexedDB and saves Q&A locally',as
       return chrome.runtime.sendMessage({type:'SAVE_QA_TEMPLATES',payload:{appUrl:origin,applicationAnswerDocs:[{id:'local-extension-answer',title:'Local extension question',question:'Why this team?',templateAnswer:'I build useful tools.',createdAt:now,updatedAt:now}]}});
     },{origin:baseURL,now});expect(saved.error).toBeUndefined();
     await app.goto(`${baseURL}/application-questions`);await expect(app.getByText('Local extension question',{exact:true})).toBeVisible();
+    // Editing from the sidebar with no app tab open opens one in the background, saves, and closes it.
+    await app.close();
+    const edited=await sidebar.evaluate(async origin=>{
+      const chrome=(globalThis as unknown as {chrome:{runtime:{sendMessage(m:object):Promise<{error?:string;applicationAnswerDocs?:{id:string;templateAnswer:string}[]}>}}}).chrome;
+      return chrome.runtime.sendMessage({type:'EDIT_SAVED_ANSWERS',payload:{appUrl:origin,ops:[{type:'upsert',id:'local-extension-answer',question:'Why this team?',templateAnswer:'Edited in the sidebar.'},{type:'upsert',question:'Expected salary',templateAnswer:'90,000 USD'}]}});
+    },baseURL);
+    expect(edited.error).toBeUndefined();
+    expect(edited.applicationAnswerDocs?.map(d=>d.templateAnswer)).toEqual(['Edited in the sidebar.','90,000 USD']);
+    expect(c.pages().filter(p=>p.url().startsWith(baseURL))).toHaveLength(0);
+    const check=await c.newPage();await check.goto(`${baseURL}/application-questions`);
+    await expect(check.getByText('Expected salary').first()).toBeVisible();
+    const stored=await check.evaluate(async id=>{
+      const db=await new Promise<IDBDatabase>((resolve,reject)=>{const r=indexedDB.open('resume-optimizer-private',1);r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error);});
+      const snap=await new Promise<{workspace:{applicationAnswerDocs:{templateAnswer:string}[]}}>((resolve)=>{const g=db.transaction('workspaces').objectStore('workspaces').get(id);g.onsuccess=()=>resolve(g.result);});
+      db.close();return snap.workspace.applicationAnswerDocs.map(d=>d.templateAnswer);
+    },owner);
+    expect(stored).toEqual(['Edited in the sidebar.','90,000 USD']);
   }finally{await c.close();}
 });
 

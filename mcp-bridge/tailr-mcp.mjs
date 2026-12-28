@@ -26,6 +26,8 @@ import { fileURLToPath } from "node:url";
 const HOST_NAME = "com.tailr.bridge";
 const VERSION = "1.0.0";
 const SCRIPT = fileURLToPath(import.meta.url);
+/** True in the single-file download (scripts/build-mcp-bridge.mjs), which carries its own MCP SDK. */
+const BUNDLED = typeof __TAILR_BUNDLED__ !== "undefined"
 // Overridable for tests and unusual setups (a Unix socket path must stay under ~100 characters).
 const HOME_DIR = process.env.TAILR_HOME || path.join(os.homedir(), ".tailr");
 const SECRET_FILE = path.join(HOME_DIR, "bridge.secret");
@@ -146,7 +148,7 @@ function runNativeHost() {
         sendLine(socket, { type: "status", extensionConnected: extension.connected, extensionVersion: extension.version, hostVersion: VERSION });
         return;
       }
-      if (message.id === undefined || !["list", "call"].includes(message.type)) return;
+      if (message.id === undefined || !["list", "call", "app_status"].includes(message.type)) return;
       const key = `${no}:${message.id}`;
       pending.set(key, { socket, id: message.id });
       const sent = toChrome({ id: key, type: message.type, name: message.name, args: message.args });
@@ -366,9 +368,15 @@ async function runMcpServer() {
   server.setRequestHandler(CallToolRequestSchema, async (req) => {
     const { name, arguments: args = {} } = req.params;
     if (name === STATUS_TOOL.name) {
-      const lines = host.ready && host.extensionConnected
-        ? ["Connected to TailR in Chrome.", appError ? `But the TailR app isn't available: ${appError}` : "The TailR app is reachable."]
-        : [NOT_CONNECTED];
+      if (!host.ready) await host.connect();
+      if (!host.ready || !host.extensionConnected) return { content: [{ type: "text", text: NOT_CONNECTED }] };
+      // Ask now: a sign-out or a sleeping server since the last tool list must show here.
+      // An older extension doesn't know app_status: fall back to what the last tool list said.
+      const live = await host.request("app_status", {}, LIST_TIMEOUT_MS)
+        .catch((e) => (/Unknown request/.test(e.message) ? { appError } : { appError: e.message }));
+      const problem = live.appError || "";
+      const ok = live.appUrl ? `Signed in to TailR at ${live.appUrl}.` : "The TailR app is reachable.";
+      const lines = ["Connected to TailR in Chrome.", problem ? `But the TailR app isn't available: ${problem}` : ok];
       return { content: [{ type: "text", text: lines.join(" ") }] };
     }
     if (!host.ready) await host.connect();
@@ -380,7 +388,10 @@ async function runMcpServer() {
     }
   });
 
-  await server.connect(new StdioServerTransport());
+  const transport = new StdioServerTransport();
+  await server.connect(transport);
+  // The AI app closed the pipe (quit, or removed the server): stop, or the reconnect timer keeps this running.
+  process.stdin.on("end", () => { host.close(); process.exit(0); });
   void keepConnected();
 }
 
@@ -422,6 +433,44 @@ function flagValue(name) {
   return arg ? arg.slice(name.length + 3) : "";
 }
 
+/**
+ * Launchers in ~/.tailr for Chrome (the native host) and for AI apps (the MCP
+ * server). Neither starts with your shell's PATH, so the launcher names the
+ * node that ran install, and if that one is gone (an nvm or Homebrew upgrade)
+ * it looks for another node 20+ instead of breaking.
+ */
+function writeLaunchers(script) {
+  if (process.platform === "win32") {
+    const body = (extra) => `@echo off\r\nset "NODE=${process.execPath}"\r\nif not exist "%NODE%" set "NODE=node"\r\n"%NODE%" "${script}"${extra} %*\r\n`;
+    const nativeHost = path.join(HOME_DIR, "native-host.cmd");
+    const server = path.join(HOME_DIR, "tailr-mcp.cmd");
+    fs.writeFileSync(nativeHost, body(" --native-host"));
+    fs.writeFileSync(server, body(""));
+    return { nativeHost, command: server, args: [] };
+  }
+  const q = (s) => `'${String(s).replace(/'/g, "'\\''")}'`;
+  const body = (extra) => `#!/bin/sh
+# Written by tailr-mcp install. Runs ${script}
+NODE=${q(process.execPath)}
+if [ ! -x "$NODE" ]; then
+  NODE=""
+  PATH="$PATH:/opt/homebrew/bin:/usr/local/bin:/usr/bin:$HOME/.volta/bin:$HOME/.local/bin"
+  for n in "$(command -v node 2>/dev/null)" "$HOME"/.nvm/versions/node/v*/bin/node "$HOME"/.fnm/node-versions/*/installation/bin/node; do
+    if [ -x "$n" ] && "$n" -e 'process.exit(Number(process.versions.node.split(".")[0]) >= 20 ? 0 : 1)' 2>/dev/null; then NODE="$n"; fi
+  done
+  if [ -z "$NODE" ]; then echo "tailr-mcp: Node.js 20 or newer not found. Install it, then run install again." >&2; exit 1; fi
+fi
+exec "$NODE" ${q(script)}${extra} "$@"
+`;
+  const nativeHost = path.join(HOME_DIR, "native-host");
+  const server = path.join(HOME_DIR, "tailr-mcp");
+  fs.writeFileSync(nativeHost, body(" --native-host"), { mode: 0o755 });
+  fs.writeFileSync(server, body(""), { mode: 0o755 });
+  fs.chmodSync(nativeHost, 0o755);
+  fs.chmodSync(server, 0o755);
+  return { nativeHost, command: server, args: [] };
+}
+
 function install() {
   const ids = flagValue("extension-id").split(",").map((s) => s.trim()).filter(Boolean);
   if (!ids.length || ids.some((id) => !/^[a-p]{32}$/.test(id))) {
@@ -432,15 +481,19 @@ function install() {
   ensureHomeDir();
   readSecret({ create: true });
 
-  // Chrome starts the host without your shell's PATH, so the launcher names node by its full path.
-  const launcher = process.platform === "win32" ? path.join(HOME_DIR, "native-host.cmd") : path.join(HOME_DIR, "native-host");
-  if (process.platform === "win32") fs.writeFileSync(launcher, `@echo off\r\n"${process.execPath}" "${SCRIPT}" --native-host %*\r\n`);
-  else fs.writeFileSync(launcher, `#!/bin/sh\nexec "${process.execPath}" "${SCRIPT}" --native-host "$@"\n`, { mode: 0o755 });
-
+  // The bridge's own copy: the downloaded single file moves into ~/.tailr, so
+  // deleting the download doesn't break it. A repository checkout runs in place
+  // (it needs the repository's node_modules).
+  let script = SCRIPT;
+  if (BUNDLED && path.dirname(SCRIPT) !== HOME_DIR) {
+    script = path.join(HOME_DIR, "tailr-mcp.mjs");
+    fs.copyFileSync(SCRIPT, script);
+  }
+  const run = writeLaunchers(script);
   const manifest = {
     name: HOST_NAME,
     description: "TailR MCP bridge",
-    path: launcher,
+    path: run.nativeHost,
     type: "stdio",
     allowed_origins: ids.map((id) => `chrome-extension://${id}/`),
   };
@@ -470,7 +523,7 @@ function install() {
     process.exit(1);
   }
 
-  const config = JSON.stringify({ mcpServers: { tailr: { command: process.execPath, args: [SCRIPT] } } }, null, 2);
+  const config = JSON.stringify({ mcpServers: { tailr: { command: run.command, args: run.args } } }, null, 2);
   console.log(`Registered the TailR bridge with: ${installed.join(", ")}.
 
 Next:
@@ -478,12 +531,12 @@ Next:
  2. Add the bridge to your AI app:
 
     Claude Code:
-      claude mcp add tailr -- "${process.execPath}" "${SCRIPT}"
+      claude mcp add tailr -- ${[run.command, ...run.args].map((a) => `"${a}"`).join(" ")}
 
     Claude Desktop (claude_desktop_config.json), Cursor (~/.cursor/mcp.json) and most other apps:
 ${config.replace(/^/gm, "      ")}
 
- 3. Check it:  node "${SCRIPT}" status
+ 3. Check it:  ${[run.command, ...run.args].map((a) => `"${a}"`).join(" ")} status
 `);
 }
 
@@ -500,7 +553,7 @@ function uninstall() {
   } else {
     for (const [, dir] of browserDirs()) fs.rmSync(path.join(dir, "NativeMessagingHosts", `${HOST_NAME}.json`), { force: true });
   }
-  for (const file of ["native-host", "native-host.cmd", "bridge.secret", "tools-cache.json"]) fs.rmSync(path.join(HOME_DIR, file), { force: true });
+  for (const file of ["native-host", "native-host.cmd", "tailr-mcp", "tailr-mcp.cmd", "tailr-mcp.mjs", "bridge.secret", "tools-cache.json"]) fs.rmSync(path.join(HOME_DIR, file), { force: true });
   console.log("Removed the TailR bridge. Remove the tailr server from your AI app's MCP settings too.");
 }
 

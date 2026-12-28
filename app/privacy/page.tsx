@@ -104,7 +104,9 @@ export default function PrivacyPage() {
         <p>
           <strong>Optional local AI bridge.</strong> If you install the TailR MCP bridge on your computer, AI apps
           you run there (such as Claude Desktop or Cursor) can ask the extension to do the same things: read the
-          page in a tab, fill its form, attach your PDFs, and read or change your profile and saved answers. The
+          page in a tab, fill its form, attach your PDFs, and read or change your profile and saved answers. Only
+          job pages (job boards, application forms, pages with a jobs or apply address) and sites you allow in the
+          sidebar&apos;s Settings → AI apps are reachable this way; other tabs aren&apos;t shown to the AI app. The
           bridge talks to the extension through Chrome&apos;s native messaging, only on your computer; the
           extension still sends data only to the Tailr web app. Without the bridge installed, the extension never
           uses this permission. The AI app itself, and the model it uses, handle what they receive under their own

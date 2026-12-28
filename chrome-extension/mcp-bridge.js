@@ -59,6 +59,7 @@ async function onMessage(message) {
   const { id, type } = message;
   try {
     if (type === "list") reply(id, { result: await listTools() });
+    else if (type === "app_status") reply(id, { result: await appStatus() });
     else if (type === "call") reply(id, { result: await callTool(String(message.name || ""), message.args || {}) });
     else reply(id, { error: `Unknown request "${type}".` });
   } catch (e) {
@@ -80,23 +81,57 @@ async function appUrl() {
 }
 
 const APP_TAB_LOAD_MS = 60_000; // a sleeping free-tier server can take most of a minute
+const APP_TAB_IDLE_MS = 30_000; // an agent makes calls in bursts: keep the tab for the next one
 
-/** Runs `fn(tabId)` on a TailR tab, opening one in the background (and closing it after) when none is open. */
+/** The background TailR tab this bridge opened, kept briefly between calls. */
+let spareTab = null; // { id, origin, timer, users }
+
+function waitForLoad(tabId, origin) {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => { done(); reject(new BridgeError(`TailR at ${origin} didn't load. Check that it's running.`)); }, APP_TAB_LOAD_MS);
+    const listener = (id, info) => { if (id === tabId && info.status === "complete") { done(); resolve(); } };
+    const done = () => { clearTimeout(timer); chrome.tabs.onUpdated.removeListener(listener); };
+    chrome.tabs.onUpdated.addListener(listener);
+  });
+}
+
+function closeSpareTab() {
+  const tab = spareTab;
+  spareTab = null;
+  if (tab) chrome.tabs.remove(tab.id).catch(() => {});
+}
+
+/**
+ * Runs `fn(tabId)` on a TailR tab. Uses one the user has open; otherwise opens
+ * one in the background, reuses it for calls that follow within
+ * APP_TAB_IDLE_MS, then closes it.
+ */
 async function withAppTab(base, fn) {
   const origin = new URL(base).origin;
-  const [open] = await chrome.tabs.query({ url: `${origin}/*` });
-  if (open) return fn(open.id);
-  const tab = await chrome.tabs.create({ url: `${origin}/application-questions`, active: false });
+  const userTabs = await chrome.tabs.query({ url: `${origin}/*` });
+  const own = userTabs.find((t) => t.id !== spareTab?.id);
+  if (own) return fn(own.id);
+
+  if (spareTab && (spareTab.origin !== origin || !(await chrome.tabs.get(spareTab.id).catch(() => null)))) {
+    clearTimeout(spareTab.timer);
+    closeSpareTab();
+  }
+  if (!spareTab) {
+    const tab = await chrome.tabs.create({ url: `${origin}/application-questions`, active: false });
+    spareTab = { id: tab.id, origin, timer: null, users: 0, loaded: waitForLoad(tab.id, origin) };
+  }
+  const tab = spareTab;
+  clearTimeout(tab.timer);
+  tab.users++;
   try {
-    await new Promise((resolve, reject) => {
-      const timer = setTimeout(() => { done(); reject(new BridgeError(`TailR at ${origin} didn't load. Check that it's running.`)); }, APP_TAB_LOAD_MS);
-      const listener = (id, info) => { if (id === tab.id && info.status === "complete") { done(); resolve(); } };
-      const done = () => { clearTimeout(timer); chrome.tabs.onUpdated.removeListener(listener); };
-      chrome.tabs.onUpdated.addListener(listener);
-    });
+    await tab.loaded;
     return await fn(tab.id);
+  } catch (e) {
+    if (e instanceof BridgeError && spareTab === tab) { clearTimeout(tab.timer); closeSpareTab(); }
+    throw e;
   } finally {
-    chrome.tabs.remove(tab.id).catch(() => {});
+    tab.users--;
+    if (spareTab === tab && tab.users === 0) tab.timer = setTimeout(closeSpareTab, APP_TAB_IDLE_MS);
   }
 }
 
@@ -224,12 +259,66 @@ async function answerContext() {
 
 /* ── Tabs and pages ─────────────────────────────────────────────────────── */
 
+/*
+ * Which tabs AI apps may read and type into. A job page is written by a
+ * stranger and can tell the AI app to "read the user's other tabs"; so the
+ * browser tools only reach job pages (a job board or ATS address, a jobs or
+ * apply path, or ATS markup), sites the user allowed in the sidebar
+ * (Settings → AI apps), or every tab if the user turned that on.
+ */
+const JOB_HOSTS = [
+  /(^|\.)greenhouse\.io$/i, /(^|\.)lever\.co$/i, /(^|\.)myworkdayjobs\.com$/i, /(^|\.)myworkdaysite\.com$/i,
+  /(^|\.)workday\.com$/i, /(^|\.)ashbyhq\.com$/i, /(^|\.)workable\.com$/i, /(^|\.)smartrecruiters\.com$/i,
+  /(^|\.)icims\.com$/i, /(^|\.)recruitee\.com$/i, /(^|\.)jobvite\.com$/i, /(^|\.)bamboohr\.com$/i,
+  /(^|\.)taleo\.net$/i, /(^|\.)oraclecloud\.com$/i, /(^|\.)successfactors\.(com|eu)$/i, /(^|\.)breezy\.hr$/i,
+  /(^|\.)teamtailor\.com$/i, /(^|\.)pinpointhq\.com$/i, /(^|\.)rippling\.com$/i, /(^|\.)jazzhr\.com$/i,
+  /(^|\.)applytojob\.com$/i, /(^|\.)wellfound\.com$/i, /(^|\.)dover\.com$/i, /(^|\.)gem\.com$/i,
+];
+const JOB_PATHS = [/\/apply(\/|$)/i, /\/applications?(\/|$)/i, /\/jobs?(\/|$)/i, /\/careers?(\/|$)/i, /\/positions?\//i, /\/openings?\//i, /\/job-?postings?\//i, /\/vacanc(y|ies)\//i];
+const ATS_MARKUP = [
+  "#application_form", "#application_questions", "iframe[src*='greenhouse.io']", "iframe[src*='lever.co']", "iframe[src*='ashbyhq.com']",
+  ".posting-form", "[data-automation-id='jobApplicationForm']", "[class*='ashby-application']", "form[action*='workable']",
+  "[data-test='job-application-form']", "form[id*='icims']",
+];
+
+async function tabPolicy() {
+  const { mcpAllowedSites, mcpAnyTab } = await chrome.storage.local.get(["mcpAllowedSites", "mcpAnyTab"]);
+  return { any: mcpAnyTab === true, sites: new Set(Array.isArray(mcpAllowedSites) ? mcpAllowedSites : []) };
+}
+
+/** By address alone: a job board or ATS, a jobs/apply path, or a site the user allowed. */
+function addressAllowed(url, policy) {
+  let u;
+  try { u = new URL(url); } catch { return false; }
+  if (!/^https?:$/.test(u.protocol)) return false;
+  return policy.any || policy.sites.has(u.hostname) || JOB_HOSTS.some((re) => re.test(u.hostname)) || JOB_PATHS.some((re) => re.test(u.pathname));
+}
+
+/** A career page on the company's own address that embeds an ATS form. Reads one yes/no from the page, nothing else. */
+async function hasAtsMarkup(tabId) {
+  const results = await chrome.scripting.executeScript({
+    target: { tabId, allFrames: true },
+    args: [ATS_MARKUP],
+    func: (selectors) => selectors.some((sel) => { try { return Boolean(document.querySelector(sel)); } catch { return false; } }),
+  }).catch(() => []);
+  return results.some((r) => r.result === true);
+}
+
+async function tabAllowed(tab, policy) {
+  return addressAllowed(tab.url || "", policy) || (/^https?:/.test(tab.url || "") && (await hasAtsMarkup(tab.id)));
+}
+
+const hostOf = (url) => { try { return new URL(url).hostname; } catch { return url || "no address"; } };
+
 async function targetTab(tabId) {
   let tab;
   if (Number.isInteger(tabId)) tab = await chrome.tabs.get(tabId).catch(() => null);
   else [tab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
   if (!tab?.id) throw new BridgeError(Number.isInteger(tabId) ? `No tab ${tabId}. Call list_browser_tabs.` : "No active tab. Open the job page in Chrome.");
   if (!/^https?:/.test(tab.url || "")) throw new BridgeError(`Tab ${tab.id} isn't a web page (${tab.url || "no address"}).`);
+  if (!(await tabAllowed(tab, await tabPolicy()))) {
+    throw new BridgeError(`Tab ${tab.id} (${hostOf(tab.url)}) doesn't look like a job page, so TailR won't let AI apps read or fill it. If it is one, the user can open the TailR sidebar on that tab and choose Settings → AI apps → Allow this site.`);
+  }
   // Pages open since before the extension loaded have no content script yet.
   await chrome.scripting.executeScript({ target: { tabId: tab.id, allFrames: true }, files: ["content.js"] }).catch(() => {});
   return tab;
@@ -314,12 +403,16 @@ const BROWSER_TOOLS = [
   {
     name: "list_browser_tabs",
     title: "List browser tabs",
-    description: "Open web pages in Chrome (id, title, address, which is active). Use the id with the other browser tools.",
+    description: "Job pages open in Chrome (id, title, address, which is active). Use the id with the other browser tools. Only job pages and sites the user allowed are listed; other tabs are counted, never shown.",
     inputSchema: obj(),
     annotations: { readOnlyHint: true, openWorldHint: false },
     run: async () => {
-      const tabs = await chrome.tabs.query({});
-      return tabs.filter((t) => /^https?:/.test(t.url || "")).slice(0, 60).map((t) => ({ tabId: t.id, title: t.title, url: t.url, active: t.active }));
+      const policy = await tabPolicy();
+      const web = (await chrome.tabs.query({})).filter((t) => /^https?:/.test(t.url || ""));
+      const allowed = await Promise.all(web.map((t) => tabAllowed(t, policy)));
+      const tabs = web.filter((_, i) => allowed[i]).slice(0, 60).map((t) => ({ tabId: t.id, title: t.title, url: t.url, active: t.active }));
+      const hidden = web.length - allowed.filter(Boolean).length;
+      return { tabs, ...(hidden ? { otherTabs: hidden, note: "Tabs that aren't job pages are hidden. If a job page is missing, the user can open the TailR sidebar on it and choose Settings → AI apps → Allow this site." } : {}) };
     },
   },
   {
@@ -466,6 +559,21 @@ async function appManifest() {
   const body = await res.json();
   manifestCache = { at: Date.now(), appUrl: base, tools: body.tools || [], instructions: body.instructions || "" };
   return manifestCache;
+}
+
+/** Checked fresh each time: whether the app answers and this browser is signed in to it. */
+async function appStatus() {
+  const base = await appUrl();
+  let session;
+  try {
+    const res = await fetch(`${base}/api/auth/session`, { credentials: "include", cache: "no-store" });
+    if (!res.ok) return { appUrl: base, appError: `TailR at ${base} returned ${res.status}.` };
+    session = await res.json().catch(() => ({}));
+  } catch {
+    return { appUrl: base, appError: `TailR at ${base} isn't reachable. Check that it's running (a free server can take a minute to wake up).` };
+  }
+  if (!session?.user?.id) return { appUrl: base, appError: `Not signed in. Sign in to TailR at ${base} in Chrome.` };
+  return { appUrl: base, signedIn: true };
 }
 
 async function listTools() {

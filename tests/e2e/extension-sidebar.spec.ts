@@ -54,7 +54,8 @@ async function launch(opts: { appUp?: boolean; colorScheme?: "light" | "dark" } 
       if (route.request().method() === "PUT") workspace.docs = route.request().postDataJSON().applicationAnswerDocs;
       return route.fulfill({ json: { workspace: { settings: { aiProvider: "groq", aiPrompts: SYNCED_PROMPTS }, applicationAnswerDocs: workspace.docs } } });
     }
-    if (url.includes("/api/ai/")) aiCalls++;
+    // Generation only; the Ollama warm-up ping (ollama-health) writes nothing.
+    if (url.includes("/api/ai/") && !url.includes("/ollama-health")) aiCalls++;
     return route.fulfill({ status: 503, body: "AI provider is not configured" });
   });
   await worker.evaluate((appUrl) => (globalThis as any).chrome.storage.local.set({ appUrl }), APP); // eslint-disable-line @typescript-eslint/no-explicit-any
@@ -148,6 +149,52 @@ test("autofill fills stored answers, skips the rest without AI, and saves answer
     await expectSoon(page.locator("#notice")).toHaveValue("Two weeks");
     await expectSoon(panel.locator("#af-autofill-status-title")).toHaveText("5 filled, 1 to answer");
     expect(session.workspace.docs.map((d) => d.templateAnswer)).toEqual(["Kept", "Two weeks"]);
+  } finally { await session.context.close(); }
+});
+
+test("a filled answer says where it came from, and saved answers can be edited or deleted from the sidebar", async () => {
+  const session = await launch();
+  try {
+    session.workspace.docs = [
+      { id: "pay-1", question: "Expected salary", title: "Expected salary", templateAnswer: "76000", source: "", createdAt: 1, updatedAt: 1 },
+      { id: "other-1", question: "Other question", title: "Other", templateAnswer: "Kept", source: "", createdAt: 1, updatedAt: 2 },
+    ];
+    const payForm = `<!doctype html><meta charset="utf-8"><title>Apply</title><form onsubmit="event.preventDefault()">
+      <label for="email">Email</label><input id="email">
+      <label for="pay">What are your salary expectations? Please include the amount and currency:</label><input id="pay"></form>`;
+    const { page, panel } = await openOn(session, `${SITE}/jobs/2/apply`, payForm);
+    await panel.locator("#btn-hero-autofill").click();
+    await expectSoon(page.locator("#pay")).toHaveValue("76000");
+
+    const pay = panel.locator(".field-item").filter({ hasText: "salary expectations" });
+    await expectSoon(pay.locator(".row-source")).toHaveText("Saved answer to “Expected salary”");
+    await expectSoon(panel.locator(".field-item").filter({ hasText: "Email" }).locator(".row-source")).toHaveText("From your profile");
+
+    await shot(page, "answer-sources");
+    // Editing changes the saved answer it came from, in the app, and refills the field.
+    await pay.getByRole("button", { name: "Edit" }).click();
+    await shot(page, "answer-edit");
+    await pay.locator("textarea").fill("90,000 USD");
+    await pay.getByRole("button", { name: "Save and fill" }).click();
+    await expectSoon(page.locator("#pay")).toHaveValue("90,000 USD");
+    await expect.poll(() => session.workspace.docs.map((d) => `${d.id}=${d.templateAnswer}`)).toEqual(["pay-1=90,000 USD", "other-1=Kept"]);
+
+    // The Profile tab lists every saved answer; edits and deletes go to the app.
+    await panel.locator("#tab-profile").click();
+    await expectSoon(panel.locator("#saved-answers-count")).toHaveText("2");
+    const other = panel.locator(".saved-answer").filter({ hasText: "Other question" });
+    await other.getByRole("button", { name: "Edit" }).click();
+    await other.locator("textarea").fill("Changed");
+    await other.getByRole("button", { name: "Save" }).click();
+    await expect.poll(() => session.workspace.docs.find((d) => d.id === "other-1")?.templateAnswer).toBe("Changed");
+    await shot(page, "saved-answers");
+
+    const payRow = panel.locator(".saved-answer").filter({ hasText: "Expected salary" });
+    await payRow.getByRole("button", { name: "Edit" }).click();
+    await payRow.getByRole("button", { name: "Delete" }).click();
+    await expect.poll(() => session.workspace.docs.map((d) => d.id)).toEqual(["other-1"]);
+    await expectSoon(panel.locator("#saved-answers-count")).toHaveText("1");
+    await expectSoon(panel.locator("#af-error")).toBeHidden();
   } finally { await session.context.close(); }
 });
 
@@ -292,6 +339,29 @@ test("work experience fills the blank entry first and never duplicates", async (
       expect(await companies()).toEqual(expected);
     }
     expect(await page.evaluate(() => (window as unknown as { submitted?: boolean }).submitted)).toBeUndefined();
+  } finally { await session.context.close(); }
+});
+
+test("autofill adds the first job on Workday's empty Work Experience section, and never clicks Education's Add", async () => {
+  const session = await launch();
+  try {
+    // A fresh Workday "My Experience" page: each section has only a heading and an Add button.
+    const html = `<!doctype html><meta charset="utf-8"><title>My Experience</title><form onsubmit="event.preventDefault()">
+      <div role="group" aria-labelledby="we-h"><h3 id="we-h">Work Experience</h3><div id="we-list"></div>
+        <button type="button" data-automation-id="add-button" id="we-add">Add</button></div>
+      <div role="group" aria-labelledby="ed-h"><h3 id="ed-h">Education</h3><div id="ed-list"></div>
+        <button type="button" data-automation-id="add-button" id="ed-add">Add</button></div></form>
+      <script>let n = 0; window.eduAdds = 0;
+        document.querySelector('#we-add').onclick = () => { n++; document.querySelector('#we-list').insertAdjacentHTML('beforeend', '<div data-automation-id="workExperience-' + n + '"><label>Job Title<input data-automation-id="jobTitle"></label><label>Company<input data-automation-id="company"></label></div>'); document.querySelector('#we-add').textContent = 'Add Another'; };
+        // Education's own step may add its entry afterwards; work history must never click it.
+        document.querySelector('#ed-add').onclick = () => { if (n < ${profile.experience.length}) window.eduAdds++; };</script>`;
+    const { page, panel } = await openOn(session, `${SITE}/jobs/35/apply`, html);
+    await expectSoon(panel.locator("#btn-hero-autofill")).toBeEnabled();
+    await panel.locator("#btn-hero-autofill").click();
+    const expected = profile.experience.map((e: { company: string }) => e.company);
+    await expectSoon(page.locator('[data-automation-id="company"]')).toHaveCount(expected.length);
+    expect(await page.locator('[data-automation-id="company"]').evaluateAll((els) => els.map((e) => (e as HTMLInputElement).value))).toEqual(expected);
+    expect(await page.evaluate(() => (window as unknown as { eduAdds: number }).eduAdds)).toBe(0);
   } finally { await session.context.close(); }
 });
 
@@ -868,4 +938,30 @@ test("autofill fills work experience like an applicant would: one entry per job,
     await expectSoon(panel.locator("#btn-hero-autofill")).toBeEnabled();
     await expect(page.locator(".entry")).toHaveCount(3);
   } finally { await session.context.close(); }
+});
+
+test("Settings → AI apps: allow this site for AI apps, remove it, and copy the bridge setup", async () => {
+  const session = await launch();
+  const { page, panel } = await openOn(session, "https://careers.example.org/team", form);
+  await panel.locator("#btn-toggle-view").click();
+  await expect(panel.locator("#mcp-this-site")).toHaveText("This site: careers.example.org");
+  const allowed = () => session.worker.evaluate(async () => (await (globalThis as any).chrome.storage.local.get("mcpAllowedSites")).mcpAllowedSites); // eslint-disable-line @typescript-eslint/no-explicit-any
+
+  await panel.locator("#btn-mcp-allow").click();
+  await expect(panel.locator("#btn-mcp-allow")).toHaveText("Remove this site");
+  await expect(panel.locator("#mcp-sites")).toContainText("careers.example.org");
+  expect(await allowed()).toEqual(["careers.example.org"]);
+
+  await panel.locator("#mcp-sites [data-remove-site]").click();
+  await expect(panel.locator("#btn-mcp-allow")).toHaveText("Allow this site");
+  expect(await allowed()).toEqual([]);
+
+  await panel.locator("#mcp-any-tab").check();
+  expect(await session.worker.evaluate(async () => (await (globalThis as any).chrome.storage.local.get("mcpAnyTab")).mcpAnyTab)).toBe(true); // eslint-disable-line @typescript-eslint/no-explicit-any
+
+  await panel.locator(".bridge-setup summary").click();
+  const id = new URL(session.worker.url()).host;
+  await expect(panel.locator("#mcp-setup-cmd")).toHaveValue(`curl -fsSL ${APP}/tailr-mcp.mjs -o tailr-mcp.mjs && node tailr-mcp.mjs install --extension-id=${id}`);
+  await shot(page, "settings-ai-apps");
+  await session.context.close();
 });

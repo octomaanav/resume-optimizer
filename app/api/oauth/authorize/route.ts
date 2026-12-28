@@ -11,7 +11,7 @@ const page = (message: string, status: number) =>
 
 const goTo = (location: string) => new Response(null, { status: 303, headers: { Location: location, "Cache-Control": "no-store" } });
 
-/** The consent form's answer (app/oauth/authorize/page.tsx). */
+/** The consent form's answer (app/oauth/consent/page.tsx). */
 export async function POST(req: Request) {
   const origin = publicOrigin(req);
   // A form on another site can't approve on the user's behalf.

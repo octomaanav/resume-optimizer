@@ -2750,9 +2750,12 @@ function findWorkExperienceSection() {
 
   // 2. Heading-based: a short "Work experience" title, then the container that
   //    holds its fields: one with a company or job-title field.
-  const candidates = document.querySelectorAll(
-    "h1, h2, h3, h4, h5, h6, legend, [role='heading'], [data-automation-id$='Label'], [data-automation-id*='label'], div, span, p"
-  );
+  // Real headings first: an empty section's own box ("Work Experience Add")
+  // is short enough to look like a heading, and climbing from it reaches the form.
+  const candidates = [
+    ...document.querySelectorAll("h1, h2, h3, h4, h5, h6, legend, [role='heading'], [data-automation-id$='Label'], [data-automation-id*='label']"),
+    ...document.querySelectorAll("div, span, p"),
+  ];
   for (const h of candidates) {
     const text = (h.innerText || h.textContent || "").trim();
     if (text.length > 45 || !WORK_EXP_RE.test(text)) continue;
@@ -2770,6 +2773,17 @@ function findWorkExperienceSection() {
   }
   console.warn("[RO] no Work Experience section found");
   return null;
+}
+
+/**
+ * The section holds work history and nothing else: no other section's heading
+ * (Education, Skills, Websites…), so its Add button can only add a job.
+ */
+function isOnlyWorkHistory(section) {
+  const OTHER = /\b(?:education|school|skills?|websites?|links?|certifications?|languages?|references?|projects?)\b/i;
+  const headings = [...section.querySelectorAll("h1, h2, h3, h4, h5, h6, legend, [role='heading']")].filter(isVisible);
+  if (headings.some((h) => OTHER.test((h.innerText || h.textContent || "").trim()))) return false;
+  return Boolean(findAddButton(section, { quiet: true, experienceOnly: true }));
 }
 
 /** Find the "Add" button for a section (Workday: aria-label/text "Add ..."). */
@@ -2866,7 +2880,9 @@ async function fillWorkExperience(experiences, { auto = false } = {}) {
 
   const section = findWorkExperienceSection();
   if (!section) return { filled: 0, error: "Could not find a Work Experience section on this page." };
-  if (auto && !getExperiencePanels(section).length) return { filled: 0 };
+  // Workday's section starts empty, with only an Add button. In auto mode,
+  // add the first entry only when the section is clearly work history alone.
+  if (auto && !getExperiencePanels(section).length && !isOnlyWorkHistory(section)) return { filled: 0 };
 
   if (!auto) {
     section.scrollIntoView({ behavior: "smooth", block: "center" });
