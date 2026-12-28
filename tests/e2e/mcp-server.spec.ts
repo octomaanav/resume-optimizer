@@ -179,3 +179,19 @@ test("the extension's endpoint runs tools on a browser snapshot", async () => {
   expect(res.result.isError).toBeFalsy();
   expect(res.writes.applicationAnswerDocs).toHaveLength(1);
 });
+
+test("notes and job search on the extension's endpoint", async () => {
+  const post = async (name: string, args: Record<string, unknown>) => (await (await api.post("/api/mcp/extension", {
+    headers: { "x-tailr-extension": "1" },
+    data: { name, args, snapshot: { profile: { name: "Device Person" }, workspace: { settings: { skillsMd: "Python", groqApiKey: "secret" } } } },
+  })).json());
+  const appended = await post("update_notes", { note: "skillsMd", text: "Go: wrote a CLI." });
+  expect(appended.result.isError).toBeFalsy();
+  expect(appended.writes).toEqual({ notes: { skillsMd: "Python\n\nGo: wrote a CLI." } });
+  const read = JSON.parse((await post("get_notes", {})).result.content[0].text);
+  expect(read).toEqual({ skillsMd: "Python", personalContext: "" });
+
+  const bad = await post("find_jobs", { boards: ["not a board!", "ftp://x"] });
+  expect(bad.result.isError).toBe(true);
+  expect(bad.result.content[0].text).toContain("look like a job board");
+});

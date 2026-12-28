@@ -7,8 +7,10 @@
  * the user ran `tailr-mcp install`; without it, connecting fails quietly.
  *
  * Two kinds of tools:
- *  - browser tools, run here: read a job page, fill and attach on application
- *    forms. Nothing here submits a form or clicks Submit.
+ *  - browser tools, run here: open a job page, read it, fill and attach on
+ *    application forms, press Apply / Next. submit_application is the only
+ *    thing that presses Submit, and only after the user turned it on in the
+ *    sidebar (Settings → AI apps); every submission is logged here.
  *  - app tools (app/lib/mcp/tools.ts), run by the app at /api/mcp/extension
  *    with this browser's session, workspace and AI keys. Changes to a
  *    browser-stored workspace come back as `writes` and are saved here.
@@ -225,6 +227,10 @@ async function saveDeviceWrites(owner, writes) {
               if (!snapshot) { tx.abort(); return; }
               if (changes.profile) snapshot.profile = changes.profile;
               for (const key of ["resumes", "coverLetters", "applicationAnswerDocs"]) if (Array.isArray(changes[key])) snapshot.workspace[key] = changes[key];
+              // The two notes are the only settings a tool may change.
+              for (const key of ["skillsMd", "personalContext"]) {
+                if (typeof changes.notes?.[key] === "string") snapshot.workspace.settings = { ...snapshot.workspace.settings, [key]: changes.notes[key] };
+              }
               store.put(snapshot, expectedOwner);
             };
             tx.oncomplete = resolve;
@@ -325,6 +331,90 @@ async function targetTab(tabId) {
 }
 
 const relay = (tabId, payload) => deps.relayToOriginTab(payload, tabId);
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+/* Tabs this bridge opened (open_job_page, or a posting's Apply opening a new tab); only these can be closed. */
+async function openedTabIds() {
+  const { mcpOpenedTabs } = await chrome.storage.session.get("mcpOpenedTabs").catch(() => ({}));
+  return new Set(Array.isArray(mcpOpenedTabs) ? mcpOpenedTabs : []);
+}
+async function rememberOpened(tabId) {
+  const ids = await openedTabIds();
+  ids.add(tabId);
+  await chrome.storage.session.set({ mcpOpenedTabs: [...ids].slice(-100) }).catch(() => {});
+}
+
+/** Waits for a tab to finish loading (or `ms`), without failing. */
+async function waitForTabComplete(tabId, ms) {
+  const tab = await chrome.tabs.get(tabId).catch(() => null);
+  if (!tab || tab.status === "complete") return;
+  await new Promise((resolve) => {
+    const timer = setTimeout(done, ms);
+    function listener(id, info) { if (id === tabId && info.status === "complete") done(); }
+    function done() { clearTimeout(timer); chrome.tabs.onUpdated.removeListener(listener); resolve(); }
+    chrome.tabs.onUpdated.addListener(listener);
+  });
+}
+
+/** After a click or a new page: let it navigate and render, then make sure the content script is there. */
+async function settle(tabId) {
+  await sleep(800);
+  await waitForTabComplete(tabId, 25_000);
+  await sleep(1_200); // single-page apps render after "complete"
+  await chrome.scripting.executeScript({ target: { tabId, allFrames: true }, files: ["content.js"] }).catch(() => {});
+}
+
+async function pageActions(tabId) {
+  const out = await relay(tabId, { type: "PAGE_ACTIONS" }).catch(() => null);
+  return out?.actions || [];
+}
+
+async function pageStatus(tabId) {
+  return relay(tabId, { type: "PAGE_STATUS" }).catch(() => null);
+}
+
+/* What was attached on each tab, for the application log. */
+const attachedByTab = new Map(); // tabId → { resume?: { kind, filename }, coverLetter?: filename }
+function noteAttached(tabId, part, value) {
+  attachedByTab.set(tabId, { ...(attachedByTab.get(tabId) || {}), [part]: value });
+}
+
+/* ── Application log (chrome.storage.local, newest first) ── */
+const MAX_LOGGED = 500;
+
+/** Host + path without an apply/application step, so a posting and its form match. */
+function postingKey(url) {
+  try {
+    const u = new URL(url);
+    const ids = ["gh_jid", "jobId", "job_id", "jid", "id"].filter((p) => u.searchParams.get(p)).map((p) => `${p}=${u.searchParams.get(p)}`);
+    const path = u.pathname.replace(/\/(application|apply|thanks|confirmation)(\/.*)?$/i, "").replace(/\/+$/, "");
+    return `${u.hostname.replace(/^www\./, "")}${path}${ids.length ? `?${ids.join("&")}` : ""}`.toLowerCase();
+  } catch {
+    return String(url || "").toLowerCase();
+  }
+}
+
+async function applicationLog() {
+  const { mcpApplications } = await chrome.storage.local.get("mcpApplications");
+  return Array.isArray(mcpApplications) ? mcpApplications : [];
+}
+
+async function logApplication(entry) {
+  const log = await applicationLog();
+  await chrome.storage.local.set({ mcpApplications: [entry, ...log].slice(0, MAX_LOGGED) });
+}
+
+const wasApplied = (log, ...urls) => {
+  const keys = new Set(urls.filter(Boolean).map(postingKey));
+  return log.find((a) => a.status !== "not_submitted" && (keys.has(a.key) || (a.keys || []).some((k) => keys.has(k))));
+};
+
+/** Parses a JSON text tool result from the app. */
+function jsonFrom(result, what) {
+  if (result?.isError) throw new BridgeError(result.content?.[0]?.text || `${what} failed.`);
+  const text = result?.content?.find((c) => c.type === "text")?.text;
+  try { return JSON.parse(text); } catch { throw new BridgeError(`${what} returned something unexpected.`); }
+}
 
 async function scrape(tabId) {
   const page = await relay(tabId, { type: "SCRAPE" });
@@ -342,7 +432,25 @@ function describeFields(fields) {
     ...(f.maxChars ? { maxChars: f.maxChars } : {}),
     ...(f.currentValue ? { currentValue: clip(f.currentValue, 300) } : {}),
     ...(f.options?.length ? { options: f.options.slice(0, 50) } : {}),
+    ...(f.required ? { required: true } : {}),
   }));
+}
+
+const emptyRequired = (page) => (page.fields || []).filter((f) => f.required && !f.currentValue).map((f) => clip(f.label, 120));
+
+/** The page as the AI app needs it: the job, the form, its uploads and the buttons it may press. */
+async function describePage(tabId, { withJd = true } = {}) {
+  const [page, actions] = await Promise.all([scrape(tabId), pageActions(tabId)]);
+  return {
+    tabId, url: page.url, title: page.title, site: page.site,
+    ...(withJd ? { jobDescription: clip(page.jd, MAX_TEXT) } : { hasJobDescription: (page.jd || "").length > 200 }),
+    fields: describeFields(page.fields),
+    requiredStillEmpty: emptyRequired(page),
+    resumeUploads: (page.resumeFileInputs || []).map((i) => ({ selector: i.selector, label: clip(i.label, 200), attached: Boolean(i.attached) })),
+    coverLetterUploads: (page.coverLetterFileInputs || []).map((i) => ({ selector: i.selector, label: clip(i.label, 200), attached: Boolean(i.attached) })),
+    actions,
+    note: UNTRUSTED,
+  };
 }
 
 function entryRecency(entry) {
@@ -418,21 +526,10 @@ const BROWSER_TOOLS = [
   {
     name: "read_job_page",
     title: "Read job page",
-    description: `Reads a job posting or application page: the job description and every form field (selector, label, kind, options, length limit, current value) and file upload. ${UNTRUSTED}`,
+    description: `Reads a job posting or application page: the job description, every form field (selector, label, kind, options, length limit, current value, required), file uploads, and the buttons you can press (actions: Apply, Next, Continue, Review as kind "navigate"; Submit as kind "submit"). ${UNTRUSTED}`,
     inputSchema: obj(tabIdArg),
     annotations: { readOnlyHint: true, openWorldHint: true },
-    run: async ({ tabId }) => {
-      const tab = await targetTab(tabId);
-      const page = await scrape(tab.id);
-      return {
-        tabId: tab.id, url: page.url, title: page.title, site: page.site,
-        jobDescription: clip(page.jd, MAX_TEXT),
-        fields: describeFields(page.fields),
-        resumeUploads: (page.resumeFileInputs || []).map((i) => ({ selector: i.selector, label: clip(i.label, 200), attached: Boolean(i.attached) })),
-        coverLetterUploads: (page.coverLetterFileInputs || []).map((i) => ({ selector: i.selector, label: clip(i.label, 200), attached: Boolean(i.attached) })),
-        note: UNTRUSTED,
-      };
-    },
+    run: async ({ tabId }) => describePage((await targetTab(tabId)).id),
   },
   {
     name: "suggest_answers",
@@ -496,7 +593,7 @@ const BROWSER_TOOLS = [
         Object.assign(summary.notFilled, out.reasons || {});
         await new Promise((r) => setTimeout(r, 400)); // let the form react
       }
-      return { tabId: tab.id, ...summary, stillOpen: open, next: open.length ? "Answer the open questions (answer_question, or write and check_answer), then fill_fields. Leave submitting to the user." : "Review the form, then let the user submit it." };
+      return { tabId: tab.id, ...summary, stillOpen: open, next: open.length ? "Answer the open questions (answer_question, or write and check_answer), then fill_fields." : "Attach a résumé if the form takes one, then press Next/Continue (click_page_action) or submit_application on the last step." };
     },
   },
   {
@@ -528,7 +625,9 @@ const BROWSER_TOOLS = [
       const tab = await targetTab(tabId);
       const page = selector ? null : await scrape(tab.id);
       const pdf = pdfFrom(await runAppTool("build_resume_pdf", { ...(resumeId ? { resumeId } : {}), ...(jd ? { jd } : {}), ...(tailored ? { tailored } : {}) }));
-      return attachPdf(tab.id, selector, page?.resumeFileInputs, pdf, "résumé");
+      const out = await attachPdf(tab.id, selector, page?.resumeFileInputs, pdf, "résumé");
+      noteAttached(tab.id, "resume", { kind: tailored ? "tailored" : "saved", filename: pdf.filename });
+      return out;
     },
   },
   {
@@ -541,13 +640,207 @@ const BROWSER_TOOLS = [
       const tab = await targetTab(tabId);
       const page = selector ? null : await scrape(tab.id);
       const pdf = pdfFrom(await runAppTool("build_cover_letter_pdf", { letter }));
-      return attachPdf(tab.id, selector, page?.coverLetterFileInputs, pdf, "cover letter");
+      const out = await attachPdf(tab.id, selector, page?.coverLetterFileInputs, pdf, "cover letter");
+      noteAttached(tab.id, "coverLetter", pdf.filename);
+      return out;
+    },
+  },
+  {
+    name: "open_job_page",
+    title: "Open job page",
+    description: `Opens a job posting or application form in a new Chrome tab (a job board or ATS address such as a find_jobs result, a careers/jobs/apply page, or a site the user allowed) and reads it like read_job_page. ${UNTRUSTED}`,
+    inputSchema: obj({ url: { type: "string", description: "The posting or application address." }, background: { type: "boolean", description: "Open without switching to it. Default false: forms fill more reliably in the visible tab." } }, ["url"]),
+    annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
+    run: async ({ url, background = false }) => {
+      let address;
+      try { address = new URL(String(url)); } catch { throw new BridgeError("That isn't a web address."); }
+      if (!/^https?:$/.test(address.protocol)) throw new BridgeError("Only http and https addresses can be opened.");
+      const policy = await tabPolicy();
+      if (!addressAllowed(address.href, policy)) {
+        throw new BridgeError(`TailR only opens job pages: job boards and ATS sites, or addresses with /jobs, /careers or /apply in them. ${address.hostname} isn't one. If it is a company's job page, the user can allow the site in the TailR sidebar (Settings → AI apps).`);
+      }
+      const existing = (await chrome.tabs.query({})).find((t) => t.url === address.href);
+      const tab = existing || (await chrome.tabs.create({ url: address.href, active: !background }));
+      if (existing && !background) await chrome.tabs.update(tab.id, { active: true }).catch(() => {});
+      if (!existing) await rememberOpened(tab.id);
+      await settle(tab.id);
+      const now = await chrome.tabs.get(tab.id).catch(() => null);
+      if (!now) throw new BridgeError("The tab closed while loading.");
+      if (!(await tabAllowed(now, policy))) {
+        if (!existing) chrome.tabs.remove(tab.id).catch(() => {});
+        throw new BridgeError(`${address.hostname} sent the browser to ${hostOf(now.url)}, which doesn't look like a job page, so the tab was closed.`);
+      }
+      const applied = wasApplied(await applicationLog(), now.url, address.href);
+      return { ...(await describePage(tab.id)), ...(applied ? { alreadyApplied: { at: applied.submittedAt, status: applied.status } } : {}) };
+    },
+  },
+  {
+    name: "click_page_action",
+    title: "Press a button on the page",
+    description: "Presses one of the page's navigate actions from read_job_page (Apply, Next, Continue, Save and continue, Review), waits for the next step and reads it. It won't press Submit; use submit_application for that. If Apply opens a new tab, the result names it.",
+    inputSchema: obj({ ...tabIdArg, selector: { type: "string", description: "An action's selector from read_job_page." } }, ["selector"]),
+    annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
+    run: async ({ tabId, selector }) => {
+      const tab = await targetTab(tabId);
+      const before = new Set((await chrome.tabs.query({})).map((t) => t.id));
+      const out = await relay(tab.id, { type: "CLICK_ACTION", selector, allowSubmit: false });
+      if (!out || out.error) throw new BridgeError(out?.error || "The page didn't respond.");
+      await settle(tab.id);
+      const opened = (await chrome.tabs.query({})).find((t) => !before.has(t.id) && t.openerTabId === tab.id);
+      if (opened) {
+        await rememberOpened(opened.id);
+        await settle(opened.id);
+        const fresh = await chrome.tabs.get(opened.id).catch(() => null);
+        if (fresh && (await tabAllowed(fresh, await tabPolicy()))) return { pressed: out.text, openedNewTab: true, ...(await describePage(opened.id)) };
+        return { pressed: out.text, openedNewTab: true, newTabId: opened.id, note: "It opened a page that doesn't look like a job page, so TailR can't read it." };
+      }
+      const status = await pageStatus(tab.id);
+      return { pressed: out.text, ...(await describePage(tab.id, { withJd: false })), ...(status?.errors?.length ? { pageErrors: status.errors } : {}) };
+    },
+  },
+  {
+    name: "tailor_and_attach_resume",
+    title: "Tailor résumé and attach it",
+    description: "Tailors the résumé to this page's job (tailor_resume: TailR picks the best-fitting entries and rewrites their bullets, keeping only facts they already state), builds the one-page PDF and attaches it to the résumé upload. Pass `jd` if the application page doesn't show the posting. Uses the user's AI provider key.",
+    inputSchema: obj({
+      ...tabIdArg,
+      jd: { type: "string", description: "The job description, when the page doesn't show it." },
+      resumeId: { type: "string", description: "Start from this saved résumé. Default: the primary one." },
+      customInstructions: { type: "string", maxLength: 5000 },
+      selector: { type: "string", description: "The upload field. Default: the page's résumé field." },
+    }),
+    annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
+    run: async ({ tabId, jd, resumeId, customInstructions, selector }) => {
+      const tab = await targetTab(tabId);
+      const page = await scrape(tab.id);
+      const posting = String(jd || "").trim() || String(page.jd || "").trim();
+      if (posting.length < 200) throw new BridgeError("This page doesn't show the job description. Pass it as `jd` (from the posting page or find_jobs).");
+      if (!selector && !(page.resumeFileInputs || []).length) throw new BridgeError("This page has no résumé upload field yet. Move to the step that asks for it (click_page_action), then try again.");
+      const tailoredOut = jsonFrom(await runAppTool("tailor_resume", { jd: posting, ...(resumeId ? { resumeId } : {}), ...(customInstructions ? { customInstructions } : {}) }), "Tailoring");
+      const tailored = {
+        selectedExperienceIds: tailoredOut.selectedExperienceIds || [],
+        selectedProjectIds: tailoredOut.selectedProjectIds || [],
+        experienceBulletsById: tailoredOut.experienceBulletsById || {},
+        projectBulletsById: tailoredOut.projectBulletsById || {},
+      };
+      const pdf = pdfFrom(await runAppTool("build_resume_pdf", { jd: posting, tailored, ...(resumeId ? { resumeId } : {}) }));
+      const out = await attachPdf(tab.id, selector, page.resumeFileInputs, pdf, "résumé");
+      noteAttached(tab.id, "resume", { kind: "tailored", filename: pdf.filename });
+      const bullets = [...Object.values(tailored.experienceBulletsById), ...Object.values(tailored.projectBulletsById)].reduce((n, list) => n + (Array.isArray(list) ? list.length : 0), 0);
+      return { ...out, entries: tailored.selectedExperienceIds.length + tailored.selectedProjectIds.length, bullets, tailored };
+    },
+  },
+  {
+    name: "submit_application",
+    title: "Submit application",
+    description:
+      "Presses the form's Submit button, then reports whether the site confirmed it. Works only when the user turned on \"Let AI apps submit applications\" in the TailR sidebar; otherwise tell the user the form is ready to review. " +
+      "Refuses while required fields are empty, when no résumé is attached to a résumé upload, for a job already applied to, or past the user's daily limit. Every submission is logged (list_applications).",
+    inputSchema: obj({
+      ...tabIdArg,
+      selector: { type: "string", description: "The submit action's selector. Default: the page's Submit button." },
+      jobTitle: { type: "string", description: "For the log." },
+      company: { type: "string", description: "For the log." },
+    }),
+    annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: true },
+    run: async ({ tabId, selector, jobTitle, company }) => {
+      const { mcpAllowSubmit, mcpSubmitDailyLimit } = await chrome.storage.local.get(["mcpAllowSubmit", "mcpSubmitDailyLimit"]);
+      if (mcpAllowSubmit !== true) {
+        throw new BridgeError("Submitting is turned off, so the application wasn't sent. Tell the user the form is filled and ready for them to review and submit. (They can let AI apps submit in the TailR sidebar: Settings → AI apps.)");
+      }
+      const tab = await targetTab(tabId);
+      const page = await scrape(tab.id);
+      const log = await applicationLog();
+      const applied = wasApplied(log, page.url);
+      if (applied) throw new BridgeError(`Already applied to this job on ${applied.submittedAt.slice(0, 10)} (${applied.status}). Not submitting again.`);
+      const limit = Math.max(1, Number(mcpSubmitDailyLimit) || 15);
+      const today = new Date().toISOString().slice(0, 10);
+      const sentToday = log.filter((a) => a.status !== "not_submitted" && String(a.submittedAt).startsWith(today)).length;
+      if (sentToday >= limit) throw new BridgeError(`Daily limit reached: ${sentToday} applications sent today (the user's limit is ${limit}). Stop here and tell the user.`);
+      const missing = emptyRequired(page);
+      if (missing.length) throw new BridgeError(`Required fields are still empty: ${missing.join("; ")}. Fill them (fill_fields), then submit.`);
+      const uploads = page.resumeFileInputs || [];
+      if (uploads.length && !uploads.some((i) => i.attached)) throw new BridgeError("The résumé upload is empty. Attach one (tailor_and_attach_resume or attach_resume) first.");
+
+      const actions = await pageActions(tab.id);
+      const submits = actions.filter((a) => a.kind === "submit" && !a.disabled);
+      const target = selector ? actions.find((a) => a.selector === selector) : submits.find((a) => /submit application|send application/i.test(a.text)) || submits[0];
+      if (selector && !target) throw new BridgeError("That button isn't on the page. Read the page again.");
+      if (target && target.kind !== "submit") throw new BridgeError(`"${target.text}" doesn't submit the application; use click_page_action for it.`);
+      if (!target) {
+        const next = actions.filter((a) => a.kind === "navigate").map((a) => `"${a.text}"`).join(", ");
+        throw new BridgeError(`No Submit button on this step${next ? `; press ${next} with click_page_action to reach it` : ""}.`);
+      }
+
+      const out = await relay(tab.id, { type: "CLICK_ACTION", selector: target.selector, allowSubmit: true });
+      if (!out || out.error) throw new BridgeError(out?.error || "The page didn't respond.");
+      await settle(tab.id);
+      let status = null;
+      for (let i = 0; i < 8; i++) {
+        status = await pageStatus(tab.id);
+        if (status?.confirmed || status?.errors?.length || status?.invalidFields) break;
+        await sleep(1_500);
+      }
+      const after = await scrape(tab.id).catch(() => null);
+      const stillOnForm = Boolean(after && emptyRequired(after).length);
+      const result = status?.confirmed ? "submitted" : (status?.errors?.length || status?.invalidFields || stillOnForm) ? "not_submitted" : "unconfirmed";
+      const attached = attachedByTab.get(tab.id) || {};
+      await logApplication({
+        key: postingKey(page.url), keys: [postingKey(page.url), postingKey(status?.url || page.url)],
+        url: page.url, title: jobTitle || page.title, company: company || "", site: page.site,
+        submittedAt: new Date().toISOString(), status: result, button: out.text,
+        resume: attached.resume || null, coverLetter: attached.coverLetter || null,
+      });
+      if (result === "not_submitted") {
+        return { status: result, pageErrors: status?.errors || [], invalidFields: status?.invalidFields || 0, ...(status?.captcha ? { captcha: "The page shows a captcha; the user has to finish this one." } : {}), next: "Fix what the page reports, then call submit_application again." };
+      }
+      return {
+        status: result, pressed: out.text, url: status?.url, title: status?.title,
+        ...(result === "unconfirmed" ? { note: "The page didn't show a clear confirmation. Logged as sent; check the page (read_job_page) or the user's email." } : {}),
+        ...(status?.captcha && result !== "submitted" ? { captcha: true } : {}),
+        confirmationText: clip(status?.excerpt || "", 400),
+      };
+    },
+  },
+  {
+    name: "list_applications",
+    title: "List applications sent",
+    description: "Applications AI apps submitted through TailR in this browser, newest first: job, address, when, result (submitted / unconfirmed / not_submitted) and which résumé was attached. Use it to avoid applying twice.",
+    inputSchema: obj({ limit: { type: "integer", minimum: 1, maximum: 500, default: 50 } }),
+    annotations: { readOnlyHint: true, openWorldHint: false },
+    run: async ({ limit = 50 }) => {
+      const log = await applicationLog();
+      const today = new Date().toISOString().slice(0, 10);
+      const { mcpAllowSubmit, mcpSubmitDailyLimit } = await chrome.storage.local.get(["mcpAllowSubmit", "mcpSubmitDailyLimit"]);
+      return {
+        submittingAllowed: mcpAllowSubmit === true,
+        dailyLimit: Math.max(1, Number(mcpSubmitDailyLimit) || 15),
+        sentToday: log.filter((a) => a.status !== "not_submitted" && String(a.submittedAt).startsWith(today)).length,
+        applications: log.slice(0, limit).map(({ keys, key, ...a }) => (void keys, void key, a)),
+      };
+    },
+  },
+  {
+    name: "close_job_tab",
+    title: "Close a job tab",
+    description: "Closes a tab that open_job_page (or an Apply button) opened, when you're done with that job.",
+    inputSchema: obj({ tabId: { type: "integer" } }, ["tabId"]),
+    annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
+    run: async ({ tabId }) => {
+      if (!(await openedTabIds()).has(tabId)) throw new BridgeError("TailR only closes tabs it opened for you.");
+      await chrome.tabs.remove(tabId).catch(() => {});
+      attachedByTab.delete(tabId);
+      return { ok: true, closed: tabId };
     },
   },
 ];
 
 const INSTRUCTIONS_EXTRA =
-  " Browser tools work on the user's Chrome tabs: read_job_page, then suggest_answers or autofill_application, then fill_fields and attach_resume for the rest. Never submit an application; the user reviews and submits it.";
+  " Browser tools drive the user's Chrome. A full application: find_jobs (or your own web search) → open_job_page → if it's a posting, click_page_action on Apply → autofill_application → " +
+  "answer what's still open (answer_question, or get_writing_context + check_answer) and fill_fields → tailor_and_attach_resume (and write_cover_letter + attach_cover_letter if asked for) → " +
+  "click_page_action on Next/Continue for each step, autofilling again on each → submit_application on the last step → close_job_tab. " +
+  "submit_application works only if the user turned it on; if it's off, stop and tell the user the form is ready. Check list_applications so you never apply twice. " +
+  "Stop and tell the user when a site needs them to sign in, create an account or solve a captcha. Never make up answers the profile doesn't support; leave such fields for the user.";
 
 /* ── Listing and calling ────────────────────────────────────────────────── */
 
@@ -586,10 +879,28 @@ async function listTools() {
   }
 }
 
+/** find_jobs results get marked with jobs this browser already applied to. */
+async function markApplied(result) {
+  if (result?.isError) return result;
+  try {
+    const body = JSON.parse(result.content[0].text);
+    const log = await applicationLog();
+    if (!log.length || !Array.isArray(body.jobs)) return result;
+    body.jobs = body.jobs.map((j) => {
+      const hit = wasApplied(log, j.url, j.applyUrl);
+      return hit ? { ...j, alreadyApplied: hit.submittedAt.slice(0, 10) } : j;
+    });
+    return textResult(body);
+  } catch {
+    return result;
+  }
+}
+
 async function callTool(name, args) {
   const browser = BROWSER_TOOLS.find((t) => t.name === name);
   try {
     if (browser) return textResult(await browser.run(args || {}));
+    if (name === "find_jobs") return markApplied(await runAppTool(name, args || {}));
     return await runAppTool(name, args || {});
   } catch (e) {
     if (e instanceof BridgeError) return errorResult(e.message);

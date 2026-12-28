@@ -67,7 +67,7 @@ async function call(name: string, args: Record<string, unknown> = {}) {
 async function browserWorkspace(page: Page) {
   return page.evaluate(async (id) => {
     const db: IDBDatabase = await new Promise((resolve, reject) => { const r = indexedDB.open("resume-optimizer-private", 1); r.onsuccess = () => resolve(r.result); r.onerror = () => reject(r.error); });
-    const snap = await new Promise<{ profile: { summary?: string }; workspace: { applicationAnswerDocs: { id: string; question: string; templateAnswer: string }[] } }>((resolve) => {
+    const snap = await new Promise<{ profile: { summary?: string }; workspace: { applicationAnswerDocs: { id: string; question: string; templateAnswer: string }[]; settings: Record<string, unknown> } }>((resolve) => {
       const g = db.transaction("workspaces").objectStore("workspaces").get(id);
       g.onsuccess = () => resolve(g.result);
     });
@@ -227,6 +227,18 @@ test("writes go back to the browser workspace, with an app tab open or not", asy
   expect((await browserWorkspace(appPage)).profile.summary).toBe("Backend engineer who likes observability.");
   expect((await call("update_profile", { changes: { passwordHash: "x" } })).isError).toBe(true);
   expect((await call("update_profile", { changes: { experience: "not a list" } })).isError).toBe(true);
+
+  // The two notes are the only settings a tool can change; API keys stay put.
+  expect(json(await call("update_notes", { note: "skillsMd", text: "Kafka: ran a 3-broker cluster at Acme." })).ok).toBe(true);
+  expect(json(await call("update_notes", { note: "personalContext", text: "I want to work on developer tools.", mode: "replace" })).ok).toBe(true);
+  const notes = json(await call("get_notes"));
+  expect(notes.skillsMd).toContain("Kafka: ran a 3-broker cluster at Acme.");
+  expect(notes.personalContext).toBe("I want to work on developer tools.");
+  const stored = (await browserWorkspace(appPage)).workspace.settings;
+  expect(stored.personalContext).toBe("I want to work on developer tools.");
+  expect(String(stored.skillsMd)).toContain("Kafka");
+  expect(JSON.stringify(stored)).toContain("gsk_");
+  expect((await call("update_notes", { note: "aiProvider", text: "x" })).isError).toBe(true);
 
   // No TailR tab: the extension opens one in the background, uses it for the
   // whole burst of calls (reads and the save), and closes it when they stop.

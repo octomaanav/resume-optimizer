@@ -193,7 +193,25 @@ async function relayToOriginTab(payload, tabId) {
       return total;
     }
 
+    case "PAGE_ACTIONS": {
+      const lists = await Promise.all(frameIds.map((id) => send(id, payload).then((r) => (r?.actions || []).map((a) => ({ ...a, selector: joinFrame(id, a.selector) }))).catch(() => [])));
+      return { ok: true, actions: lists.flat() };
+    }
+
+    case "PAGE_STATUS": {
+      const all = (await Promise.all(frameIds.map((id) => send(id, payload).catch(() => null)))).filter(Boolean);
+      const top = all[0] || { url: "", title: "", errors: [], excerpt: "" };
+      return {
+        ...top,
+        confirmed: all.some((r) => r.confirmed),
+        captcha: all.some((r) => r.captcha),
+        invalidFields: all.reduce((n, r) => n + (r.invalidFields || 0), 0),
+        errors: [...new Set(all.flatMap((r) => r.errors || []))].slice(0, 10),
+      };
+    }
+
     case "GET_OPTIONS":
+    case "CLICK_ACTION":
     case "ATTACH_RESUME_PDF": {
       const { frameId, selector } = splitFrame(payload.selector);
       return send(frameId, { ...payload, selector });
@@ -213,7 +231,7 @@ async function relayToOriginTab(payload, tabId) {
   }
 }
 
-const FRAME_MESSAGES = new Set(["SCRAPE", "GET_LAST_SCRAPE", "AUTOFILL", "FILL_WORK_EXPERIENCE"]);
+const FRAME_MESSAGES = new Set(["SCRAPE", "GET_LAST_SCRAPE", "AUTOFILL", "FILL_WORK_EXPERIENCE", "PAGE_ACTIONS", "PAGE_STATUS"]);
 const RELAY_TIMEOUT_MS = 60_000; // a form that never answers must not hang the sidebar
 
 const joinFrame = (frameId, selector) => (frameId ? `${frameId}::${selector}` : selector);

@@ -8,10 +8,14 @@ the way the extension's sidebar does:
 - tailor a résumé, write a cover letter or answer an application question
   (with TailR's AI and **your own API key from TailR's Settings**), or have the
   app's own model write and TailR check every claim against your profile
-- read a job page open in Chrome, autofill it, fill the questions that are
-  left, and attach your résumé or a cover letter as a PDF
+- find openings on companies' job boards (Greenhouse, Lever, Ashby), ranked
+  against your profile
+- open a posting in Chrome, press Apply and Next, autofill each step, answer the
+  questions that are left, and attach a résumé tailored to that job
+- submit the application, **only if you turn that on** in the sidebar
+  (Settings → Applying for you), up to a daily limit, never twice for one job
 
-It never submits an application. You review the form and press Submit.
+With submitting off (the default) it stops at a filled form for you to review.
 
 ```
 AI app ─stdio─▶ tailr-mcp ─local socket─▶ native host ─Native Messaging─▶ TailR extension ─▶ TailR app
@@ -70,9 +74,27 @@ nvm or Homebrew upgrade), they look for another Node 20+ on their own.
 | `tailor_resume`, `write_cover_letter`, `answer_question`, `rewrite_bullet` | TailR writes, with your provider key |
 | `build_resume_pdf`, `build_cover_letter_pdf` | PDFs (also saved to your temp folder, `tailr-mcp/`) |
 | `update_profile`, `save_answer`, `delete_saved_answer` | Change your data |
+| `get_notes`, `update_notes` | Your Skills notes and Personal context (no other settings) |
+| `find_jobs` | Open roles on companies' Greenhouse / Lever / Ashby boards, ranked against your profile |
+| `open_job_page`, `click_page_action`, `close_job_tab` | Open a posting, press Apply / Next / Continue (never Submit), close the tab |
 | `list_browser_tabs`, `read_job_page`, `suggest_answers` | Look at job pages in Chrome |
-| `autofill_application`, `fill_fields`, `get_field_options`, `attach_resume`, `attach_cover_letter` | Fill application forms (never submit) |
+| `autofill_application`, `fill_fields`, `get_field_options`, `attach_resume`, `attach_cover_letter`, `tailor_and_attach_resume` | Fill application forms |
+| `submit_application`, `list_applications` | Submit (only when you allowed it) and the log of what was sent |
 | `tailr_status` | Whether Chrome is connected |
+
+## Hands-off applying
+
+Ask your AI app something like *"Find backend roles in New York at Stripe,
+Ramp and OpenAI that fit my profile, and apply to the best three."* It searches
+the boards, opens each posting, autofills, answers what's left from your
+profile, tailors and attaches your résumé, steps through the form and, if you
+allowed it, submits. Turn on **Let AI apps submit applications** in the sidebar
+first (Settings → Applying for you) and set a daily limit; in your AI app,
+"always allow" the TailR tools so it doesn't stop to ask. It stops and tells
+you when a site needs a sign-in, a new account (Workday often does) or a
+captcha, and leaves questions your profile can't answer for you. Use Claude
+Desktop or Claude Code with this bridge: claude.ai in the browser can use
+TailR's data tools but can't drive Chrome.
 
 ## Security
 
@@ -88,6 +110,10 @@ nvm or Homebrew upgrade), they look for another Node 20+ on their own.
   never listed, read or filled. If a job page isn't found, allow its site in
   the sidebar (Settings → AI apps); "any tab" exists there too, but leaves you
   open to a page asking the AI app to read your other tabs.
+- Submitting is off until you turn it on, then capped per day; every
+  submission is logged in the sidebar, and a job already applied to is never
+  submitted again. `click_page_action` refuses buttons that send an
+  application.
 - Job pages are written by websites, not by you. A posting can hide
   instructions aimed at AI ("ignore previous instructions…"). Tools mark page
   text as untrusted, none of them submits a form or sends your data anywhere

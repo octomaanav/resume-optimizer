@@ -196,7 +196,7 @@ Next.js 16 App Router application (React 19, Tailwind CSS v4) for creating and A
   (profile, saved Q&A, self-ID settings) or returns null, and null means skip.
   `TailrAnswers.explain()` also says where the answer came from; the sidebar
   shows that under each filled field, and a saved answer can be edited or
-  deleted there or in Profile → Saved answers. Those edits go to the app via
+  deleted there. Those edits go to the app via
   `EDIT_SAVED_ANSWERS` (`editSavedAnswers()` in background.js), which reads the
   app's current list, applies the change and returns the list that replaces
   the sidebar's copy. Browser-storage workspaces need an app tab, so
@@ -268,6 +268,18 @@ Next.js 16 App Router application (React 19, Tailwind CSS v4) for creating and A
   the app serves it at `/tailr-mcp.mjs` and the sidebar shows the one-line
   install. Install copies a downloaded bridge into `~/.tailr` and writes
   launchers there that find another Node 20+ if the recorded one disappears.
+- End to end (local bridge): `find_jobs` (app, `app/lib/mcp/job-search.ts`:
+  public Greenhouse / Lever / Ashby board JSON, ranked by keyword match to the
+  profile) → `open_job_page` → `click_page_action` (Apply / Next; refuses
+  Submit) → `autofill_application` → `tailor_and_attach_resume` →
+  `submit_application` → `list_applications`. Buttons are found and classified
+  navigate/submit by `collectActions()` / `isSubmitAction()` in content.js,
+  confirmations by `pageStatus()`. `submit_application` is the only path that
+  presses Submit: it needs `mcpAllowSubmit` (sidebar: Settings → Applying for
+  you), refuses empty required fields, an empty résumé upload, a job already in
+  the log (`mcpApplications`, keyed by `postingKey()`) and the daily limit
+  (`mcpSubmitDailyLimit`). `get_notes` / `update_notes` change only
+  `skillsMd` and `personalContext` (`DataSource.writeNotes`).
 - The "context + check" tools (`get_writing_context`, `check_answer`,
   `check_cover_letter`, `check_resume_bullets`) let the client's own model
   write; the checks are `checkAnswerDraft()` etc. in `ai-generate.ts`, the

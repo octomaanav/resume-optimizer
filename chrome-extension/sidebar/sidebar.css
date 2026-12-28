@@ -433,3 +433,14 @@ textarea.input { resize: vertical; line-height: 1.5; }
 .notice-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
 .notice-text strong { font-weight: 600; }
 .notice-text span { color: var(--muted); font-size: 12px; }
+
+/* ── Applying for you ────────────────────────────────── */
+.field-check strong { color: var(--fg); font-weight: 600; }
+.app-log { margin-top: 2px; box-shadow: none; }
+.app-row { align-items: center; gap: 8px; }
+.app-link { color: var(--fg); text-decoration: none; -webkit-line-clamp: 2; }
+.app-link:hover { text-decoration: underline; text-underline-offset: 3px; }
+.app-date { flex: none; font-variant-numeric: tabular-nums; }
+.app-status { flex: none; padding: 1px 8px; border-radius: 999px; border: 1px solid var(--border); font-size: 11px; font-weight: 550; color: var(--muted); white-space: nowrap; }
+.app-status.submitted { color: var(--good); background: var(--good-light); border-color: var(--good-line); }
+.app-status.not_submitted { color: var(--danger); background: var(--danger-light); border-color: color-mix(in srgb, var(--danger) 25%, transparent); }

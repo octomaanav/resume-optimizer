@@ -12,9 +12,17 @@ import { ProfileSchema, type Profile } from "@/app/lib/profile-model";
 import { withoutApiKeys } from "@/app/lib/storage-policy";
 
 export type Snapshot = { profile: Profile; workspace: WorkspacePayload };
-/** The document lists a tool may change. Settings are never changed over MCP. */
+/** The document lists a tool may change. Settings are never changed over MCP, except the two notes below. */
 export type DocsPatch = Pick<WorkspacePatch, "resumes" | "coverLetters" | "applicationAnswerDocs">;
-export type DeviceWrites = DocsPatch & { profile?: Profile };
+/** The user's free-text notes (Settings → Skills notes / Personal context). The only settings MCP may change. */
+export type Notes = { skillsMd: string; personalContext: string };
+export type DeviceWrites = DocsPatch & { profile?: Profile; notes?: Partial<Notes> };
+
+const notesOf = (ws: WorkspacePayload): Notes => ({ skillsMd: ws.settings.skillsMd ?? "", personalContext: ws.settings.personalContext ?? "" });
+const onlyNotes = (patch: Partial<Notes>): Partial<Notes> => ({
+  ...(typeof patch.skillsMd === "string" ? { skillsMd: patch.skillsMd } : {}),
+  ...(typeof patch.personalContext === "string" ? { personalContext: patch.personalContext } : {}),
+});
 
 export interface DataSource {
   kind: "cloud" | "device";
@@ -23,6 +31,8 @@ export interface DataSource {
   writeProfile(change: (current: Profile) => Profile): Promise<Profile>;
   /** Applies `change(current)`; computed from the latest data so it can't be stale. */
   writeDocs(change: (current: WorkspacePayload) => DocsPatch): Promise<void>;
+  /** Changes the notes to `change(current)`, field by field; nothing else in settings. */
+  writeNotes(change: (current: Notes) => Partial<Notes>): Promise<Notes>;
 }
 
 export function cloudSource(userId: string): DataSource {
@@ -39,6 +49,10 @@ export function cloudSource(userId: string): DataSource {
     },
     async writeDocs(change) {
       await patchCloudWorkspace(userId, (current) => change(current));
+    },
+    async writeNotes(change) {
+      const merged = await patchCloudWorkspace(userId, (current) => ({ settings: onlyNotes(change(notesOf(current))) }));
+      return notesOf(merged);
     },
   };
 }
@@ -66,6 +80,12 @@ export function deviceSource(snapshot: { profile: unknown; workspace: unknown })
       const patch = change(current.workspace);
       current = { ...current, workspace: WorkspacePayloadSchema.parse({ ...current.workspace, ...patch }) };
       Object.assign(writes, patch);
+    },
+    async writeNotes(change) {
+      const patch = onlyNotes(change(notesOf(current.workspace)));
+      current = { ...current, workspace: { ...current.workspace, settings: { ...current.workspace.settings, ...patch } } };
+      writes.notes = { ...writes.notes, ...patch };
+      return notesOf(current.workspace);
     },
   };
 }

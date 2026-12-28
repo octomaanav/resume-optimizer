@@ -204,14 +204,6 @@
           <button id="btn-edit-profile" class="link-btn" type="button">Edit <svg class="icon"><use href="#i-external"/></svg></button>
         </div>
       </div>
-      <div class="group">
-        <div class="group-head">
-          <h2>Saved answers <span id="saved-answers-count" class="count"></span></h2>
-          <button id="btn-answers-app" class="link-btn" type="button">Open in Tailr <svg class="icon"><use href="#i-external"/></svg></button>
-        </div>
-        <p class="hint">Autofill uses these. Changes save to Tailr.</p>
-        <div id="saved-answers" class="card rows"></div>
-      </div>
       <div id="profile-body"></div>
     </section>
 
@@ -251,6 +243,18 @@
             </div>
           </details>
           <label class="field-check"><input id="mcp-any-tab" type="checkbox" /> <span>Let AI apps use any tab (not recommended: a page could ask the AI app to read your other tabs)</span></label>
+        </div>
+      </div>
+
+      <div class="group">
+        <div class="group-head">
+          <h2>Applying for you</h2>
+          <span id="mcp-sent-count" class="group-note"></span>
+        </div>
+        <div class="card stack-sm">
+          <label class="field-check"><input id="mcp-allow-submit" type="checkbox" /> <span><strong>Let AI apps submit applications.</strong> They can find jobs, fill the form, tailor your résumé and press Submit without asking. Off: they stop at a filled form for you to review.</span></label>
+          <label class="field" id="mcp-limit-row"><span>Daily limit</span><input id="mcp-submit-limit" class="input" type="number" min="1" max="100" step="1" /></label>
+          <ul id="mcp-applications" class="card rows app-log"></ul>
         </div>
       </div>
 

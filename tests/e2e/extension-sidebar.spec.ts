@@ -182,21 +182,6 @@ test("a filled answer says where it came from, and saved answers can be edited o
     await expectSoon(page.locator("#pay")).toHaveValue("90,000 USD");
     await expect.poll(() => session.workspace.docs.map((d) => `${d.id}=${d.templateAnswer}`)).toEqual(["pay-1=90,000 USD", "other-1=Kept"]);
 
-    // The Profile tab lists every saved answer; edits and deletes go to the app.
-    await panel.locator("#tab-profile").click();
-    await expectSoon(panel.locator("#saved-answers-count")).toHaveText("2");
-    const other = panel.locator(".saved-answer").filter({ hasText: "Other question" });
-    await other.getByRole("button", { name: "Edit" }).click();
-    await other.locator("textarea").fill("Changed");
-    await other.getByRole("button", { name: "Save" }).click();
-    await expect.poll(() => session.workspace.docs.find((d) => d.id === "other-1")?.templateAnswer).toBe("Changed");
-    await shot(page, "saved-answers");
-
-    const payRow = panel.locator(".saved-answer").filter({ hasText: "Expected salary" });
-    await payRow.getByRole("button", { name: "Edit" }).click();
-    await payRow.getByRole("button", { name: "Delete" }).click();
-    await expect.poll(() => session.workspace.docs.map((d) => d.id)).toEqual(["other-1"]);
-    await expectSoon(panel.locator("#saved-answers-count")).toHaveText("1");
     await expectSoon(panel.locator("#af-error")).toBeHidden();
   } finally { await session.context.close(); }
 });
@@ -723,19 +708,26 @@ test("single-line boxes that ask an open-ended question get an AI button; fact f
         <input id="impact" type="text" style="${box}">
         <label for="hard">Describe a technically complex problem you worked on and how you approached it. Focus on what made it hard and the tradeoffs you had to make. 3–5 sentences is plenty.</label>
         <input id="hard" type="text" style="${box}">
+        <label for="startup">What startup or founder experience do you have? *</label>
+        <input id="startup" type="text" style="${box}">
+        <label for="tools">What experience do you have using tools like Claude Code, OpenClaw, or similar AI-assisted development environments?</label>
+        <input id="tools" type="text" style="${box}">
         <label for="li">What is your LinkedIn profile URL?</label><input id="li" type="text" style="${box}">
+        <label for="auth">Are you legally authorized to work in the United States?</label><input id="auth" type="text" style="${box}">
+        <label for="years">How many years of professional experience do you have?</label><input id="years" type="text" style="${box}">
         <label for="hear">How did you hear about this job?</label><input id="hear" type="text" style="${box}">
         <label for="city">City</label><input id="city" type="text" style="${box}">
       </form>`;
     const { page } = await openOn(session, `${SITE}/jobs/11/apply`, html);
     const btns = page.locator(".ro-ai-gen-btn");
-    await expectSoon(btns).toHaveCount(2);
+    await expectSoon(btns).toHaveCount(4);
     // Each button sits inside its one-line box.
-    for (const [i, id] of ["#impact", "#hard"].entries()) {
+    for (const [i, id] of ["#impact", "#hard", "#startup", "#tools"].entries()) {
       await expectSoon(btns.nth(i)).toBeVisible();
       const [b, f] = [await btns.nth(i).boundingBox(), await page.locator(id).boundingBox()];
       expect(b && f && b.y >= f.y && b.y + b.height <= f.y + f.height && b.x + b.width <= f.x + f.width).toBe(true);
     }
+    if (SHOTS) await page.screenshot({ path: path.join(SHOTS, "essay-buttons.png"), clip: { x: 0, y: 0, width: 640, height: 520 } });
     // The answer lands in the one-line box with its paragraphs joined by a space.
     await btns.nth(0).click();
     await page.locator('.ro-ai-menu [data-act="generate"]').click();
@@ -967,6 +959,27 @@ test("Settings → AI apps: allow this site for AI apps, remove it, and copy the
   const id = new URL(session.worker.url()).host;
   await expect(panel.locator("#mcp-setup-cmd")).toHaveValue(`curl -fsSL ${APP}/tailr-mcp.mjs -o tailr-mcp.mjs && node tailr-mcp.mjs install --extension-id=${id}`);
   await shot(page, "settings-ai-apps");
+
+  // Applying for you: off by default; on shows the daily limit and the log of what AI apps sent.
+  await expect(panel.locator("#mcp-allow-submit")).not.toBeChecked();
+  await expect(panel.locator("#mcp-limit-row")).toBeHidden();
+  await session.worker.evaluate(() => (globalThis as any).chrome.storage.local.set({ mcpApplications: [ // eslint-disable-line @typescript-eslint/no-explicit-any
+    { url: "https://boards.greenhouse.io/acme/jobs/1", title: "Platform Engineer", company: "Acme", status: "submitted", submittedAt: new Date().toISOString(), resume: { kind: "tailored" } },
+    { url: "javascript:alert(1)", title: "Odd", company: "", status: "not_submitted", submittedAt: new Date().toISOString() },
+  ] }));
+  await panel.locator("#mcp-allow-submit").check();
+  expect(await session.worker.evaluate(async () => (await (globalThis as any).chrome.storage.local.get("mcpAllowSubmit")).mcpAllowSubmit)).toBe(true); // eslint-disable-line @typescript-eslint/no-explicit-any
+  await expect(panel.locator("#mcp-limit-row")).toBeVisible();
+  await panel.locator("#mcp-submit-limit").fill("5");
+  await panel.locator("#mcp-submit-limit").blur();
+  expect(await session.worker.evaluate(async () => (await (globalThis as any).chrome.storage.local.get("mcpSubmitDailyLimit")).mcpSubmitDailyLimit)).toBe(5); // eslint-disable-line @typescript-eslint/no-explicit-any
+  await expect(panel.locator("#mcp-sent-count")).toHaveText("1 today · 1 total");
+  await expect(panel.locator("#mcp-applications .app-row")).toHaveCount(2);
+  await expect(panel.locator("#mcp-applications .app-row").first()).toContainText("Platform Engineer");
+  await expect(panel.locator("#mcp-applications .app-row").first()).toContainText("tailored résumé");
+  await expect(panel.locator("#mcp-applications a").nth(1)).toHaveAttribute("href", "#");
+  await panel.locator("#mcp-applications").scrollIntoViewIfNeeded();
+  await shot(page, "settings-applying");
   await session.context.close();
 });
 

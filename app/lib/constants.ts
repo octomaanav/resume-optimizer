@@ -54,6 +54,17 @@ export const MAX_RESUME_UPLOAD_BYTES = 2 * 1024 * 1024;
 export const MCP_RATE_LIMIT: RateLimit = { limit: 120, windowMs: 60_000 };
 /** Failed bearer-token checks per IP, so tokens can't be guessed. */
 export const MCP_AUTH_FAILURE_RATE_LIMIT: RateLimit = { limit: 30, windowMs: 10 * 60_000 };
+
+/** find_jobs: public Greenhouse / Lever / Ashby boards. */
+export const MCP_JOB_SEARCH = {
+  maxBoards: 30,            // boards per call
+  concurrency: 6,           // boards fetched at once
+  fetchTimeoutMs: 12_000,
+  maxBoardBytes: 15_000_000, // a big company's whole board with descriptions
+  descriptionChars: 8_000,  // kept per job for matching
+  defaultLimit: 25,
+  maxLimit: 100,
+};
 /** OAuth dynamic client registrations per IP. */
 export const OAUTH_REGISTER_RATE_LIMIT: RateLimit = { limit: 20, windowMs: 60 * 60_000 };
 /** OAuth token requests per IP. */

@@ -62,6 +62,18 @@
         .catch((e) => sendResponse({ error: String(e?.message || e) }));
       return true; // async
     }
+    if (message.type === "PAGE_ACTIONS") {
+      sendResponse({ ok: true, actions: collectActions() });
+      return;
+    }
+    if (message.type === "PAGE_STATUS") {
+      sendResponse({ ok: true, ...pageStatus() });
+      return;
+    }
+    if (message.type === "CLICK_ACTION") {
+      sendResponse(clickAction(message.selector, Boolean(message.allowSubmit)));
+      return;
+    }
     if (message.type === "FILL_WORK_EXPERIENCE") {
       fillWorkExperience(message.experiences || [], { auto: Boolean(message.auto) })
         .then((res) => sendResponse({ ok: true, ...res }))
@@ -944,7 +956,18 @@ function extractFormFields() {
     maxChars: q.kind === "text" ? getFieldLimit(q.el, q.label).maxChars : 0,
     currentValue: currentAnswer(q),
     options: q.options.map((o) => o.text).filter(Boolean).slice(0, MAX_OPTIONS),
+    required: isRequiredQuestion(q),
   }));
+}
+
+function isRequiredQuestion(q) {
+  const el = q.el;
+  if (el.required || el.getAttribute?.("aria-required") === "true") return true;
+  if ((q.options || []).some((o) => o.el?.required || o.el?.getAttribute?.("aria-required") === "true")) return true;
+  // Labels are read without the asterisk, so look at the label element itself.
+  const raw = [q.label, ...Array.from(el.labels || []).map((l) => l.textContent), el.closest?.("fieldset")?.querySelector("legend")?.textContent]
+    .map((t) => String(t || "").replace(/\s+/g, " ").trim());
+  return raw.some((t) => /[*✱﹡]$/.test(t) || /\(required\)$/i.test(t));
 }
 
 /** A selector that resolves to this question's control and nothing else. */
@@ -1921,27 +1944,28 @@ function injectEssayButtonStyles() {
     .${RO_BTN_CLASS} {
       position: fixed !important;
       z-index: 2147483645 !important;
-      width: 26px !important;
-      height: 26px !important;
-      border-radius: 7px !important;
-      background: #5e6ad2 !important;
-      color: #fff !important;
-      border: none !important;
+      width: 28px !important;
+      height: 28px !important;
+      border-radius: 8px !important;
+      background: linear-gradient(180deg, #3f3f46 0%, #18181b 100%) !important;
+      color: #fafafa !important;
+      border: 1px solid rgba(255,255,255,0.10) !important;
       cursor: pointer !important;
       display: flex !important;
       align-items: center !important;
       justify-content: center !important;
       padding: 0 !important;
       margin: 0 !important;
-      box-shadow: 0 2px 8px rgba(0,0,0,0.28) !important;
-      opacity: 0.72 !important;
-      transition: opacity 0.15s, transform 0.12s !important;
+      box-shadow: 0 1px 2px rgba(0,0,0,0.30), 0 4px 12px rgba(9,9,11,0.18), inset 0 1px 0 rgba(255,255,255,0.08) !important;
+      opacity: 0.9 !important;
+      transition: opacity 0.15s, transform 0.12s, box-shadow 0.15s !important;
       pointer-events: auto !important;
       line-height: 1 !important;
     }
-    .${RO_BTN_CLASS}:hover { opacity: 1 !important; transform: scale(1.1) !important; }
-    .${RO_BTN_CLASS}:disabled { cursor: wait !important; opacity: 1 !important; }
-    .${RO_BTN_CLASS} svg { width: 13px !important; height: 13px !important; pointer-events: none !important; }
+    .${RO_BTN_CLASS}:hover { opacity: 1 !important; transform: translateY(-1px) !important; box-shadow: 0 2px 4px rgba(0,0,0,0.30), 0 8px 18px rgba(9,9,11,0.24), inset 0 1px 0 rgba(255,255,255,0.10) !important; }
+    .${RO_BTN_CLASS}:focus-visible { outline: 2px solid #a1a1aa !important; outline-offset: 2px !important; }
+    .${RO_BTN_CLASS}:disabled { cursor: wait !important; opacity: 1 !important; transform: none !important; }
+    .${RO_BTN_CLASS} svg { width: 14px !important; height: 14px !important; pointer-events: none !important; }
     @keyframes ro-spin { to { transform: rotate(360deg); } }
     .${RO_BTN_CLASS}:disabled svg { animation: ro-spin 0.75s linear infinite !important; }
 
@@ -1952,11 +1976,12 @@ function injectEssayButtonStyles() {
       align-items: center !important;
       gap: 6px !important;
       padding: 5px 10px !important;
-      background: #5e6ad2 !important;
-      color: #fff !important;
+      background: #18181b !important;
+      color: #fafafa !important;
+      border: 1px solid rgba(255,255,255,0.10) !important;
       border-radius: 999px !important;
       font: 600 11px/1.2 system-ui, -apple-system, "Segoe UI", sans-serif !important;
-      box-shadow: 0 2px 10px rgba(94,106,210,0.35) !important;
+      box-shadow: 0 4px 14px rgba(9,9,11,0.25) !important;
       pointer-events: none !important;
       white-space: nowrap !important;
     }
@@ -1967,8 +1992,8 @@ function injectEssayButtonStyles() {
       z-index: 2147483646 !important;
       width: 280px !important;
       background: #ffffff !important;
-      color: #16171b !important;
-      border: 1px solid #e6e7ea !important;
+      color: #18181b !important;
+      border: 1px solid #e4e4e7 !important;
       border-radius: 10px !important;
       box-shadow: 0 8px 28px rgba(0,0,0,0.20) !important;
       padding: 6px !important;
@@ -1985,37 +2010,37 @@ function injectEssayButtonStyles() {
       padding: 8px 10px !important;
       border: none !important;
       background: transparent !important;
-      color: #16171b !important;
+      color: #18181b !important;
       border-radius: 7px !important;
       cursor: pointer !important;
       font: inherit !important;
       font-weight: 500 !important;
     }
-    .ro-ai-menu-item:hover { background: #f3f3f5 !important; }
-    .ro-ai-menu-item svg { width: 15px !important; height: 15px !important; color: #5e6ad2 !important; flex: 0 0 auto !important; }
-    .ro-ai-menu-item-sub { display: block !important; font-size: 11px !important; font-weight: 400 !important; color: #6b6f78 !important; margin-top: 1px !important; }
+    .ro-ai-menu-item:hover { background: #f4f4f5 !important; }
+    .ro-ai-menu-item svg { width: 15px !important; height: 15px !important; color: #52525b !important; flex: 0 0 auto !important; }
+    .ro-ai-menu-item-sub { display: block !important; font-size: 11px !important; font-weight: 400 !important; color: #71717a !important; margin-top: 1px !important; }
     .ro-ai-menu-custom { padding: 6px !important; }
     .ro-ai-menu-custom textarea {
       width: 100% !important;
       min-height: 64px !important;
       resize: vertical !important;
       padding: 7px 9px !important;
-      border: 1px solid #e6e7ea !important;
+      border: 1px solid #e4e4e7 !important;
       border-radius: 7px !important;
       font: inherit !important;
-      color: #16171b !important;
+      color: #18181b !important;
       background: #ffffff !important;
       outline: none !important;
     }
-    .ro-ai-menu-custom textarea:focus { border-color: #5e6ad2 !important; }
+    .ro-ai-menu-custom textarea:focus { border-color: #71717a !important; }
     .ro-ai-menu-custom .ro-ai-menu-row { display: flex !important; gap: 6px !important; margin-top: 6px !important; }
     .ro-ai-menu-submit {
       flex: 1 !important;
       padding: 7px 10px !important;
       border: none !important;
       border-radius: 7px !important;
-      background: #5e6ad2 !important;
-      color: #fff !important;
+      background: #18181b !important;
+      color: #fafafa !important;
       font: inherit !important;
       font-weight: 600 !important;
       cursor: pointer !important;
@@ -2023,17 +2048,19 @@ function injectEssayButtonStyles() {
     .ro-ai-menu-submit:disabled { opacity: 0.6 !important; cursor: wait !important; }
     .ro-ai-menu-back {
       padding: 7px 10px !important;
-      border: 1px solid #e6e7ea !important;
+      border: 1px solid #e4e4e7 !important;
       border-radius: 7px !important;
       background: #ffffff !important;
-      color: #6b6f78 !important;
+      color: #71717a !important;
       font: inherit !important;
       cursor: pointer !important;
     }
     @media (prefers-color-scheme: dark) {
-      .ro-ai-menu { background: #16171b !important; color: #fafafa !important; border-color: #3f3f46 !important; }
+      .ro-ai-menu { background: #18181b !important; color: #fafafa !important; border-color: #3f3f46 !important; }
       .ro-ai-menu-item { color: #fafafa !important; }
       .ro-ai-menu-item:hover { background: #27272a !important; }
+      .ro-ai-menu-item svg { color: #a1a1aa !important; }
+      .ro-ai-menu-submit { background: #fafafa !important; color: #18181b !important; }
       .ro-ai-menu-custom textarea { background: #27272a !important; color: #fafafa !important; border-color: #3f3f46 !important; }
       .ro-ai-menu-back { background: #27272a !important; color: #d4d4d8 !important; border-color: #3f3f46 !important; }
     }
@@ -2058,9 +2085,23 @@ function isEssayInput(el, label) {
   const type = (el.getAttribute("type") || "text").toLowerCase();
   if (type !== "text" && type !== "search") return false;
   const text = String(label || "").replace(/\s+/g, " ").trim();
-  if (text.length < 25 || !ESSAY_CUE.test(text)) return false;
+  if (text.length < 25) return false;
   // "What is your LinkedIn URL?" is a fact; a long question that mentions a title is not.
-  return !(text.length < 70 && FACT_FIELD.test(text));
+  if (text.length < 70 && FACT_FIELD.test(text)) return false;
+  return ESSAY_CUE.test(text) || isOpenQuestion(text);
+}
+
+/** Questions answered with a number, a date, a place or a yes/no. */
+const SHORT_ANSWER_OPENER = /^(?:how (?:many|much|long|soon|old)|when|where|which|who|whom|are|is|do|does|did|will|would|have|has|had|can|could|should|may)\b/i;
+
+/**
+ * "What startup experience do you have?" and "What experience do you have
+ * with Claude Code?": a what/how question that isn't asking for a fact.
+ */
+function isOpenQuestion(text) {
+  const question = text.split(/(?<=\?)\s/)[0].trim();
+  if (!question.endsWith("?") || question.length < 25 || SHORT_ANSWER_OPENER.test(question)) return false;
+  return /^(?:what|how|why|in what way|tell|describe|share)\b/i.test(question) || /\bexperience\b/i.test(question);
 }
 
 function isEssayField(el, label = "") {
@@ -3139,6 +3180,90 @@ async function fillProfileSections(profile) {
   const skillSection = skills.length && findSectionByHeading(/^skills?\b/i);
   if (skillSection) out.skills = await fillSkillsSection(skillSection, skills);
   return out;
+}
+
+// ─── Page actions (for AI apps: Apply, Next, Submit) ─────────────────────────
+
+const ACTION_TEXT = /^(easy apply|apply|i'?m interested|start( (my|your))? application|start|next|continue|save (and|&) continue|save (and|&) next|review( (my|your))?( application)?|submit|send( my)? application|finish|complete( my)? application|proceed)\b/i;
+const SUBMIT_TEXT = /\bsubmit\b|\bsend (my )?application\b|\bfinish( application)?\b|\bcomplete (my )?application\b/i;
+
+function actionText(el) {
+  return String(el.innerText || el.value || el.getAttribute?.("aria-label") || el.title || "").replace(/\s+/g, " ").trim();
+}
+
+/**
+ * Whether pressing this sends the application. By its words ("Submit",
+ * "Send application"), or an "Apply" button that submits a form already
+ * holding application fields (some boards label the final button "Apply").
+ */
+function isSubmitAction(el, text) {
+  if (SUBMIT_TEXT.test(text)) return true;
+  const submits = (el.type || "").toLowerCase() === "submit" || (el.tagName === "BUTTON" && !el.getAttribute("type") && el.form);
+  if (submits && /\bapply\b/i.test(text)) {
+    const form = el.form || el.closest("form");
+    if (form && form.querySelectorAll("input:not([type=hidden]), textarea, select").length >= 3) return true;
+  }
+  return false;
+}
+
+function collectActions() {
+  const seen = new Set();
+  const out = [];
+  const candidates = document.querySelectorAll('button, [role="button"], input[type="submit"], input[type="button"], a[href]');
+  for (const el of candidates) {
+    if (out.length >= 20) break;
+    if (el.closest(`#${OVERLAY_ID}, #${PILL_ID}`) || !isVisible(el)) continue;
+    const text = actionText(el);
+    if (!text || text.length > 60 || !ACTION_TEXT.test(text)) continue;
+    // Links count only when they start or continue an application.
+    if (el.tagName === "A" && !/apply|start|interested|continue|next/i.test(text)) continue;
+    const kind = isSubmitAction(el, text) ? "submit" : "navigate";
+    const key = `${kind}|${text.toLowerCase()}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const disabled = Boolean(el.disabled) || el.getAttribute("aria-disabled") === "true";
+    out.push({ selector: questionSelector({ el }), text, kind, ...(disabled ? { disabled: true } : {}), ...(el.tagName === "A" ? { href: el.href } : {}) });
+  }
+  return out;
+}
+
+function clickAction(selector, allowSubmit) {
+  let el;
+  try { el = document.querySelector(selector); } catch { el = null; }
+  if (!el) return { error: "That button isn't on the page any more. Read the page again." };
+  const text = actionText(el);
+  const kind = isSubmitAction(el, text) ? "submit" : "navigate";
+  if (kind === "submit" && !allowSubmit) return { error: `"${text}" sends the application. Use submit_application for that.` };
+  if (el.disabled || el.getAttribute("aria-disabled") === "true") return { error: `"${text}" is disabled; the form probably has required fields left.` };
+  el.scrollIntoView({ block: "center" });
+  // Reply first: the click may unload this page.
+  setTimeout(() => el.click(), 50);
+  return { ok: true, text, kind };
+}
+
+const CONFIRMATION = /thank(s| you)[^.]{0,40}\b(appl(y|ying|ication)|interest|submitting)\b|application (has been |was )?(submitted|received|sent)|we('ve| have) received your application|successfully (submitted|applied)|you('ve| have) applied/i;
+
+/** After a submit: whether the page confirms it, and any error messages it shows. */
+function pageStatus() {
+  const text = String(document.body?.innerText || "").replace(/\s+/g, " ");
+  const errors = [];
+  const errorEls = document.querySelectorAll('[role="alert"], [aria-live="assertive"], .error, .errors, [class*="error-message"], [class*="errorMessage"], [class*="field-error"], [data-automation-id*="error"]');
+  for (const el of errorEls) {
+    if (errors.length >= 10) break;
+    if (el.closest(`#${OVERLAY_ID}`) || !isVisible(el)) continue;
+    const t = actionText(el);
+    if (t && t.length <= 300 && !errors.includes(t)) errors.push(t);
+  }
+  const invalid = [...document.querySelectorAll('[aria-invalid="true"]')].filter(isVisible).length;
+  return {
+    url: location.href,
+    title: document.title,
+    confirmed: CONFIRMATION.test(text),
+    errors,
+    invalidFields: invalid,
+    captcha: Boolean(document.querySelector('iframe[src*="recaptcha"], iframe[src*="hcaptcha"], iframe[src*="turnstile"], .g-recaptcha, .h-captcha')),
+    excerpt: text.slice(0, 600),
+  };
 }
 
 // ─── Utilities ───────────────────────────────────────────────────────────────

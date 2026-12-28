@@ -2,6 +2,7 @@ import { test, expect, chromium, type BrowserContext, type Page } from "@playwri
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { createHash } from "node:crypto";
+import http from "node:http";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -28,6 +29,22 @@ const form = `<!doctype html><meta charset="utf-8"><title>Backend Engineer appli
   <label for="resume">Resume/CV</label><input id="resume" type="file" accept=".pdf">
   <button type="submit">Submit application</button></form>`;
 
+/* A posting on a job board, whose Apply leads to a two-step form ending in a thank-you page. */
+// A real server: tabs the extension opens itself aren't routed by Playwright.
+const BOARD_PORT = 3995;
+const BOARD = `http://127.0.0.1:${BOARD_PORT}/jobs/42`;
+const posting = `<!doctype html><meta charset="utf-8"><title>Platform Engineer at Acme</title>
+  <div class="job-description"><h1>Platform Engineer</h1><p>${"You will run Python services on PostgreSQL and Docker for our platform team. ".repeat(8)}</p></div>
+  <a href="${BOARD}/apply">Apply for this job</a>`;
+const twoStepForm = `<!doctype html><meta charset="utf-8"><title>Apply: Platform Engineer at Acme</title>
+  <form id="application_form" onsubmit="event.preventDefault(); document.body.innerHTML = '<h1>Thank you for applying to Acme!</h1><p>We have received your application.</p>'">
+  <div id="step1"><label for="first">First name *</label><input id="first" required>
+  <label for="email">Email *</label><input id="email" type="email" required>
+  <label for="resume">Resume/CV *</label><input id="resume" type="file" accept=".pdf">
+  <button type="button" onclick="document.getElementById('step1').style.display='none'; document.getElementById('step2').style.display='block'">Next</button></div>
+  <div id="step2" style="display:none"><label for="sponsor">Will you need visa sponsorship? *</label><input id="sponsor" required>
+  <button type="submit">Submit application</button></div></form>`;
+
 /** Chrome's id for an unpacked extension: SHA-256 of its path, hex digits mapped to a–p. */
 const unpackedId = (dir: string) =>
   [...createHash("sha256").update(dir).digest("hex").slice(0, 32)].map((c) => String.fromCharCode(97 + parseInt(c, 16))).join("");
@@ -38,6 +55,7 @@ let context: BrowserContext;
 let client: Client;
 let appPage: Page;
 let work: string;
+let board: http.Server;
 const calls: Captured = [];
 
 const text = (result: unknown) => (result as { content: { type: string; text: string }[] }).content.find((c) => c.type === "text")!.text;
@@ -46,6 +64,11 @@ const json = (result: unknown) => JSON.parse(text(result));
 test.describe.configure({ mode: "serial" });
 
 test.beforeAll(async () => {
+  board = http.createServer((req, res) => {
+    res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+    res.end(req.url?.endsWith("/apply") ? twoStepForm : posting);
+  });
+  await new Promise<void>((resolve) => board.listen(BOARD_PORT, "127.0.0.1", resolve));
   const extension = path.resolve("chrome-extension");
   const script = path.resolve("mcp-bridge/tailr-mcp.mjs");
   // A Unix socket path must stay short, so the host and client use one relative to this folder.
@@ -81,6 +104,8 @@ test.beforeAll(async () => {
           { name: "get_profile", description: "profile", inputSchema: { type: "object", properties: {} } },
           { name: "save_answer", description: "save", inputSchema: { type: "object", properties: {} } },
           { name: "build_resume_pdf", description: "pdf", inputSchema: { type: "object", properties: {} } },
+          { name: "tailor_resume", description: "tailor", inputSchema: { type: "object", properties: {} } },
+          { name: "find_jobs", description: "jobs", inputSchema: { type: "object", properties: {} } },
         ] } });
       }
       const body = req.postDataJSON();
@@ -88,6 +113,14 @@ test.beforeAll(async () => {
       if (body.name === "save_answer") {
         const docs = [...body.snapshot.workspace.applicationAnswerDocs, { id: "aa_new", title: body.args.question, question: body.args.question, templateAnswer: body.args.answer, source: "", createdAt: 2, updatedAt: 2 }];
         return route.fulfill({ json: { result: { content: [{ type: "text", text: "{\"ok\":true}" }] }, writes: { applicationAnswerDocs: docs } } });
+      }
+      if (body.name === "tailor_resume") {
+        const out = { selectedExperienceIds: [profile.experience[0].id], selectedProjectIds: [], experienceBulletsById: { [profile.experience[0].id]: ["Ran Python services on PostgreSQL."] }, projectBulletsById: {} };
+        return route.fulfill({ json: { result: { content: [{ type: "text", text: JSON.stringify(out) }] } } });
+      }
+      if (body.name === "find_jobs") {
+        const jobs = [{ title: "Platform Engineer", company: "Acme", url: BOARD, applyUrl: `${BOARD}/apply`, keywordMatch: 80 }];
+        return route.fulfill({ json: { result: { content: [{ type: "text", text: JSON.stringify({ total: 1, jobs }) }] } } });
       }
       if (body.name === "build_resume_pdf") {
         return route.fulfill({ json: { result: { content: [{ type: "text", text: "Built" }, { type: "resource", resource: { uri: "tailr://files/Avery_Chen_Resume.pdf", mimeType: "application/pdf", blob: Buffer.from("%PDF-1.4\n%fake\n").toString("base64") } }] } } });
@@ -97,6 +130,7 @@ test.beforeAll(async () => {
     return route.fulfill({ contentType: "text/html", body: "<!doctype html><title>TailR</title><p>app</p>" });
   });
   await context.route(`${SITE}/**`, (route) => route.fulfill({ contentType: "text/html", body: form }));
+  await context.route("https://mail.example.com/**", (route) => route.fulfill({ contentType: "text/html", body: "<title>Inbox</title><p>mail</p>" }));
   await worker.evaluate((appUrl) => (globalThis as any).chrome.storage.local.set({ appUrl }), APP); // eslint-disable-line @typescript-eslint/no-explicit-any
 
   // The browser workspace, as the app keeps it in IndexedDB.
@@ -131,6 +165,7 @@ test.beforeAll(async () => {
 test.afterAll(async () => {
   await client?.close().catch(() => {});
   await context?.close().catch(() => {});
+  await new Promise((resolve) => board?.close(resolve));
   if (work) fs.rmSync(work, { recursive: true, force: true });
 });
 
@@ -138,7 +173,7 @@ test("lists the app's tools, the browser tools and the status tool", async () =>
   await expect.poll(async () => (await client.listTools()).tools.map((t) => t.name), { timeout: 15_000 }).toEqual(expect.arrayContaining([
     "tailr_status", "get_profile", "save_answer", "read_job_page", "suggest_answers", "fill_fields", "autofill_application", "attach_resume", "attach_cover_letter",
   ]));
-  expect(client.getInstructions()).toContain("Never submit");
+  expect(client.getInstructions()).toContain("submit_application works only if the user turned it on");
   expect(text(await client.callTool({ name: "tailr_status", arguments: {} }))).toMatch(/^Connected/);
 });
 
@@ -204,4 +239,91 @@ test("a closed tab or a missing app gives a clear error", async () => {
   const gone = await client.callTool({ name: "read_job_page", arguments: { tabId: 999999 } });
   expect(gone.isError).toBe(true);
   expect(text(gone)).toContain("No tab 999999");
+});
+
+test("end to end: find a job, open it, apply, tailor and attach the résumé, step through and submit once", async () => {
+  test.setTimeout(120_000);
+  const worker = context.serviceWorkers()[0];
+  const setLocal = (values: Record<string, unknown>) => worker.evaluate((v) => (globalThis as any).chrome.storage.local.set(v), values); // eslint-disable-line @typescript-eslint/no-explicit-any
+  const names = (await client.listTools()).tools.map((t) => t.name);
+  expect(names).toEqual(expect.arrayContaining(["open_job_page", "click_page_action", "tailor_and_attach_resume", "submit_application", "list_applications", "close_job_tab", "find_jobs"]));
+
+  // Only job pages can be opened.
+  const mail = await client.callTool({ name: "open_job_page", arguments: { url: "https://mail.example.com/inbox" } });
+  expect(mail.isError).toBe(true);
+  expect(text(mail)).toContain("only opens job pages");
+
+  const found = json(await client.callTool({ name: "find_jobs", arguments: { boards: ["acme"] } }));
+  expect(found.jobs[0].alreadyApplied).toBeUndefined();
+
+  const opened = json(await client.callTool({ name: "open_job_page", arguments: { url: found.jobs[0].url } }));
+  expect(opened.jobDescription).toContain("Python services");
+  const apply = opened.actions.find((a: { text: string }) => /apply/i.test(a.text));
+  expect(apply.kind).toBe("navigate");
+
+  const form = json(await client.callTool({ name: "click_page_action", arguments: { tabId: opened.tabId, selector: apply.selector } }));
+  expect(form.url).toBe(`${BOARD}/apply`);
+  expect(form.requiredStillEmpty).toEqual(expect.arrayContaining(["First name", "Email"]));
+  const tabId = form.tabId;
+  const page = context.pages().find((p) => p.url() === `${BOARD}/apply`)!;
+
+  await client.callTool({ name: "autofill_application", arguments: { tabId } });
+  await expect(page.locator("#email")).toHaveValue(profile.email);
+
+  // The application page has no posting text, so the posting's is passed along.
+  const tailored = json(await client.callTool({ name: "tailor_and_attach_resume", arguments: { tabId, jd: opened.jobDescription } }));
+  expect(tailored.attached).toBe("Avery_Chen_Resume.pdf");
+  expect(tailored.bullets).toBe(1);
+  expect(calls.find((c) => c.body?.name === "tailor_resume")!.body!.args).toEqual({ jd: opened.jobDescription });
+  expect(await page.locator("#resume").evaluate((el: HTMLInputElement) => el.files?.[0]?.name)).toBe("Avery_Chen_Resume.pdf");
+
+  // Submitting is off until the user turns it on.
+  const off = await client.callTool({ name: "submit_application", arguments: { tabId } });
+  expect(off.isError).toBe(true);
+  expect(text(off)).toContain("Submitting is turned off");
+  await setLocal({ mcpAllowSubmit: true });
+
+  // Step 1 has no Submit; Next leads on.
+  const early = await client.callTool({ name: "submit_application", arguments: { tabId } });
+  expect(text(early)).toMatch(/No Submit button on this step; press "Next"/);
+  const next = form.actions.find((a: { text: string }) => a.text === "Next");
+  const step2 = json(await client.callTool({ name: "click_page_action", arguments: { tabId, selector: next.selector } }));
+  const submit = step2.actions.find((a: { kind: string }) => a.kind === "submit");
+  expect(submit.text).toBe("Submit application");
+
+  // click_page_action never presses Submit.
+  const sneaky = await client.callTool({ name: "click_page_action", arguments: { tabId, selector: submit.selector } });
+  expect(text(sneaky)).toContain("Use submit_application");
+
+  const missing = await client.callTool({ name: "submit_application", arguments: { tabId } });
+  expect(text(missing)).toContain("Required fields are still empty: Will you need visa sponsorship?");
+  const sponsor = step2.fields.find((f: { label: string }) => f.label.startsWith("Will you"));
+  await client.callTool({ name: "fill_fields", arguments: { tabId, answers: [{ selector: sponsor.selector, text: "No" }] } });
+
+  const sent = json(await client.callTool({ name: "submit_application", arguments: { tabId, jobTitle: "Platform Engineer", company: "Acme" } }));
+  expect(sent.status).toBe("submitted");
+  await expect(page.locator("h1")).toHaveText("Thank you for applying to Acme!");
+
+  const log = json(await client.callTool({ name: "list_applications", arguments: {} }));
+  expect(log.sentToday).toBe(1);
+  expect(log.applications[0]).toMatchObject({ title: "Platform Engineer", company: "Acme", status: "submitted", resume: { kind: "tailored", filename: "Avery_Chen_Resume.pdf" } });
+
+  // Never twice: the job is marked in search results, and opening it says so.
+  expect(json(await client.callTool({ name: "find_jobs", arguments: { boards: ["acme"] } })).jobs[0].alreadyApplied).toBeTruthy();
+  const again = json(await client.callTool({ name: "open_job_page", arguments: { url: `${BOARD}/apply` } }));
+  expect(again.alreadyApplied.status).toBe("submitted");
+
+  // Daily limit.
+  await setLocal({ mcpSubmitDailyLimit: 1 });
+  const other = await context.newPage();
+  await other.goto(`${SITE}/jobs/2/apply`);
+  await other.bringToFront();
+  const limited = await client.callTool({ name: "submit_application", arguments: {} });
+  expect(text(limited)).toContain("Daily limit reached");
+  await other.close();
+
+  // Only tabs TailR opened can be closed.
+  expect(text(await client.callTool({ name: "close_job_tab", arguments: { tabId: (await appPage.evaluate(() => 0)) || 1 } }))).toContain("only closes tabs it opened");
+  expect(json(await client.callTool({ name: "close_job_tab", arguments: { tabId } })).ok).toBe(true);
+  await setLocal({ mcpAllowSubmit: false, mcpSubmitDailyLimit: 15, mcpApplications: [] });
 });

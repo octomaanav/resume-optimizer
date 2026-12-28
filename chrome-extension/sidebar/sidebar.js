@@ -36,7 +36,6 @@ const state = {
   fillState: new Map(),         // selector → { filled: boolean, reason?: string }
   drafts: new Map(),            // selector → text typed but not saved
   openDrawers: new Set(),
-  editingAnswer: null,          // id of the saved answer open for editing in Profile
   choices: new Map(),           // selector → { options, multi } read from a dropdown
   busy: false,
   stopRequested: false,
@@ -95,7 +94,6 @@ function renderAll() {
   renderFields();
   renderKeywords();
   renderProfile();
-  renderSavedAnswers();
   updateResumeAttachHint();
   renderAttachChoice();
   renderCoverLetter();
@@ -492,7 +490,6 @@ async function editSavedAnswers(ops) {
   state.settings.applicationAnswerDocs = docs;
   await chrome.storage.local.set({ applicationAnswerDocs: docs }).catch(() => {});
   renderFields();
-  renderSavedAnswers();
   return null;
 }
 
@@ -1053,7 +1050,6 @@ async function connectAndSync({ silent }) {
   renderFields();
   renderKeywords();
   renderProfile();
-  renderSavedAnswers();
   renderAttachChoice();
   if (!silent || state.session.status !== "signed-in") checkSession({ sync: false }).catch(() => {});
   setConnectStatus(hasProfile() ? `Connected as ${state.settings.profile.name}.` : "Connected, but your Tailr profile has no name yet. Fill it in, then refresh.", hasProfile() ? "ok" : "bad");
@@ -1124,7 +1120,6 @@ function bindEvents() {
     openAppPath("/optimize/cover-letter" + (jd ? `#jd=${encodeURIComponent(jd)}` : ""));
   });
   on("btn-answers", "click", () => openAppPath("/application-questions"));
-  on("btn-answers-app", "click", () => openAppPath("/application-questions"));
   on("btn-edit-profile", "click", () => openAppPath("/profile"));
   on("btn-open-app", "click", () => openAppPath("/"));
 
@@ -1134,7 +1129,6 @@ function bindEvents() {
     if (e.key === "Enter") $("btn-connect").click();
   });
   on("profile-body", "click", safeAsync(handleCopy));
-  on("saved-answers", "click", safeAsync(handleSavedAnswerClick));
   for (const key of DEMOGRAPHIC_KEYS) on(`demo-${key}`, "change", saveDemographics);
   on("btn-mcp-allow", "click", safeAsync(toggleThisSiteForAiApps));
   on("mcp-sites", "click", safeAsync(handleAiAppSiteClick));
@@ -1142,6 +1136,20 @@ function bindEvents() {
     await navigator.clipboard.writeText(bridgeSetupCommand());
     toast("Copied");
   }));
+  on("mcp-allow-submit", "change", safeAsync(async (e) => {
+    await chrome.storage.local.set({ mcpAllowSubmit: e.target.checked });
+    toast(e.target.checked ? "AI apps can now submit applications" : "AI apps will stop at a filled form");
+    await renderApplying();
+  }));
+  on("mcp-submit-limit", "change", safeAsync(async (e) => {
+    const value = Math.min(100, Math.max(1, Math.round(Number(e.target.value)) || SUBMIT_LIMIT_DEFAULT));
+    await chrome.storage.local.set({ mcpSubmitDailyLimit: value });
+    e.target.value = String(value);
+    toast(`Limit: ${value} a day`);
+  }));
+  chrome.storage.onChanged.addListener((changes, area) => {
+    if (area === "local" && (changes.mcpApplications || changes.mcpAllowSubmit)) renderApplying().catch(() => {});
+  });
   on("mcp-any-tab", "change", safeAsync(async (e) => {
     await chrome.storage.local.set({ mcpAnyTab: e.target.checked });
     toast(e.target.checked ? "AI apps can use any tab" : "AI apps can use job pages only");
@@ -1175,6 +1183,35 @@ async function renderAiAppSites() {
   if (any) any.checked = mcpAnyTab === true;
   const cmd = $("mcp-setup-cmd");
   if (cmd) cmd.value = bridgeSetupCommand();
+  await renderApplying();
+}
+
+const SUBMIT_LIMIT_DEFAULT = 15;
+const APP_STATUS_LABEL = { submitted: "Sent", unconfirmed: "Sent, not confirmed", not_submitted: "Didn't go through" };
+
+/** Settings → Applying for you: the submit switch, the daily limit and what AI apps sent. */
+async function renderApplying() {
+  const { mcpAllowSubmit, mcpSubmitDailyLimit, mcpApplications } = await chrome.storage.local.get(["mcpAllowSubmit", "mcpSubmitDailyLimit", "mcpApplications"]);
+  const allowed = mcpAllowSubmit === true;
+  $("mcp-allow-submit").checked = allowed;
+  $("mcp-submit-limit").value = String(Math.max(1, Number(mcpSubmitDailyLimit) || SUBMIT_LIMIT_DEFAULT));
+  $("mcp-limit-row").classList.toggle("hidden", !allowed);
+  const log = Array.isArray(mcpApplications) ? mcpApplications : [];
+  const today = new Date().toISOString().slice(0, 10);
+  const sentToday = log.filter((a) => a.status !== "not_submitted" && String(a.submittedAt).startsWith(today)).length;
+  $("mcp-sent-count").textContent = log.length ? `${sentToday} today · ${log.filter((a) => a.status !== "not_submitted").length} total` : "";
+  const list = $("mcp-applications");
+  list.classList.toggle("hidden", !log.length);
+  list.innerHTML = log.slice(0, 20).map((a) => {
+    let host = "";
+    try { host = new URL(a.url).hostname.replace(/^www\./, ""); } catch { /* keep blank */ }
+    const when = new Date(a.submittedAt);
+    const date = Number.isFinite(when.getTime()) ? when.toLocaleDateString(undefined, { month: "short", day: "numeric" }) : "";
+    const resume = a.resume?.kind === "tailored" ? " · tailored résumé" : "";
+    return `<li class="row app-row"><div class="row-text"><a class="row-label app-link" href="${/^https?:\/\//i.test(a.url || "") ? esc(a.url) : "#"}" target="_blank" rel="noopener">${esc(a.title || host)}</a>` +
+      `<div class="row-value">${esc([a.company, host].filter(Boolean).join(" · "))}${esc(resume)}</div></div>` +
+      `<span class="app-status ${esc(a.status)}">${esc(APP_STATUS_LABEL[a.status] || a.status)}</span><span class="row-value app-date">${esc(date)}</span></li>`;
+  }).join("");
 }
 
 /** The bridge's one-line install, for this copy of the extension and its app. */
@@ -1261,85 +1298,6 @@ function renderProfile() {
     section("Projects", (p.projects || []).map((x) => entry(x.name, [x.role, (x.tech || []).join(", "), formatYears(x.start, x.end)], x.bullets)).join("")) +
     section("Education", (p.education || []).map((e) => entry(e.school, [e.degree, formatYears(e.start, e.end)], e.details)).join("")) +
     section("Skills", skillsHtml);
-}
-
-// ─── Saved answers ────────────────────────────────────────────────────────────
-
-/** Every saved answer autofill can use, newest first, each editable in place. */
-function renderSavedAnswers() {
-  const box = $("saved-answers");
-  if (!box) return;
-  const docs = [...(state.settings.applicationAnswerDocs || [])]
-    .filter((d) => d.templateAnswer?.trim())
-    .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
-  setText("saved-answers-count", docs.length ? String(docs.length) : "");
-  if (!docs.length) {
-    box.innerHTML = `<div class="rows-empty">No saved answers yet. Answers you save while filling a form appear here.</div>`;
-    return;
-  }
-  box.innerHTML = docs.map((d) => {
-    const editing = state.editingAnswer === d.id;
-    const question = d.question || d.title || "Untitled question";
-    return `
-      <div class="saved-answer" data-id="${esc(d.id)}">
-        <div class="row">
-          <div class="row-text">
-            <div class="row-label wrap">${esc(question)}</div>
-            ${editing ? "" : `<div class="row-value wrap">${esc(d.templateAnswer)}</div>`}
-            ${d.source ? `<div class="row-source">${esc(d.source)}</div>` : ""}
-          </div>
-          <button class="btn btn-quiet btn-sm" type="button" data-act="${editing ? "cancel" : "edit"}">${editing ? "Cancel" : "Edit"}</button>
-        </div>
-        ${editing ? `
-        <div class="drawer">
-          <textarea class="input" rows="3" aria-label="Answer to ${esc(question)}">${esc(d.templateAnswer)}</textarea>
-          <div class="actions">
-            <button class="btn btn-quiet btn-sm danger" type="button" data-act="delete">Delete</button>
-            <button class="btn btn-primary btn-sm" type="button" data-act="save">Save</button>
-          </div>
-        </div>` : ""}
-      </div>`;
-  }).join("");
-}
-
-async function handleSavedAnswerClick(event) {
-  const btn = event.target.closest("[data-act]");
-  const item = btn?.closest(".saved-answer");
-  if (!item) return;
-  const doc = state.settings.applicationAnswerDocs.find((d) => d.id === item.dataset.id);
-  if (!doc) return;
-  const act = btn.dataset.act;
-  if (act === "edit" || act === "cancel") {
-    state.editingAnswer = act === "edit" ? doc.id : null;
-    renderSavedAnswers();
-    if (act === "edit") document.querySelector(`.saved-answer[data-id="${CSS.escape(doc.id)}"] textarea`)?.focus();
-    return;
-  }
-  if (act === "delete") {
-    state.editingAnswer = null;
-    await deleteSavedAnswer(doc, btn);
-    return;
-  }
-  if (act === "save") {
-    const text = item.querySelector("textarea")?.value.trim() || "";
-    if (!text) {
-      item.querySelector("textarea")?.focus();
-      return;
-    }
-    clearMessages();
-    btn.disabled = true;
-    btn.textContent = "Saving…";
-    const error = await editSavedAnswers([{ type: "upsert", id: doc.id, question: doc.question, templateAnswer: text, source: doc.source }]);
-    if (error) {
-      btn.disabled = false;
-      btn.textContent = "Save";
-      showError(`The answer wasn't saved: ${error}`);
-      return;
-    }
-    state.editingAnswer = null;
-    renderSavedAnswers();
-    toast("Saved");
-  }
 }
 
 function formatYears(start, end) {
