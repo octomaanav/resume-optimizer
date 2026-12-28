@@ -24,4 +24,4 @@ services:
       - key: AUTH_TRUST_HOST
         value: "true"
       - key: NEXT_PUBLIC_CLOUD_WORKSPACES_ENABLED
-        value: "false"
+        value: "true"
