@@ -80,6 +80,11 @@ test('extension content and background job keys agree, including trailing slashe
     }
 });
 test('browser queue filters, skips, tailors and confirms through tracker without sharing profile', async ({ page, context, baseURL }) => {
+    // Job discovery requires device storage. A signed-in user only gets device
+    // storage when the deployment itself has cloud workspaces disabled, since
+    // storageModeFor() always chooses cloud otherwise and Settings has no
+    // per-user switch; run this against that deployment image.
+    test.skip(process.env.E2E_CLOUD_DISABLED !== '1', 'Run against the cloud-disabled deployment image');
     const api = await request.newContext({ baseURL });
     const email = `jobs-${Date.now()}@example.com`;
     expect((await api.post('/api/auth/register', { data: { email, password: 'AuditPassword123!' } })).status()).toBe(201);
@@ -87,8 +92,6 @@ test('browser queue filters, skips, tailors and confirms through tracker without
     await api.post('/api/auth/callback/credentials', { form: { csrfToken: csrf.csrfToken, email, password: 'AuditPassword123!' }, headers: { 'X-Auth-Return-Redirect': '1' } });
     const owner = (await (await api.get('/api/auth/session')).json()).user.id;
     await context.addCookies((await api.storageState()).cookies);
-    // Job discovery requires device storage; pin it so the test also holds on cloud-default builds.
-    await context.addInitScript(id => localStorage.setItem(`resume-storage-mode:${id}`, 'local'), owner);
     await page.goto('/jobs');
     await expect(page.getByRole('heading', { name: 'Find jobs', exact: true })).toBeVisible();
     await page.evaluate(async ({ owner, workspace }) => {

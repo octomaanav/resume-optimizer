@@ -58,16 +58,15 @@ async function createTrackedApplication(page: Page, role: string) {
   await page.waitForURL(/\/applications\/app_/);
 }
 
-test('local profile and documents persist without sending workspace requests',async({page})=>{
-  const traffic:string[]=[];page.on('request',r=>{if(r.url().includes('/api/database/'))traffic.push(r.url());});
-  await page.goto('/profile');await page.getByLabel('Name',{exact:true}).fill('Device Only Candidate');await page.getByRole('button',{name:'Save',exact:true}).first().click();
-  await expect(page.getByText(/^Saved /)).toBeVisible();await page.reload();await expect(page.getByLabel('Name',{exact:true})).toHaveValue('Device Only Candidate');
-  await page.goto('/resumes/new');await page.locator('input').first().fill('Private base resume');await page.getByRole('button',{name:'Create resume',exact:true}).click();await page.waitForURL(/\/resumes\/(?!new)/);
-  await page.reload();await expect(page.getByLabel('Title',{exact:true})).toHaveValue('Private base resume');
-  await createTrackedApplication(page, 'Device Only Role');
+test('account profile, documents and a tracked application persist and reach the dashboard',async({page})=>{
+  await page.goto('/profile');await page.getByLabel('Name',{exact:true}).fill('Account Workspace Candidate');await page.getByRole('button',{name:'Save',exact:true}).first().click();
+  await expect(page.getByText(/^Saved /)).toBeVisible();await page.reload();await expect(page.getByLabel('Name',{exact:true})).toHaveValue('Account Workspace Candidate');
+  await page.goto('/resumes/new');await page.locator('input').first().fill('Base resume');await page.getByRole('button',{name:'Create resume',exact:true}).click();await page.waitForURL(/\/resumes\/(?!new)/);
+  await page.reload();await expect(page.getByLabel('Title',{exact:true})).toHaveValue('Base resume');
+  await createTrackedApplication(page, 'Tracked Role');
   await page.reload();
-  await expect(page.getByLabel('Role', { exact: true })).toHaveValue('Device Only Role');
-  await page.goto('/');await expect(page.getByLabel('Workspace summary')).toContainText('01Base documents');expect(traffic).toEqual([]);
+  await expect(page.getByLabel('Role', { exact: true })).toHaveValue('Tracked Role');
+  await page.goto('/');await expect(page.getByLabel('Workspace summary')).toContainText('01Base documents');
 });
 
 test('Settings has no storage switch: the workspace is the account',async({page})=>{
