@@ -159,10 +159,10 @@ function BulletOptimizationExplainer() {
         <AiMagicIcon size="sm" />
         What &quot;Optimize bullets&quot; changes
       </p>
-      <ul className="mt-3 list-disc space-y-2 pl-5 text-sm leading-relaxed text-zinc-700 dark:text-zinc-300">
+      <ul className="mt-3 list-disc space-y-2 pl-5 text-sm leading-relaxed text-muted">
         <li>
           Only the{" "}
-          <span className="font-medium text-zinc-900 dark:text-zinc-100">
+          <span className="font-medium text-foreground">
             selected roles and projects
           </span>{" "}
           from stage 1 are rewritten. Your saved profile and other resume
@@ -170,7 +170,7 @@ function BulletOptimizationExplainer() {
         </li>
         <li>
           Bullets are{" "}
-          <span className="font-medium text-zinc-900 dark:text-zinc-100">
+          <span className="font-medium text-foreground">
             tailored to the job description
           </span>{" "}
           you pasted: clearer impact, scope, and tools—using facts already in
@@ -178,7 +178,7 @@ function BulletOptimizationExplainer() {
         </li>
         <li>
           The model{" "}
-          <span className="font-medium text-zinc-900 dark:text-zinc-100">
+          <span className="font-medium text-foreground">
             must not invent
           </span>{" "}
           employers, titles, dates, degrees, or metrics. If you did not list a
@@ -186,7 +186,7 @@ function BulletOptimizationExplainer() {
         </li>
         <li>
           Output is kept{" "}
-          <span className="font-medium text-zinc-900 dark:text-zinc-100">
+          <span className="font-medium text-foreground">
             concise
           </span>{" "}
           (about one line per bullet). Preview and export use these versions;
@@ -264,32 +264,32 @@ function BulletOverrideVsProfileSummary({
   }
 
   return (
-    <div className="rounded-md border border-emerald-200/80 bg-emerald-50/50 p-4 dark:border-emerald-900/50 dark:bg-emerald-950/20">
-      <p className="flex items-center gap-2 text-xs font-medium uppercase tracking-wide text-emerald-800 dark:text-emerald-200/90">
+    <div className="reveal rounded-md border border-violet/25 bg-violet/5 p-4">
+      <p className="flex items-center gap-2 text-xs font-medium uppercase tracking-wide text-violet">
         <AiMagicIcon size="sm" />
         Last bullet optimization vs your profile
       </p>
-      <p className="mt-2 text-xs text-emerald-900/80 dark:text-emerald-200/70">
+      <p className="mt-2 text-xs text-muted">
         Line-by-line comparison of AI output to the bullets saved on your
         profile (not a judgment of quality).
       </p>
       <div className="mt-3 grid gap-4 sm:grid-cols-2">
         {experienceSections.length > 0 ? (
           <div>
-            <div className="text-xs font-semibold text-emerald-900 dark:text-emerald-100">
+            <div className="text-xs font-semibold text-foreground">
               Experience
             </div>
-            <ul className="mt-2 list-disc space-y-1.5 pl-5 text-sm text-emerald-950 dark:text-emerald-50">
+            <ul className="mt-2 list-disc space-y-1.5 pl-5 text-sm text-foreground">
               {experienceSections.map(lineFor)}
             </ul>
           </div>
         ) : null}
         {projectSections.length > 0 ? (
           <div>
-            <div className="text-xs font-semibold text-emerald-900 dark:text-emerald-100">
+            <div className="text-xs font-semibold text-foreground">
               Projects
             </div>
-            <ul className="mt-2 list-disc space-y-1.5 pl-5 text-sm text-emerald-950 dark:text-emerald-50">
+            <ul className="mt-2 list-disc space-y-1.5 pl-5 text-sm text-foreground">
               {projectSections.map(lineFor)}
             </ul>
           </div>
@@ -903,7 +903,7 @@ function OptimizeResumeInner() {
             disabled={busy}
             className="inline-flex w-full items-center justify-center gap-2 rounded-md bg-accent py-3 text-sm font-medium text-on-accent shadow-sm disabled:opacity-50 hover:bg-accent-dark"
           >
-            <AiMagicIcon size="md" className="brightness-125 dark:brightness-100" />
+            <AiMagicIcon size="md" className={`brightness-125 dark:brightness-100 ${busy ? "animate-pulse" : ""}`} />
             {busy ? "Working…" : "Continue"}
           </button>
         </div>
@@ -931,7 +931,7 @@ function OptimizeResumeInner() {
               disabled={busy}
               className="inline-flex flex-1 items-center justify-center gap-2 rounded-md border border-border py-3 text-sm font-medium disabled:opacity-50 dark:border-zinc-600"
             >
-              <AiMagicIcon size="md" />
+              <AiMagicIcon size="md" className={busy ? "animate-pulse" : ""} />
               {busy ? "Optimizing…" : "Optimize bullets"}
             </button>
             <button

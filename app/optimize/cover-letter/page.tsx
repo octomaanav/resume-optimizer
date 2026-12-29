@@ -244,7 +244,7 @@ function OptimizeCoverLetterInner() {
           disabled={busy}
           className="inline-flex items-center gap-2 rounded-md bg-accent px-4 py-2 text-sm font-medium text-on-accent shadow-sm disabled:opacity-60 hover:bg-accent-dark"
         >
-          <AiMagicIcon size="md" className="brightness-125 dark:brightness-100" />
+          <AiMagicIcon size="md" className={`brightness-125 dark:brightness-100 ${busy ? "animate-pulse" : ""}`} />
           {busy ? "Optimizing…" : "Optimize"}
         </button>
       </div>

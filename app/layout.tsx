@@ -1,16 +1,24 @@
 import type { Metadata } from "next";
-import { Inter, JetBrains_Mono } from "next/font/google";
+import { DM_Sans, Instrument_Serif, JetBrains_Mono } from "next/font/google";
 
 import "./globals.css";
 import { AppShell } from "./app-shell";
 import { themeInitScript } from "./components/theme-provider";
 import { Providers } from "./providers";
 
-const inter = Inter({
-  variable: "--font-inter",
+const dmSans = DM_Sans({
+  variable: "--font-dm-sans",
   subsets: ["latin"],
-  // Variable axes: real weights instead of browser-synthesised bold.
-  axes: ["opsz"],
+  weight: "variable",
+  style: ["normal", "italic"],
+});
+
+// Headline emphasis only — see the `em` treatment in app/globals.css.
+const instrumentSerif = Instrument_Serif({
+  variable: "--font-instrument-serif",
+  subsets: ["latin"],
+  weight: "400",
+  style: ["normal", "italic"],
 });
 
 const jetbrainsMono = JetBrains_Mono({
@@ -33,7 +41,7 @@ export default function RootLayout({
       lang="en"
       // data-theme is stamped by themeInitScript before paint.
       suppressHydrationWarning
-      className={`${inter.variable} ${jetbrainsMono.variable} h-full antialiased`}
+      className={`${dmSans.variable} ${instrumentSerif.variable} ${jetbrainsMono.variable} h-full antialiased`}
     >
       <head>
         <script

@@ -4,7 +4,8 @@ import { useState } from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { signIn } from "next-auth/react";
-import { FileText, Loader2 } from "lucide-react";
+import { Loader2 } from "lucide-react";
+import { Mark } from "./brand";
 
 type Mode = "login" | "signup";
 
@@ -109,10 +110,10 @@ export function AuthForm({
   }
 
   return (
-    <div className="mx-auto flex w-full max-w-sm flex-col gap-7 py-6">
+    <div className="reveal mx-auto flex w-full max-w-sm flex-col gap-7 py-6">
       <div className="flex flex-col items-center gap-3 text-center">
-        <span className="flex h-11 w-11 items-center justify-center rounded-xl bg-accent text-on-accent">
-          <FileText size={20} />
+        <span className="flex h-11 w-11 items-center justify-center rounded-xl bg-accent-light">
+          <Mark size={22} />
         </span>
         <h1 className="text-3xl">{copy.title}</h1>
         <p className="text-sm text-muted">{copy.blurb}</p>

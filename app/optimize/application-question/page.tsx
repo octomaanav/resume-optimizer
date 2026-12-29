@@ -253,7 +253,7 @@ function OptimizeApplicationQuestionInner() {
         >
           <WandSparkles
             size={16}
-            className="shrink-0 brightness-125 dark:brightness-100"
+            className={`shrink-0 brightness-125 dark:brightness-100 ${busy ? "animate-pulse" : ""}`}
           />
           {busy ? "Optimizing…" : "Tailor to JD"}
         </button>

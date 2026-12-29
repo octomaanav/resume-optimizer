@@ -16,22 +16,22 @@
  */
 :root,
 [data-theme="light"] {
-  --background: #f7f8fa;
+  --background: #fcfdff;
   --surface: #ffffff;
   --surface-raised: #ffffff;
-  --surface-sunken: #eef1f4;
+  --surface-sunken: #f4f6fa;
 
-  --foreground: #202934;
-  --muted: #596774;
-  --faint: #687584;
+  --foreground: #101628;
+  --muted: #566076;
+  --faint: #6b7690;
 
-  --border: #dce2e7;
-  --border-hover: #aab7c2;
+  --border: #dfe4ef;
+  --border-hover: #b7c2d6;
 
-  --accent: #176b5b;
-  --accent-hover: #105647;
-  --accent-light: #e5f2ed;
-  --accent-dark: #125b4b;
+  --accent: #174bf1;
+  --accent-hover: #1a3cce;
+  --accent-light: #e5edff;
+  --accent-dark: #142c9a;
   --on-accent: #ffffff;
 
   --success: #4a7c46;
@@ -39,29 +39,44 @@
   --danger: #b3402f;
   --danger-light: #f7e0dc;
 
-  --shadow-color: 30 25 15;
+  --shadow-color: 38 59 107;
   --radius: 0.625rem;
+
+  /* The folded-page motif: workflow-stage inks and paper tints. */
+  --wash: #e5edff;
+  --good: #00745a;
+  --shadow: rgba(38, 59, 107, 0.12);
+  --fold: #142c9a;
+  --wing: #9bbcff;
+  --grid: #7499de;
+  --teal: #007e72;
+  --violet: #7041cc;
+  --coral: #bb471c;
+  --lagoon: #96efdd;
+  --apricot: #ffc18d;
+  --iris: #b9acff;
+  --sky: #81cfff;
 }
 
 [data-theme="dark"] {
-  --background: #101619;
-  --surface: #161e23;
-  --surface-raised: #1b252b;
-  --surface-sunken: #0d1316;
+  --background: #0c101b;
+  --surface: #151b29;
+  --surface-raised: #1a2231;
+  --surface-sunken: #101522;
 
-  --foreground: #e6edf0;
-  --muted: #a3b0ba;
-  --faint: #8b9aa6;
+  --foreground: #f2f5ff;
+  --muted: #adb8ce;
+  --faint: #94a0b8;
 
-  --border: #2c3942;
-  --border-hover: #43535f;
+  --border: #2b364d;
+  --border-hover: #3c4a66;
 
   /* Light accent maintains contrast on dark work surfaces. */
-  --accent: #80cbb5;
-  --accent-hover: #a2ddcb;
-  --accent-light: #1b352e;
-  --accent-dark: #a2ddcb;
-  --on-accent: #10251f;
+  --accent: #91b5ff;
+  --accent-hover: #bad0ff;
+  --accent-light: #1a305d;
+  --accent-dark: #4c6df2;
+  --on-accent: #091635;
 
   --success: #7fae79;
   --success-light: #16231a;
@@ -69,6 +84,20 @@
   --danger-light: #2a1613;
 
   --shadow-color: 0 0 0;
+
+  --wash: #1a305d;
+  --good: #5cebc1;
+  --shadow: rgba(0, 0, 0, 0.32);
+  --fold: #4c6df2;
+  --wing: #cfddff;
+  --grid: #628ed8;
+  --teal: #59e5ca;
+  --violet: #c4acff;
+  --coral: #ffac7c;
+  --lagoon: #026963;
+  --apricot: #9e452a;
+  --iris: #5d429f;
+  --sky: #1054ac;
 }
 
 @theme inline {
@@ -91,9 +120,23 @@
   --color-danger: var(--danger);
   --color-danger-light: var(--danger-light);
 
-  --font-sans: var(--font-inter);
+  --color-wash: var(--wash);
+  --color-good: var(--good);
+  --color-fold: var(--fold);
+  --color-wing: var(--wing);
+  --color-grid: var(--grid);
+  --color-teal: var(--teal);
+  --color-violet: var(--violet);
+  --color-coral: var(--coral);
+  --color-lagoon: var(--lagoon);
+  --color-apricot: var(--apricot);
+  --color-iris: var(--iris);
+  --color-sky: var(--sky);
+
+  --font-sans: var(--font-dm-sans);
   --font-mono: var(--font-jetbrains-mono);
-  --font-display: var(--font-inter);
+  --font-display: var(--font-dm-sans);
+  --font-serif: var(--font-instrument-serif);
 
   --radius-theme: var(--radius);
 }
@@ -111,22 +154,30 @@ html {
 body {
   background: var(--background);
   color: var(--foreground);
-  font-family: var(--font-inter), system-ui, -apple-system, sans-serif;
-  font-feature-settings: "cv11", "ss01";
-  font-variation-settings: "opsz" 32;
+  font-family: var(--font-dm-sans), system-ui, -apple-system, sans-serif;
+  letter-spacing: -0.012em;
 }
 
-/*
- * Headings are the UI sans at heavier weights with tightened tracking —
- * the optical-size axis keeps large sizes from looking loose.
- */
+/* Headings are the UI sans at a heavier weight with tightened tracking. */
 h1,
 h2,
 h3,
 .font-display {
-  font-family: var(--font-inter), system-ui, sans-serif;
-  letter-spacing: -0.021em;
-  font-variation-settings: "opsz" 40;
+  font-family: var(--font-dm-sans), system-ui, sans-serif;
+  letter-spacing: -0.03em;
+}
+
+/*
+ * The second thought in a headline — ported from the folded-page motif.
+ * Usage: "Tailor <em>your next offer.</em>"
+ */
+.font-display em,
+em.accent-emphasis {
+  font-family: var(--font-instrument-serif), Georgia, serif;
+  font-style: italic;
+  font-weight: 400;
+  color: var(--accent);
+  letter-spacing: -0.01em;
 }
 
 h1 {
@@ -289,6 +340,56 @@ select:focus-visible {
   }
 }
 
+/* ── Motion ────────────────────────────────────────────────────────────── */
+/*
+ * Shared easing + two reusable entrance patterns (ported from the Astra
+ * design system's motion.css). Native CSS only — no animation library.
+ */
+:root {
+  --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+  --ease-glide: cubic-bezier(0.4, 0, 0.2, 1);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .reveal {
+    animation: tailr-reveal 480ms var(--ease-out) both;
+  }
+  @keyframes tailr-reveal {
+    from {
+      opacity: 0;
+      transform: translateY(12px);
+    }
+  }
+
+  .unfold {
+    animation: tailr-unfold 620ms var(--ease-out) both;
+  }
+  @keyframes tailr-unfold {
+    from {
+      opacity: 0;
+      clip-path: polygon(0 0, 0 0, 0 100%, 0 100%);
+    }
+    to {
+      opacity: 1;
+      clip-path: polygon(0 0, 120% 0, 100% 100%, 0 100%);
+    }
+  }
+
+  /* Primary actions lift slightly on hover, settle on press. */
+  a[class*="bg-accent"],
+  button[class*="bg-accent"] {
+    transition-property: color, background-color, border-color, box-shadow, transform;
+  }
+  a[class*="bg-accent"]:not(:disabled):hover,
+  button[class*="bg-accent"]:not(:disabled):hover {
+    transform: translateY(-1px);
+  }
+  a[class*="bg-accent"]:not(:disabled):active,
+  button[class*="bg-accent"]:not(:disabled):active {
+    transform: translateY(0) scale(0.98);
+  }
+}
+
 /* ── Nav pending hint ──────────────────────────────────────────────────── */
 /*
  * Paired with the `useLinkStatus` hook in app/components/nav-link-pending.tsx:
@@ -343,13 +444,16 @@ select:focus-visible {
 .workspace-shell { --rail-width: 216px; }
 .workspace-rail { position: fixed; inset: 0 auto 0 0; z-index: 45; width: var(--rail-width); display: flex; flex-direction: column; background: var(--surface); border-right: 1px solid var(--border); }
 .workspace-brand { display: flex; align-items: center; gap: 11px; min-height: 88px; padding: 20px; font-size: 16px; font-weight: 650; letter-spacing: -.025em; }
-.brand-mark { display: flex; align-items: center; justify-content: center; width: 34px; height: 40px; border: 1px solid var(--accent); border-radius: 3px 9px 3px 3px; color: var(--accent); }
+.brand-mark { display: flex; align-items: center; justify-content: center; width: 28px; height: 28px; }
 .rail-label { padding: 22px 24px 12px; color: var(--muted); font-size: 10px; text-transform: uppercase; letter-spacing: .12em; font-weight: 600; }
 .workspace-nav { display: flex; flex-direction: column; gap: 4px; padding: 0 12px; }
-.workspace-nav-item { position: relative; display: flex; align-items: center; gap: 11px; min-height: 42px; border-radius: 5px; padding: 10px 12px; font-size: 13px; color: var(--muted); }
+.workspace-nav-item { position: relative; display: flex; align-items: center; gap: 11px; min-height: 42px; border-radius: 5px; padding: 10px 12px; font-size: 13px; color: var(--muted); transition: color 160ms var(--ease-out), background-color 160ms var(--ease-out); }
 .workspace-nav-item:hover { color: var(--foreground); background: var(--surface-sunken); }
 .workspace-nav-item[aria-current=page] { color: var(--accent-dark); background: var(--accent-light); font-weight: 600; }
 .workspace-nav-item[aria-current=page]::before { content: ''; position: absolute; left: -12px; top: 11px; bottom: 11px; width: 3px; background: var(--accent); }
+@media (prefers-reduced-motion: no-preference) {
+  .workspace-nav-item[aria-current=page]::before { animation: tailr-reveal 320ms var(--ease-out); }
+}
 .nav-index { margin-left: auto; font: 10px var(--font-jetbrains-mono), monospace; opacity: .6; }
 .rail-note { margin: auto 24px 28px; border-top: 1px solid var(--border); padding-top: 20px; }
 .rail-note .eyebrow { font-size: 9px; letter-spacing: .04em; }

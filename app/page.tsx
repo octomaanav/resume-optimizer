@@ -5,6 +5,8 @@ import { ArrowRight, ArrowUpRight, Check, FileText, Mail, MessageSquareText, Plu
 import { useWorkspace } from "./lib/workspace-context";
 import { buttonPrimary, buttonSecondary } from "./components/ui";
 import { formatListTimestamp } from "./lib/format-date";
+import { isWorkspaceEmpty } from "./lib/workspace-empty";
+import Landing from "./components/landing/landing";
 
 const workflows = [
   { href: "/optimize/resume", title: "Resume", detail: "Select the experience that fits the role.", icon: FileText },
@@ -13,6 +15,14 @@ const workflows = [
 ];
 
 export default function Home() {
+  const { workspace, profile, ready } = useWorkspace();
+  if (ready && isWorkspaceEmpty(profile, workspace)) {
+    return <Landing />;
+  }
+  return <Dashboard />;
+}
+
+function Dashboard() {
   const { workspace, profile, ready } = useWorkspace();
   const documents = [
     ...workspace.resumes.map(doc => ({ ...doc, kind: "Resume", href: `/resumes/${doc.id}`, icon: FileText })),

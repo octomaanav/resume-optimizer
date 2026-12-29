@@ -302,7 +302,17 @@ export default function ApplicationDetailPage() {
                 className="flex items-start gap-3 rounded-md border border-border bg-surface-raised px-3 py-2.5"
               >
                 <Badge
-                  variant={event.type === "offer" ? "success" : event.type === "autofill" ? "outline" : "default"}
+                  variant={
+                    event.type === "offer"
+                      ? "coral"
+                      : event.type === "interview"
+                        ? "violet"
+                        : event.type === "autofill"
+                          ? "teal"
+                          : event.type === "status_change"
+                            ? "accent"
+                            : "default"
+                  }
                   className="mt-0.5 shrink-0"
                 >
                   {event.type.replace("_", " ")}

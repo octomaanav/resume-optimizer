@@ -232,7 +232,7 @@ export function Badge({
   className = "",
 }: {
   children: React.ReactNode;
-  variant?: "default" | "accent" | "success" | "muted" | "outline";
+  variant?: "default" | "accent" | "success" | "muted" | "outline" | "teal" | "violet" | "coral";
   size?: "xs" | "sm";
   className?: string;
 }) {
@@ -242,6 +242,9 @@ export function Badge({
     success: "bg-success-light text-success font-medium",
     muted: "bg-surface-sunken text-faint",
     outline: "border border-border text-muted",
+    teal: "bg-teal/15 text-teal font-medium",
+    violet: "bg-violet/15 text-violet font-medium",
+    coral: "bg-coral/15 text-coral font-medium",
   }[variant];
 
   const sizeStyles = {

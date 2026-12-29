@@ -20,12 +20,12 @@ const STATUS_LABELS: Record<ApplicationStatus, string> = {
 
 const STATUS_BADGE_VARIANT: Record<
   ApplicationStatus,
-  "default" | "accent" | "success" | "muted" | "outline"
+  "default" | "accent" | "success" | "muted" | "outline" | "teal" | "violet" | "coral"
 > = {
   saved: "muted",
-  applied: "accent",
-  interviewing: "accent",
-  offer: "success",
+  applied: "teal",
+  interviewing: "violet",
+  offer: "coral",
   rejected: "outline",
   withdrawn: "outline",
 };
