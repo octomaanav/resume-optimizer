@@ -432,6 +432,7 @@ function describeFields(fields) {
     label: clip(f.label, 400),
     kind: f.kind,
     ...(f.maxChars ? { maxChars: f.maxChars } : {}),
+    ...(f.maxWords ? { maxWords: f.maxWords } : {}),
     ...(f.currentValue ? { currentValue: clip(f.currentValue, 300) } : {}),
     ...(f.options?.length ? { options: f.options.slice(0, 50) } : {}),
     ...(f.required ? { required: true } : {}),
@@ -480,9 +481,9 @@ function suggestionsFor(page, ctx) {
   const open = [];
   for (const field of page.fields || []) {
     if (field.currentValue) continue;
-    const hit = storedAnswer(field, { ...ctx, site: page.site });
+    const hit = storedAnswer(field, { ...ctx, site: page.site, url: page.url, title: page.title });
     if (hit?.text) answered.push({ selector: field.selector, label: clip(field.label, 300), text: hit.text, from: hit.from });
-    else open.push({ selector: field.selector, label: clip(field.label, 400), kind: field.kind, ...(field.maxChars ? { maxChars: field.maxChars } : {}), ...(field.options?.length ? { options: field.options.slice(0, 50) } : {}) });
+    else open.push({ selector: field.selector, label: clip(field.label, 400), kind: field.kind, ...(field.maxChars ? { maxChars: field.maxChars } : {}), ...(field.maxWords ? { maxWords: field.maxWords } : {}), ...(field.options?.length ? { options: field.options.slice(0, 50) } : {}) });
   }
   return { answered, open };
 }

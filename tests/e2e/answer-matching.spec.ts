@@ -4,7 +4,7 @@ import vm from "node:vm";
 
 /* Which stored answer a form field gets. Pure logic: no browser or app needed. */
 type Field = { label: string; kind?: string };
-const context = vm.createContext({});
+const context = vm.createContext({ URL }); // the browser provides URL
 vm.runInContext(fs.readFileSync("chrome-extension/sidebar/answer-match.js", "utf8"), context);
 const resolve = vm.runInContext("TailrAnswers.resolve", context) as (field: Field, ctx: object) => string | null;
 
@@ -42,7 +42,7 @@ test("a saved answer follows its question across wordings and boards", () => {
   expect(ask("Will you now or in the future require Acme to sponsor an immigration case?", [saved("Do you need visa sponsorship?", "No")])).toBe("No");
   expect(ask("Please tell us how you heard about this opportunity.", [saved("How did you hear about this job?", "LinkedIn")])).toBe("LinkedIn");
   expect(ask("What is your notice period?", [saved("What is your notice period?", "Two weeks", "greenhouse")])).toBe("Two weeks");
-  expect(ask("Why do you want to work here?", [saved("Why do you want to work here?", "Here", "ashby"), saved("Why do you want to work here?", "Lever", "lever")])).toBe("Lever");
+  expect(ask("What is your notice period?", [saved("What is your notice period?", "Ashby", "ashby"), saved("What is your notice period?", "Lever", "lever")])).toBe("Lever");
 });
 
 test("a similar question is not the same question", () => {
@@ -68,4 +68,44 @@ test("self-identification comes only from the user's own settings", () => {
   expect(ask("How would you describe your gender?", [], "text")).toBeNull();
   expect(ask("Do you need an accommodation for a disability?", [], "choice")).toBeNull();
   expect(resolve({ label: "Gender", kind: "dropdown" }, { profile, docs: [], demographics: {} })).toBeNull();
+});
+
+test("a 'why this company' answer written for one company is not reused for another", () => {
+  const why = saved("Why do you want to work here?", "Ramp's focus on finance automation matches the expense tooling I built.");
+  const on = (url: string, title: string) => (label: string, docs: object[]) =>
+    resolve({ label, kind: "text" }, { profile, docs, demographics, site: "greenhouse", url, title });
+  const ramp = on("https://jobs.ashbyhq.com/ramp/123/application", "Software Engineer @ Ramp");
+  const plaid = on("https://job-boards.greenhouse.io/plaid/jobs/456", "Job Application for Software Engineer at Plaid");
+  const unknown = on("https://careers.example.com/apply/789", "Apply now");
+
+  // Same question, the company it was written for: reused.
+  expect(ramp("Why do you want to work here?", [why])).toBe(why.templateAnswer);
+  // Another company, or a page whose company can't be told: skipped.
+  expect(plaid("Why do you want to work here?", [why])).toBeNull();
+  expect(unknown("Why do you want to work here?", [why])).toBeNull();
+  // A saved question naming the company doesn't carry to a generic one elsewhere.
+  expect(plaid("Why do you want to work here?", [saved("Why do you want to work at Ramp?", "Finance automation.")])).toBeNull();
+  // Other wordings of the same question are treated the same way.
+  expect(plaid("Why Plaid?", [why])).toBeNull();
+  for (const label of ["What excites you about joining us?", "Why are you interested in this role?"]) {
+    expect(plaid(label, [saved(label, "Ramp's focus on finance automation.")]), label).toBeNull();
+  }
+  expect(plaid("Why Plaid?", [saved("Why Plaid?", "Plaid's APIs are what I build on.")])).toBe("Plaid's APIs are what I build on.");
+  // A company name counts only as whole words: "ramped up" does not name Ramp.
+  const rampUp = saved("Why do you want to work here?", "I ramped up quickly on payments infrastructure.");
+  const ramp2 = on("https://jobs.ashbyhq.com/ramp/9", "Ramp");
+  expect(ramp2("Why do you want to work here?", [rampUp])).toBeNull();
+  expect(on("https://job-boards.greenhouse.io/acme-labs/jobs/1", "")("Why do you want to work here?",
+    [saved("Why do you want to work here?", "Acme Labs builds the tools I use.")])).toBe("Acme Labs builds the tools I use.");
+  // Questions about the candidate, not the company, are unaffected.
+  const leave = saved("Why are you leaving your current job?", "I'm finishing my degree.");
+  expect(plaid("Why are you leaving your current job?", [leave])).toBe(leave.templateAnswer);
+});
+
+test("the hiring company comes from the board's URL or the page title, never the role", () => {
+  const names = vm.runInContext("TailrAnswers.hiringCompanies", context) as (p: object) => string[];
+  expect(names({ url: "https://jobs.lever.co/wonderschool/abc", title: "Wonderschool - Software Engineer" })).toEqual(["wonderschool"]);
+  expect(names({ url: "https://nvidia.wd5.myworkdayjobs.com/en-US/careers/job/1" })).toEqual(["nvidia"]);
+  expect(names({ url: "https://boards.greenhouse.io/embed/job_app?for=figma&token=1" })).toEqual(["figma"]);
+  expect(names({ url: "https://example.com/jobs/1", title: "Software Engineer - Remote | Careers" })).toEqual([]);
 });

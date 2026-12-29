@@ -189,19 +189,85 @@ var TailrAnswers = (() => {
     return best;
   }
 
+  // ─── Company-specific answers ───────────────────────────────────────────────
+
+  // "Why do you want to work here?", "Why Ramp?", "What excites you about
+  // joining us?": the answer is about one company, so an answer written for
+  // another application must not be reused.
+  const ABOUT_THE_COMPANY = /\bwhy (?:do you |would you |are you )?(?:want|wish|like|interested|apply|applying|join|joining|us|here|this|our|the company|work)\b|\b(?:excites?|interests?|draws?|attracts?|motivates?) you (?:about|to)\b|\binterest(?:ed)? in (?:working (?:at|for|with) |joining )?(?:us|our|this|the company|the team)\b/;
+
+  const SLUG_HOSTS = [
+    [/(?:^|\.)greenhouse\.io$/, (u) => u.searchParams.get("for") || u.pathname.split("/")[1]],
+    [/^jobs\.lever\.co$/, (u) => u.pathname.split("/")[1]],
+    [/^jobs\.ashbyhq\.com$/, (u) => u.pathname.split("/")[1]],
+    [/^(?:apply|jobs)\.workable\.com$/, (u) => u.pathname.split("/")[1]],
+    [/^jobs\.smartrecruiters\.com$/, (u) => u.pathname.split("/")[1]],
+    [/\.myworkdayjobs\.com$/, (u) => u.hostname.split(".")[0]],
+  ];
+  const squash = (s) => normalize(s).replace(/\s+/g, "");
+
+  /**
+   * Names the hiring company may go by on this page, squashed ("Acme Labs" ->
+   * "acmelabs"): the board's company slug and the name in the page title.
+   */
+  function hiringCompanies({ url, title } = {}) {
+    const names = new Set();
+    try {
+      const u = new URL(url);
+      const slug = SLUG_HOSTS.find(([re]) => re.test(u.hostname))?.[1](u);
+      if (slug && !/^(?:embed|jobs?|careers?|boards?|en|en-us)$/i.test(slug)) names.add(squash(slug));
+    } catch {}
+    const t = String(title || "");
+    const at = t.match(/\bat\s+(.+?)\s*(?:[|·–—-]|$)/i)?.[1];
+    const lead = t.match(/^(.+?)\s+[|·–—-]\s+/)?.[1];
+    // "Software Engineer - Remote | Acme" leads with the role, not the company.
+    const ROLE = /\b(?:engineer\w*|developer|manager|intern\w*|analyst|designer|scientist|lead|director|associate|specialist|jobs?|careers?|application|apply|remote|hybrid|senior|junior|staff)\b/i;
+    for (const name of [at, lead]) if (name && name.split(/\s+/).length <= 4 && !ROLE.test(name)) names.add(squash(name));
+    return [...names].filter((n) => n.length >= 3);
+  }
+
+  /**
+   * True when the text names one of the companies as whole words: "Acme Labs"
+   * or "AcmeLabs" for "acmelabs", but not "ramped" for "ramp" or "inbox" for "box".
+   */
+  function namesCompany(text, companies) {
+    const words = normalize(String(text || "").replace(/[’']s\b/gi, "")).split(" ").filter(Boolean); // "Ramp's" names Ramp
+    return companies.some((name) => words.some((_, i) => {
+      let run = "";
+      for (let j = i; j < words.length && run.length < name.length; j++) {
+        run += words[j];
+        if (run === name) return true;
+      }
+      return false;
+    }));
+  }
+
+  /** True when a saved answer can be used for a question about the company on this page. */
+  function fitsThisCompany(doc, companies) {
+    return companies.length > 0 && namesCompany(`${doc.templateAnswer} ${doc.question} ${doc.title}`, companies);
+  }
+
   /**
    * The answer for a field and where it came from, so the sidebar can show it
    * and let the user change it at its source.
    * @param field {{label: string, kind?: string}}
-   * @param ctx {{profile, docs, demographics, site}}
+   * @param ctx {{profile, docs, demographics, site, url?, title?}} url and title are the page's,
+   *   so an answer about one company isn't reused for another
    * @returns {{text: string, from: "profile"|"saved"|"selfid", doc?: object}|null}
    *   null means "nothing stored, leave it to the user"
    */
-  function explain(field, { profile, docs, demographics, site } = {}) {
+  function explain(field, { profile, docs, demographics, site, url, title } = {}) {
     const label = field?.label;
     if (!label) return null;
     const clean = (v) => String(v ?? "").trim() || null;
-    const saved = (doc) => (doc ? { text: doc.templateAnswer.trim(), from: "saved", doc } : null);
+    // A "why us" answer is only reused when it names the company on this page;
+    // one written for another company (or a page whose company is unknown) is skipped.
+    const asked = normalize(questionLine(label));
+    const companies = hiringCompanies({ url, title });
+    const aboutCompany = ABOUT_THE_COMPANY.test(asked) ||
+      (/\b(?:why|what|how)\b/.test(asked) && namesCompany(asked, companies));
+    const saved = (doc) => (doc && (!aboutCompany || fitsThisCompany(doc, companies))
+      ? { text: doc.templateAnswer.trim(), from: "saved", doc } : null);
     const exact = () => saved(savedAnswer(label, docs, site, { exactOnly: true }));
     const fromProfile = () => {
       const text = clean(profileAnswer(label, profile));
@@ -221,7 +287,7 @@ var TailrAnswers = (() => {
   /** @returns {string|null} the answer text only */
   const resolve = (field, ctx) => explain(field, ctx)?.text ?? null;
 
-  return { resolve, explain, normalize, questionScore };
+  return { resolve, explain, normalize, questionScore, hiringCompanies };
 })();
 
 // The service worker loads this file as a module (mcp-bridge.js), where a

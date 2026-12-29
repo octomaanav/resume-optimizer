@@ -10,7 +10,7 @@ test('extension autofill stays in its originating tab after active tab changes',
     await context.route('http://localhost:3000/boundary-*', route => route.fulfill({ contentType: 'text/html', body: '<h1>Fake application</h1><label for="first">First name</label><input id="first">' }));
     const origin = await context.newPage(); await origin.goto('http://localhost:3000/boundary-a'); await origin.bringToFront();
     await worker.evaluate(async () => { const c = (globalThis as unknown as { chrome: { tabs: { query(q: object): Promise<{ id: number }[]>; sendMessage(id: number, m: object): Promise<unknown> } } }).chrome; const [tab] = await c.tabs.query({ active: true, currentWindow: true }); await c.tabs.sendMessage(tab.id, { type: 'TOGGLE_OVERLAY' }); });
-    await expect(origin.locator(`iframe[src^="chrome-extension://${id}/"]`)).toBeVisible();
+    await expect(origin.locator(`iframe[src^="chrome-extension://"]`)).toBeVisible(); // the src uses a per-session id (use_dynamic_url)
     const sidebar = origin.frames().find(f => f.url().startsWith(`chrome-extension://${id}/`))!;
     const other = await context.newPage(); await other.goto('http://localhost:3000/boundary-b'); await other.bringToFront();
     const result = await sidebar.evaluate(async () => (globalThis as unknown as { chrome: { runtime: { sendMessage(m: object): Promise<unknown> } } }).chrome.runtime.sendMessage({ type: 'RELAY_TO_CONTENT', payload: { type: 'AUTOFILL', answers: [{ selector: '#first', text: 'Origin Only', label: 'First name' }] } }));

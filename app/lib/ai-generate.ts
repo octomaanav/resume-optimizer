@@ -29,7 +29,7 @@ import { selectStories } from "@/app/lib/story-selection";
 import { entriesUsedIn, questionParts, unansweredParts } from "@/app/lib/answer-question";
 import { echoedExample } from "@/app/lib/answer-prompt";
 import { jdForLetter, letterStyleProblems } from "@/app/lib/cover-letter-prompt";
-import { instructionsFor, outputFormatFor, usesCustomPrompt } from "@/app/lib/ai-prompts";
+import { AI_SYSTEM_INSTRUCTION, instructionsFor, outputFormatFor, usesCustomPrompt } from "@/app/lib/ai-prompts";
 import { AiPromptsSchema, ResumeOverridesSchema, type ResumeDoc } from "@/app/lib/document-schemas";
 import { mergeProfileForResume } from "@/app/lib/merge-profile-for-resume";
 import { ProfileSchema } from "@/app/lib/profile-model";
@@ -269,7 +269,7 @@ async function ollamaCompleteJson(
   const options = { ...OLLAMA_OPTIONS, num_predict: maxTokens, temperature };
   const chatBase = {
     model,
-    messages: [{ role: "user", content: prompt }],
+    messages: [{ role: "system", content: AI_SYSTEM_INSTRUCTION }, { role: "user", content: prompt }],
     stream: false,
     keep_alive: OLLAMA_KEEP_ALIVE,
     options,
@@ -297,6 +297,7 @@ async function ollamaCompleteJson(
   if (!text) {
     const genBase = {
       model,
+      system: AI_SYSTEM_INSTRUCTION,
       prompt,
       stream: false,
       keep_alive: OLLAMA_KEEP_ALIVE,
@@ -755,7 +756,7 @@ async function generateText(req: Request, input: GenerateInput, prompt: string):
     const errors: string[] = [];
     for (const modelId of modelCandidates) {
       try {
-        const model = genAI.getGenerativeModel({ model: modelId });
+        const model = genAI.getGenerativeModel({ model: modelId, systemInstruction: AI_SYSTEM_INSTRUCTION });
         const result = await model.generateContent(prompt);
         text = result.response.text();
         break;
@@ -979,13 +980,20 @@ function unusableOutput(text: string) {
   );
 }
 
-/** Drops trailing sentences until the answer fits the form's limit. */
-function fitAnswer(answer: string, maxChars: number, maxWords: number): string {
-  const fits = (t: string) => (!maxChars || t.length <= maxChars) && (!maxWords || t.split(/\s+/).length <= maxWords);
+/**
+ * Drops trailing sentences until the answer fits the form's limit. A single
+ * sentence that is still too long is cut at the last whole word that fits.
+ */
+export function fitAnswer(answer: string, maxChars: number, maxWords: number): string {
+  const words = (t: string) => t.split(/\s+/).filter(Boolean).length;
+  const fits = (t: string) => (!maxChars || t.length <= maxChars) && (!maxWords || words(t) <= maxWords);
   const sentences = sentencesOf(answer);
   while (sentences.length > 1 && !fits(sentences.join("").trim())) sentences.pop();
-  const out = sentences.join("").trim();
-  return fits(out) ? out : maxChars ? out.slice(0, maxChars).replace(/\s+\S*$/, "") : out;
+  let out = sentences.join("").trim();
+  if (fits(out)) return out;
+  if (maxWords && words(out) > maxWords) out = out.split(/\s+/).filter(Boolean).slice(0, maxWords).join(" ");
+  if (maxChars && out.length > maxChars) out = out.slice(0, maxChars + 1).replace(/\s+\S*$/, "");
+  return out.replace(/[\s,;:–—-]+$/, "");
 }
 
 /**

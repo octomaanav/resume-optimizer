@@ -83,8 +83,11 @@
   });
 
   // Listen for postMessage from the sidebar iframe (e.g. close button)
+  // Only our own sidebar frame may close it, not the page or another frame.
   window.addEventListener("message", (event) => {
-    if (event.data?.type === "RO_CLOSE") setOverlayVisible(false);
+    if (event.data?.type !== "RO_CLOSE") return;
+    const frame = document.querySelector(`#${OVERLAY_ID} iframe`);
+    if (frame && event.source === frame.contentWindow) setOverlayVisible(false);
   });
 
   // Automatically scrape page on load & notify extension sidebar
@@ -953,7 +956,7 @@ function extractFormFields() {
     selector: questionSelector(q),
     kind: q.kind,
     tagName: q.el.tagName.toLowerCase(),
-    maxChars: q.kind === "text" ? getFieldLimit(q.el, q.label).maxChars : 0,
+    ...(q.kind === "text" ? getFieldLimit(q.el, q.label) : { maxChars: 0, maxWords: 0 }),
     currentValue: currentAnswer(q),
     options: q.options.map((o) => o.text).filter(Boolean).slice(0, MAX_OPTIONS),
     required: isRequiredQuestion(q),
@@ -1594,9 +1597,11 @@ async function fillText({ el, label }, answer) {
 
   const value = valueForInput(el, answer, label);
   if (value == null) return skip(`${quote(answer)} isn't valid for this field`);
-  const limit = getFieldLimit(el, label).maxChars;
+  const { maxChars: limit, maxWords } = getFieldLimit(el, label);
   // Cutting an answer mid-thought is worse than leaving it to the user.
   if (limit && value.length > limit) return skip(`Your saved answer is ${value.length} characters; this field allows ${limit}`);
+  const wordCount = String(value).split(/\s+/).filter(Boolean).length;
+  if (maxWords && wordCount > maxWords) return skip(`Your saved answer is ${wordCount} words; this question allows ${maxWords}`);
 
   setNativeValue(el, value);
   const suggestion = await pickSuggestion(el, value, label);
@@ -2326,7 +2331,8 @@ function getFieldLimit(el, questionLabel) {
 
   // 3. Limit stated in the question text itself
   const q = questionLabel || "";
-  const qWords = q.match(/(\d{2,5})\s*words?\b/i)?.[1];
+  // "150-300 words" is at most 300; "minimum 100 words" is no maximum.
+  const qWords = q.match(/(?<!(?:min(?:imum)?|at least|no fewer than)\s*(?:of\s*)?)\b(\d{2,5})\s*words?\b/i)?.[1];
   if (qWords) maxWords = parseInt(qWords, 10);
   const qChars = q.match(/(\d{2,5})\s*characters?\b/i)?.[1];
   if (qChars) {

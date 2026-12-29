@@ -206,6 +206,8 @@ const answerSource = (field) =>
     docs: state.settings.applicationAnswerDocs,
     demographics: state.settings.demographics,
     site: state.scraped?.site,
+    url: state.scraped?.url,
+    title: state.scraped?.title,
   });
 const answerFor = (field) => answerSource(field)?.text ?? null;
 const sameText = (a, b) => String(a || "").trim().toLowerCase() === String(b || "").trim().toLowerCase();

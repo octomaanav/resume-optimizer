@@ -21,7 +21,7 @@ const aliases: Record<string, string> = {
   added: 'add', add: 'add', wrote: 'write', written: 'write', write: 'write',
   reduced: 'reduce', reducing: 'reduce', cut: 'reduce', cutting: 'reduce', lowered: 'reduce', lowering: 'reduce',
   tested: 'test', testing: 'test', tests: 'test', test: 'test',
-  boost: 'improve', boosted: 'improve', boosting: 'improve',
+  boost: 'improve', boosted: 'improve', boosting: 'improve', led: 'lead',
   milliseconds: 'ms', seconds: 's', minutes: 'min',
   six: '6', five: '5', eight: '8', four: '4', three: '3', two: '2', one: '1',
 };
@@ -70,6 +70,19 @@ saving savings secure security robust seamless production users customers client
 functional led lead leading manage managed management mentor mentored owned ownership own team teams collaborate
 collaborated collaborating partnered partner award awarded winning won first place million thousand hundred percent
 quality compliance compliant accessible accessibility enterprise global critical mission large high availability uptime`);
+
+/**
+ * What a result measured, and who was in charge. These must come from the
+ * bullet being rewritten (ownership may also come from the job title), not
+ * just from somewhere in the entry: an entry that cut latency in one bullet
+ * and raised throughput in another must not end up cutting latency by the
+ * throughput's 40%, and one that led code reviews didn't lead a migration it
+ * contributed to.
+ */
+const MEASURES = contentWords(`throughput latency speed faster slower performance efficiency reliability uptime availability
+revenue sales conversion engagement retention cost costs saving savings storage memory bandwidth load`);
+const OWNERSHIP = contentWords(`led lead leading owned own ownership managed manage management mentored mentor supervised
+supervise directed headed spearheaded architected`);
 
 /** At most this many words per bullet may come only from the job description. */
 const JD_WORD_BUDGET = 3;
@@ -122,10 +135,11 @@ export function guardResumeBulletFacts(
         'name' in entry ? entry.name : '',
       ].join(' \n ');
       const entryWords = contentWords(evidence);
+      const title = 'title' in entry ? entry.title : '';
       map[id] = alignToSources(bullets, entry.bullets).flatMap((bullet, index) => {
         const source = entry.bullets[index] ?? '';
         if (bullet === source) return [bullet];
-        const reason = rejectReason(bullet, source, evidence, entryWords, jdWords, jdSkills);
+        const reason = rejectReason(bullet, source, title, evidence, entryWords, jdWords, jdSkills);
         if (!reason) return [bullet];
         warnings.push({ kind, id, index, reason: `${reason}; preserved original wording.` });
         return source ? [source] : [];
@@ -171,8 +185,8 @@ function alignToSources(bullets: string[], sources: string[]): string[] {
   return aligned;
 }
 
-function rejectReason(bullet: string, source: string, evidence: string, entryWords: Set<string>, jdWords: Set<string>,
-  jdSkills: readonly { patterns: RegExp[] }[]) {
+function rejectReason(bullet: string, source: string, title: string, evidence: string, entryWords: Set<string>,
+  jdWords: Set<string>, jdSkills: readonly { patterns: RegExp[] }[]) {
   if (startsWithVerb(source) && !startsWithVerb(bullet)) return 'Rewrite does not start with an action verb';
   if (jdSkills.some(skill => skill.patterns.some(re => source.search(re) !== -1) && !skill.patterns.some(re => bullet.search(re) !== -1))) {
     return 'Rewrite dropped a skill the job asks for';
@@ -183,6 +197,15 @@ function rejectReason(bullet: string, source: string, evidence: string, entryWor
   }
   const kept = digits(bullet);
   if ([...digits(source)].some(number => !kept.has(number))) return 'Rewrite dropped a number from the original';
+  const own = digits(source);
+  if ([...kept].some(number => !own.has(number))) return 'Rewrite took a number from a different bullet';
+  const sourceWords = contentWords(source);
+  const titleWords = contentWords(title);
+  const words = contentWords(bullet);
+  if ([...words].some(word => MEASURES.has(word) && !sourceWords.has(word))) return 'Rewrite changed what a result measures';
+  if ([...words].some(word => OWNERSHIP.has(word) && !sourceWords.has(word) && !titleWords.has(word))) {
+    return 'Rewrite claims ownership the original bullet does not';
+  }
   const sourceUnits = numberUnits(evidence);
   for (const [number, units] of numberUnits(bullet)) {
     const allowed = sourceUnits.get(number);

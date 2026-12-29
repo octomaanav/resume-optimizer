@@ -72,7 +72,7 @@ test("answers cover every part, skip stories already told and redraft instead of
     req.on("data", (c) => (body += c));
     req.on("end", () => {
       const parsed = JSON.parse(body || "{}");
-      prompts.push(String(parsed.prompt ?? parsed.messages?.map((m: { content: string }) => m.content).join("\n") ?? ""));
+      prompts.push(String(parsed.prompt ?? parsed.messages?.filter((m: { role: string }) => m.role === "user").map((m: { content: string }) => m.content).join("\n") ?? ""));
       const reply = JSON.stringify({ optimizedAnswer: replies[Math.min(prompts.length - 1, replies.length - 1)] });
       res.setHeader("Content-Type", "application/json");
       res.end(JSON.stringify({ message: { content: reply }, response: reply, done: true }));
