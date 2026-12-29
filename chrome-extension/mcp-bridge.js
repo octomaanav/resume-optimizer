@@ -251,7 +251,7 @@ async function saveDeviceWrites(owner, writes) {
   if (result?.error) throw new BridgeError(result.error);
 }
 
-/** Profile + saved answers + self-ID answers, for matching form fields. */
+/** Profile + saved answers, for matching form fields. */
 async function answerContext() {
   const ws = await workspaceForTools();
   let profile = ws.snapshot?.profile;
@@ -261,8 +261,7 @@ async function answerContext() {
     profile = p.ok ? (await p.json()).profile : null;
     docs = w.ok ? (await w.json()).workspace?.applicationAnswerDocs : [];
   }
-  const { demographics } = await chrome.storage.local.get("demographics");
-  return { profile: profile || {}, docs: docs || [], demographics: demographics || {} };
+  return { profile: profile || {}, docs: docs || [] };
 }
 
 /* ── Tabs and pages ─────────────────────────────────────────────────────── */
@@ -537,7 +536,7 @@ const BROWSER_TOOLS = [
   {
     name: "suggest_answers",
     title: "Suggest stored answers",
-    description: "For each empty field on the page, the answer TailR's autofill would use (from the profile, saved answers or self-ID settings) and where it came from. Fields with no stored answer are listed as open; write those with answer_question or get_writing_context, then fill_fields.",
+    description: "For each empty field on the page, the answer TailR's autofill would use (from the profile or saved answers) and where it came from. Fields with no stored answer are listed as open; write those with answer_question or get_writing_context, then fill_fields.",
     inputSchema: obj(tabIdArg),
     annotations: { readOnlyHint: true, openWorldHint: true },
     run: async ({ tabId }) => {

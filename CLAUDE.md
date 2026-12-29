@@ -215,7 +215,11 @@ Next.js 16 App Router application (React 19, Tailwind CSS v4) for creating and A
   resyncs on its own. The look is the zinc theme in `sidebar.css` (tokens at
   the top; `--good` is the only colour, for done/matched).
 - Autofill never calls AI. `sidebar/answer-match.js` picks a stored answer
-  (profile, saved Q&A, self-ID settings) or returns null, and null means skip.
+  (profile or saved Q&A) or returns null, and null means skip. Self-ID (EEOC)
+  questions use a saved answer with the same wording or, failing that, one to
+  the same kind of question (`selfIdCategory()`: gender, race, Hispanic,
+  veteran, disability, pronouns); never a loose match, and orientation or
+  transgender questions need their exact wording saved.
   A saved answer to a question about the company ("Why do you want to work
   here?", "Why Ramp?") is used only when it names the hiring company, read
   from the board URL or page title (`hiringCompanies()`).

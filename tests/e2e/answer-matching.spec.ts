@@ -9,9 +9,8 @@ vm.runInContext(fs.readFileSync("chrome-extension/sidebar/answer-match.js", "utf
 const resolve = vm.runInContext("TailrAnswers.resolve", context) as (field: Field, ctx: object) => string | null;
 
 const profile = JSON.parse(fs.readFileSync("tests/fixtures/cs-candidate.json", "utf8"));
-const demographics = { gender: "Male", race: "Asian", hispanic: "No", veteran: "I am not a protected veteran", disability: "No", pronouns: "" };
 const saved = (question: string, templateAnswer: string, source = "") => ({ question, title: question.slice(0, 80), templateAnswer, source, updatedAt: 1 });
-const ask = (label: string, docs: object[] = [], kind = "text") => resolve({ label, kind }, { profile, docs, demographics, site: "lever" });
+const ask = (label: string, docs: object[] = [], kind = "text") => resolve({ label, kind }, { profile, docs, site: "lever" });
 
 test("profile facts fill only fields that ask for them", () => {
   const [first, last] = profile.name.split(" ");
@@ -60,20 +59,35 @@ test("a similar question is not the same question", () => {
   for (const [question, asked] of cases) expect(ask(asked, [saved(question, "Stored")]), asked).toBeNull();
 });
 
-test("self-identification comes only from the user's own settings", () => {
-  expect(ask("Gender", [], "dropdown")).toBe("Male");
-  expect(ask("Are you Hispanic/Latino?", [], "dropdown")).toBe("No");
-  expect(ask("Sexual orientation", [], "dropdown")).toBeNull();
-  expect(ask("Pronouns", [], "choice")).toBeNull(); // left blank in settings
-  expect(ask("How would you describe your gender?", [], "text")).toBeNull();
-  expect(ask("Do you need an accommodation for a disability?", [], "choice")).toBeNull();
-  expect(resolve({ label: "Gender", kind: "dropdown" }, { profile, docs: [], demographics: {} })).toBeNull();
+test("self-identification uses saved answers to the same kind of question, never a loose match", () => {
+  const docs = [
+    saved("Gender", "Male"), saved("Please identify your race", "Asian"), saved("Are you Hispanic/Latinx?", "No"),
+    saved("Veteran Status", "I am not a protected veteran"), saved("Disability Status", "No, I do not have a disability"),
+    saved("Are you a person of transgender experience?", "No"),
+  ];
+  // Other wordings of a saved question.
+  expect(ask("What is your gender identity?", docs, "dropdown")).toBe("Male");
+  expect(ask("Which ethnicity(ies) do you identify with? Please select all that apply.", docs, "checkbox")).toBe("Asian");
+  expect(ask("Are you Hispanic or Latino?", docs, "choice")).toBe("No");
+  expect(ask("US candidates only: Are you a veteran/have you served in the military?", docs, "choice")).toBe("I am not a protected veteran");
+  expect(ask("Do you live with a disability (as outlined by the ADA)?", docs, "choice")).toBe("No, I do not have a disability");
+  // Never across kinds, and never by loose wording.
+  expect(ask("Pronouns", docs, "choice")).toBeNull();
+  expect(ask("Sexual orientation", docs, "dropdown")).toBeNull();
+  expect(ask("Do you identify as transgender?", docs, "choice")).toBeNull(); // saved, but in other words
+  expect(ask("Are you a person of transgender experience?", docs, "choice")).toBe("No"); // the same words
+  expect(ask("How would you describe your gender?", docs, "text")).toBeNull(); // free text
+  expect(ask("Do you need an accommodation for a disability?", docs, "choice")).toBeNull();
+  expect(ask("Gender", [], "dropdown")).toBeNull();
+  // The closest saved wording wins.
+  const two = [saved("Race", "Asian (Not Hispanic or Latino)"), saved("Please select up to 2 ethnicities that you most closely identify with.", "South Asian")];
+  expect(ask("Please select up to 2 ethnicities you identify with", two, "checkbox")).toBe("South Asian");
 });
 
 test("a 'why this company' answer written for one company is not reused for another", () => {
   const why = saved("Why do you want to work here?", "Ramp's focus on finance automation matches the expense tooling I built.");
   const on = (url: string, title: string) => (label: string, docs: object[]) =>
-    resolve({ label, kind: "text" }, { profile, docs, demographics, site: "greenhouse", url, title });
+    resolve({ label, kind: "text" }, { profile, docs, site: "greenhouse", url, title });
   const ramp = on("https://jobs.ashbyhq.com/ramp/123/application", "Software Engineer @ Ramp");
   const plaid = on("https://job-boards.greenhouse.io/plaid/jobs/456", "Job Application for Software Engineer at Plaid");
   const unknown = on("https://careers.example.com/apply/789", "Apply now");

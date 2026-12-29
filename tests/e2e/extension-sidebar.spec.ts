@@ -735,6 +735,44 @@ test("single-line boxes that ask an open-ended question get an AI button; fact f
   } finally { await session.context.close(); }
 });
 
+test("the generate-with-instructions box keeps what was typed, whatever the page does", async () => {
+  const session = await launch();
+  try {
+    const sent: Record<string, unknown>[] = [];
+    await session.context.route(`${APP}/api/ai/generate`, (route) => {
+      sent.push(route.request().postDataJSON());
+      return route.fulfill({ json: { optimizedAnswer: "I led the web team." } });
+    });
+    // A page that styles every textarea and button, ticks a clock, counts the
+    // keys it sees, and removes elements it didn't render.
+    const html = `<!doctype html><meta charset="utf-8"><title>Apply</title>
+      <style>textarea { line-height: 0.2 !important; letter-spacing: 3px !important } button { display: block !important }</style>
+      <form id="application_form"><label for="why">Describe a project you led and why it mattered.</label>
+        <textarea id="why" style="display:block;width:500px;height:150px"></textarea><p id="clock"></p></form>
+      <script>
+        let n = 0; setInterval(() => { document.getElementById("clock").textContent = "tick " + n++; }, 300);
+        window.keys = 0; document.addEventListener("keydown", () => window.keys++);
+        window.sweep = () => { for (const c of [...document.documentElement.children]) if (c.className.includes("menu")) c.remove(); };
+      </script>`;
+    const { page } = await openOn(session, `${SITE}/jobs/13/apply`, html);
+    await expectSoon(page.locator(".ro-ai-gen-btn")).toHaveCount(1);
+    await page.locator(".ro-ai-gen-btn").click();
+    await page.locator('.ro-ai-menu [data-act="custom"]').click();
+    await expect(page.locator('.ro-ai-menu [data-act="generate"]')).toBeHidden();
+    const box = page.locator(".ro-ai-menu textarea");
+    await box.pressSequentially("Use my web lead role", { delay: 10 });
+    expect(await box.evaluate((e) => [getComputedStyle(e).letterSpacing, parseFloat(getComputedStyle(e).lineHeight) > 12])).toEqual(["normal", true]);
+    expect(await page.evaluate(() => (window as any).keys)).toBe(0); // eslint-disable-line @typescript-eslint/no-explicit-any
+    await page.evaluate(() => (window as any).sweep()); // eslint-disable-line @typescript-eslint/no-explicit-any
+    await page.waitForTimeout(2500);
+    await expect(box).toHaveValue("Use my web lead role");
+    await page.locator('.ro-ai-menu [data-act="submit"]').click();
+    await expectSoon(page.locator("#why")).toHaveValue("I led the web team.");
+    expect(sent[0].customInstructions).toBe("Use my web lead role");
+    await expect(page.locator(".ro-ai-menu")).toHaveCount(0);
+  } finally { await session.context.close(); }
+});
+
 test("an AI answer is asked the whole question, with the form's other answers and the applicant's own draft", async () => {
   const session = await launch();
   try {

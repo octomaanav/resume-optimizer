@@ -440,15 +440,20 @@ function looksLikeApplicationPage() {
 }
 
 let autoScrapeTimer = null;
+let autoScrapeDueBy = 0;
+/** Waits for the page to settle, but no longer than 3 s: a page with a ticking clock never settles. */
 function scheduleAutoScrape(delayMs = 600) {
   clearTimeout(autoScrapeTimer);
+  const now = Date.now();
+  if (!autoScrapeDueBy) autoScrapeDueBy = now + 3000;
   autoScrapeTimer = setTimeout(() => {
+    autoScrapeDueBy = 0;
     try {
       runAutoScrape();
     } catch (e) {
       console.warn("[Tailr] Auto-scrape failed:", e);
     }
-  }, delayMs);
+  }, Math.max(0, Math.min(delayMs, autoScrapeDueBy - now)));
 }
 
 function runAutoScrape() {
@@ -1941,57 +1946,14 @@ const SPINNER_SVG = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" 
   <path d="M12 2a10 10 0 0 1 10 10" style="animation:ro-spin 0.7s linear infinite;transform-origin:center"/>
 </svg>`;
 
-function injectEssayButtonStyles() {
-  if (document.getElementById("ro-ai-btn-styles")) return;
-  const s = document.createElement("style");
-  s.id = "ro-ai-btn-styles";
-  s.textContent = `
-    .${RO_BTN_CLASS} {
-      position: fixed !important;
-      z-index: 2147483645 !important;
-      width: 28px !important;
-      height: 28px !important;
-      border-radius: 8px !important;
-      background: linear-gradient(180deg, #3f3f46 0%, #18181b 100%) !important;
-      color: #fafafa !important;
-      border: 1px solid rgba(255,255,255,0.10) !important;
-      cursor: pointer !important;
-      display: flex !important;
-      align-items: center !important;
-      justify-content: center !important;
-      padding: 0 !important;
-      margin: 0 !important;
-      box-shadow: 0 1px 2px rgba(0,0,0,0.30), 0 4px 12px rgba(9,9,11,0.18), inset 0 1px 0 rgba(255,255,255,0.08) !important;
-      opacity: 0.9 !important;
-      transition: opacity 0.15s, transform 0.12s, box-shadow 0.15s !important;
-      pointer-events: auto !important;
-      line-height: 1 !important;
-    }
-    .${RO_BTN_CLASS}:hover { opacity: 1 !important; transform: translateY(-1px) !important; box-shadow: 0 2px 4px rgba(0,0,0,0.30), 0 8px 18px rgba(9,9,11,0.24), inset 0 1px 0 rgba(255,255,255,0.10) !important; }
-    .${RO_BTN_CLASS}:focus-visible { outline: 2px solid #a1a1aa !important; outline-offset: 2px !important; }
-    .${RO_BTN_CLASS}:disabled { cursor: wait !important; opacity: 1 !important; transform: none !important; }
-    .${RO_BTN_CLASS} svg { width: 14px !important; height: 14px !important; pointer-events: none !important; }
-    @keyframes ro-spin { to { transform: rotate(360deg); } }
-    .${RO_BTN_CLASS}:disabled svg { animation: ro-spin 0.75s linear infinite !important; }
-
-    .ro-ai-loading {
-      position: fixed !important;
-      z-index: 2147483646 !important;
-      display: flex !important;
-      align-items: center !important;
-      gap: 6px !important;
-      padding: 5px 10px !important;
-      background: #18181b !important;
-      color: #fafafa !important;
-      border: 1px solid rgba(255,255,255,0.10) !important;
-      border-radius: 999px !important;
-      font: 600 11px/1.2 system-ui, -apple-system, "Segoe UI", sans-serif !important;
-      box-shadow: 0 4px 14px rgba(9,9,11,0.25) !important;
-      pointer-events: none !important;
-      white-space: nowrap !important;
-    }
-    .ro-ai-loading svg { width: 13px !important; height: 13px !important; animation: ro-spin 0.75s linear infinite !important; }
-
+/*
+ * The generate menu lives in a shadow root: job sites style every textarea and
+ * button (line-height, letter-spacing, display), and those rules used to reach
+ * this menu, squashing the instructions box and keeping hidden items visible.
+ */
+const RO_MENU_CSS = `
+    :host { all: initial !important; }
+    .ro-ai-menu [hidden] { display: none !important; }
     .ro-ai-menu {
       position: fixed !important;
       z-index: 2147483646 !important;
@@ -2069,6 +2031,59 @@ function injectEssayButtonStyles() {
       .ro-ai-menu-custom textarea { background: #27272a !important; color: #fafafa !important; border-color: #3f3f46 !important; }
       .ro-ai-menu-back { background: #27272a !important; color: #d4d4d8 !important; border-color: #3f3f46 !important; }
     }
+`;
+
+function injectEssayButtonStyles() {
+  if (document.getElementById("ro-ai-btn-styles")) return;
+  const s = document.createElement("style");
+  s.id = "ro-ai-btn-styles";
+  s.textContent = `
+    .${RO_BTN_CLASS} {
+      position: fixed !important;
+      z-index: 2147483645 !important;
+      width: 28px !important;
+      height: 28px !important;
+      border-radius: 8px !important;
+      background: linear-gradient(180deg, #3f3f46 0%, #18181b 100%) !important;
+      color: #fafafa !important;
+      border: 1px solid rgba(255,255,255,0.10) !important;
+      cursor: pointer !important;
+      display: flex !important;
+      align-items: center !important;
+      justify-content: center !important;
+      padding: 0 !important;
+      margin: 0 !important;
+      box-shadow: 0 1px 2px rgba(0,0,0,0.30), 0 4px 12px rgba(9,9,11,0.18), inset 0 1px 0 rgba(255,255,255,0.08) !important;
+      opacity: 0.9 !important;
+      transition: opacity 0.15s, transform 0.12s, box-shadow 0.15s !important;
+      pointer-events: auto !important;
+      line-height: 1 !important;
+    }
+    .${RO_BTN_CLASS}:hover { opacity: 1 !important; transform: translateY(-1px) !important; box-shadow: 0 2px 4px rgba(0,0,0,0.30), 0 8px 18px rgba(9,9,11,0.24), inset 0 1px 0 rgba(255,255,255,0.10) !important; }
+    .${RO_BTN_CLASS}:focus-visible { outline: 2px solid #a1a1aa !important; outline-offset: 2px !important; }
+    .${RO_BTN_CLASS}:disabled { cursor: wait !important; opacity: 1 !important; transform: none !important; }
+    .${RO_BTN_CLASS} svg { width: 14px !important; height: 14px !important; pointer-events: none !important; }
+    @keyframes ro-spin { to { transform: rotate(360deg); } }
+    .${RO_BTN_CLASS}:disabled svg { animation: ro-spin 0.75s linear infinite !important; }
+
+    .ro-ai-loading {
+      position: fixed !important;
+      z-index: 2147483646 !important;
+      display: flex !important;
+      align-items: center !important;
+      gap: 6px !important;
+      padding: 5px 10px !important;
+      background: #18181b !important;
+      color: #fafafa !important;
+      border: 1px solid rgba(255,255,255,0.10) !important;
+      border-radius: 999px !important;
+      font: 600 11px/1.2 system-ui, -apple-system, "Segoe UI", sans-serif !important;
+      box-shadow: 0 4px 14px rgba(9,9,11,0.25) !important;
+      pointer-events: none !important;
+      white-space: nowrap !important;
+    }
+    .ro-ai-loading svg { width: 13px !important; height: 13px !important; animation: ro-spin 0.75s linear infinite !important; }
+
   `;
   document.documentElement.appendChild(s);
 }
@@ -2119,7 +2134,7 @@ function isEssayField(el, label = "") {
 }
 
 /** Our own floating UI, which must not count as covering a field. */
-const isOurs = (node) => Boolean(node?.closest?.(`.${RO_BTN_CLASS}, .ro-ai-menu, .ro-ai-loading, #resume-optimizer-overlay`));
+const isOurs = (node) => Boolean(node?.closest?.(`.${RO_BTN_CLASS}, .ro-ai-menu-host, .ro-ai-loading, #resume-optimizer-overlay`));
 
 /**
  * Pins the button to the field's bottom-right corner, or hides it when that
@@ -2201,19 +2216,26 @@ function injectEssayButtons(fields) {
 
 // ── AI generate menu (Generate / Generate with instructions) ──
 
-let roOpenMenu = null;
+let roOpenMenu = null;     // the shadow host on the page
 let roOpenMenuBtn = null;
+let roMenuKeeper = null;    // puts the menu back if the page removes it
+
+/** The menu panel inside the open menu's shadow root. */
+const menuPanel = () => roOpenMenu?.shadowRoot?.querySelector(".ro-ai-menu");
 
 function repositionOpenMenu() {
-  if (roOpenMenu && roOpenMenuBtn) positionMenu(roOpenMenu, roOpenMenuBtn);
+  if (roOpenMenu && roOpenMenuBtn) positionMenu(menuPanel(), roOpenMenuBtn);
 }
 
 function closeFieldMenu() {
   if (roOpenMenu) {
+    roMenuKeeper?.disconnect();
+    roMenuKeeper = null;
     roOpenMenu.remove();
     roOpenMenu = null;
     roOpenMenuBtn = null;
     document.removeEventListener("mousedown", onMenuOutsideClick, true);
+    document.removeEventListener("keydown", onMenuEscape, true);
     window.removeEventListener("scroll", repositionOpenMenu, true);
     window.removeEventListener("resize", repositionOpenMenu);
   }
@@ -2222,11 +2244,19 @@ function closeFieldMenu() {
 function onMenuOutsideClick(e) {
   // Ignore clicks on a sparkle button — its own handler toggles the menu.
   if (e.target.closest?.(`.${RO_BTN_CLASS}`)) return;
-  if (roOpenMenu && !roOpenMenu.contains(e.target)) closeFieldMenu();
+  // Clicks inside a shadow root reach the page as clicks on its host.
+  if (roOpenMenu && !e.composedPath().includes(roOpenMenu)) closeFieldMenu();
+}
+
+function onMenuEscape(e) {
+  if (e.key === "Escape" && roOpenMenu) closeFieldMenu();
 }
 
 function positionMenu(menu, btn) {
+  if (!menu) return;
   const r = btn.getBoundingClientRect();
+  // The page hid or replaced the field: keep the menu where it is.
+  if (!btn.isConnected || (r.width === 0 && r.height === 0)) return;
   const w = 280, gap = 6;
   let left = r.right - w;
   if (left < 8) left = 8;
@@ -2241,63 +2271,87 @@ function positionMenu(menu, btn) {
 
 function openFieldMenu(field, el, btn) {
   if (roOpenMenu) { closeFieldMenu(); return; }
-  injectEssayButtonStyles();
 
-  const menu = document.createElement("div");
-  menu.className = "ro-ai-menu";
-
+  const host = document.createElement("div");
+  host.className = "ro-ai-menu-host";
+  const root = host.attachShadow({ mode: "open" });
   const sparkle = SPARKLE_SVG;
-  menu.innerHTML = `
-    <button type="button" class="ro-ai-menu-item" data-act="generate">
-      ${sparkle}
-      <span>Generate
-        <span class="ro-ai-menu-item-sub">From your profile + this job</span>
-      </span>
-    </button>
-    <button type="button" class="ro-ai-menu-item" data-act="custom">
-      ${sparkle}
-      <span>Generate with instructions
-        <span class="ro-ai-menu-item-sub">Tell it which experience / angle to use</span>
-      </span>
-    </button>
-    <div class="ro-ai-menu-custom" style="display:none">
-      <textarea placeholder="e.g. Use my Web Lead role and focus on how I led the team and shipped the project."></textarea>
-      <div class="ro-ai-menu-row">
-        <button type="button" class="ro-ai-menu-back" data-act="back">Back</button>
-        <button type="button" class="ro-ai-menu-submit" data-act="submit">Generate</button>
+  root.innerHTML = `<style>${RO_MENU_CSS}</style>
+    <div class="ro-ai-menu" role="menu">
+      <button type="button" class="ro-ai-menu-item" data-act="generate">
+        ${sparkle}
+        <span>Generate
+          <span class="ro-ai-menu-item-sub">From your profile + this job</span>
+        </span>
+      </button>
+      <button type="button" class="ro-ai-menu-item" data-act="custom">
+        ${sparkle}
+        <span>Generate with instructions
+          <span class="ro-ai-menu-item-sub">Tell it which experience / angle to use</span>
+        </span>
+      </button>
+      <div class="ro-ai-menu-custom" hidden>
+        <textarea placeholder="e.g. Use my Web Lead role and focus on how I led the team and shipped the project."></textarea>
+        <div class="ro-ai-menu-row">
+          <button type="button" class="ro-ai-menu-back" data-act="back">Back</button>
+          <button type="button" class="ro-ai-menu-submit" data-act="submit">Generate</button>
+        </div>
       </div>
     </div>`;
 
-  document.documentElement.appendChild(menu);
-  roOpenMenu = menu;
+  // Typing here is not typing into the page: its shortcuts and form logic
+  // (which can close popups or re-render on keys and focus changes) never see it.
+  for (const type of ["keydown", "keyup", "keypress", "input", "beforeinput", "paste", "focusin", "focusout", "wheel"]) {
+    host.addEventListener(type, (e) => {
+      e.stopPropagation();
+    });
+  }
+
+  document.documentElement.appendChild(host);
+  roOpenMenu = host;
   roOpenMenuBtn = btn;
+  const menu = menuPanel();
   positionMenu(menu, btn);
   document.addEventListener("mousedown", onMenuOutsideClick, true);
+  document.addEventListener("keydown", onMenuEscape, true);
   window.addEventListener("scroll", repositionOpenMenu, true);
   window.addEventListener("resize", repositionOpenMenu);
+  // Some sites drop elements they didn't render; put the menu (and what was typed) back.
+  roMenuKeeper = new MutationObserver(() => {
+    if (roOpenMenu === host && !host.isConnected) document.documentElement.appendChild(host);
+  });
+  roMenuKeeper.observe(document.documentElement, { childList: true });
 
-  const customArea = menu.querySelector(".ro-ai-menu-custom");
-  const items = menu.querySelectorAll(".ro-ai-menu-item");
+  const customArea = root.querySelector(".ro-ai-menu-custom");
+  const items = root.querySelectorAll(".ro-ai-menu-item");
+  const textarea = customArea.querySelector("textarea");
+  const submit = () => {
+    const instructions = textarea.value.trim();
+    closeFieldMenu();
+    runFieldGenerate(field, el, btn, instructions);
+  };
+  // Ctrl/Cmd+Enter generates.
+  textarea.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) { e.preventDefault(); submit(); }
+  });
 
-  menu.addEventListener("click", (e) => {
-    const act = e.target.closest("[data-act]")?.dataset.act;
+  root.addEventListener("click", (e) => {
+    const act = e.target.closest?.("[data-act]")?.dataset.act;
     if (!act) return;
     if (act === "generate") {
       closeFieldMenu();
       runFieldGenerate(field, el, btn, "");
     } else if (act === "custom") {
-      items.forEach((i) => (i.style.display = "none"));
-      customArea.style.display = "block";
+      items.forEach((i) => (i.hidden = true));
+      customArea.hidden = false;
       positionMenu(menu, btn);
-      customArea.querySelector("textarea").focus();
+      textarea.focus();
     } else if (act === "back") {
-      customArea.style.display = "none";
-      items.forEach((i) => (i.style.display = ""));
+      customArea.hidden = true;
+      items.forEach((i) => (i.hidden = false));
       positionMenu(menu, btn);
     } else if (act === "submit") {
-      const instructions = customArea.querySelector("textarea").value.trim();
-      closeFieldMenu();
-      runFieldGenerate(field, el, btn, instructions);
+      submit();
     }
   });
 }

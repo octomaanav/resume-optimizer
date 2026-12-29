@@ -30,7 +30,6 @@ const state = {
     resumes: [],                 // saved résumés from the app; the primary one is attached on autofill
     primaryResumeId: "",         // set in the app ("" = the most recently edited résumé)
     coverLetterTemplate: "",     // the latest base cover letter, which sidebar letters start from
-    demographics: null,          // voluntary self-ID answers, set by the user only
   },
   scraped: null,                // { jd, fields, resumeFileInputs?, url, title, jobKey }
   fillState: new Map(),         // selector → { filled: boolean, reason?: string }
@@ -199,12 +198,11 @@ function renderJobBar() {
 
 // ─── Form fields ──────────────────────────────────────────────────────────────
 
-/** The stored answer for a field and where it came from (saved answer, profile, self-ID), or null. */
+/** The stored answer for a field and where it came from (saved answer or profile), or null. */
 const answerSource = (field) =>
   TailrAnswers.explain(field, {
     profile: state.settings.profile,
     docs: state.settings.applicationAnswerDocs,
-    demographics: state.settings.demographics,
     site: state.scraped?.site,
     url: state.scraped?.url,
     title: state.scraped?.title,
@@ -256,7 +254,6 @@ function renderFields() {
 /** Where an answer came from, so a wrong one can be fixed at its source. */
 function sourceNote(source, field) {
   if (source.from === "profile") return "From your profile";
-  if (source.from === "selfid") return "From your self-identification settings";
   const asked = TailrAnswers.normalize(fieldLabel(field.label));
   const savedQ = source.doc.question || source.doc.title || "";
   return TailrAnswers.normalize(savedQ) === asked ? "Saved answer" : `Saved answer to “${savedQ.length > 70 ? `${savedQ.slice(0, 70)}…` : savedQ}”`;
@@ -272,9 +269,7 @@ function readyRow({ field, value, filled: done }, index) {
     ? ""
     : shown.from === "saved"
       ? `<button class="btn btn-quiet btn-sm" type="button" data-act="toggle" data-idle="Edit" aria-expanded="${open}" aria-controls="drawer-${index}">${open ? "Cancel" : "Edit"}</button>`
-      : shown.from === "profile"
-        ? `<button class="btn btn-quiet btn-sm" type="button" data-act="edit-profile" title="Edit in Tailr">Edit ${icon("external")}</button>`
-        : `<button class="btn btn-quiet btn-sm" type="button" data-act="edit-selfid">Change</button>`;
+      : `<button class="btn btn-quiet btn-sm" type="button" data-act="edit-profile" title="Edit in Tailr">Edit ${icon("external")}</button>`;
   const draft = state.drafts.get(field.selector) ?? value ?? "";
   return `
     <div class="field-item" data-selector="${esc(field.selector)}">
@@ -429,9 +424,6 @@ function handleFieldClick(event) {
     if (source?.from === "saved") safeAsync(deleteSavedAnswer)(source.doc, btn, selector);
   } else if (btn.dataset.act === "edit-profile") {
     openAppPath("/profile");
-  } else if (btn.dataset.act === "edit-selfid") {
-    showView("settings");
-    $("demo-gender")?.closest(".group")?.scrollIntoView({ block: "start" });
   }
 }
 
@@ -826,12 +818,6 @@ const DEFAULT_STANDALONE_PROFILE = {
   education: [], experience: [], projects: [], skills: [], skillCategories: [],
 };
 
-// EEOC / voluntary self-identification answers. Every field defaults to
-// declining — a protected characteristic is never inferred from the profile,
-// it is only ever what the user typed here.
-const DEMOGRAPHIC_KEYS = ["gender", "race", "hispanic", "veteran", "disability", "pronouns"];
-const DEFAULT_DEMOGRAPHICS = { gender: "", race: "", hispanic: "", veteran: "", disability: "", pronouns: "" };
-
 const hasProfile = () => Boolean(state.settings.profile?.name?.trim());
 
 function normalizeOllamaBaseUrl(url) {
@@ -863,7 +849,7 @@ async function loadSettings() {
   const stored = await chrome.storage.local.get([
     "appUrl", "aiProvider", "geminiApiKey", "groqApiKey", "groqModel", "anthropicApiKey", "anthropicModel", "ollamaBaseUrl", "ollamaModel",
     "aiProviderKeys", "aiProviderModels", "openAiCompatibleBaseUrl",
-    "skillsMd", "personalContext", "profile", "applicationAnswerDocs", "demographics", "resumes", "primaryResumeId", "coverLetterTemplate",
+    "skillsMd", "personalContext", "profile", "applicationAnswerDocs", "resumes", "primaryResumeId", "coverLetterTemplate",
   ]);
   state.settings = {
     ...aiSettings(stored),
@@ -875,33 +861,12 @@ async function loadSettings() {
     resumes: Array.isArray(stored.resumes) ? stored.resumes : [],
     primaryResumeId: stored.primaryResumeId || "",
     coverLetterTemplate: stored.coverLetterTemplate || "",
-    demographics: { ...DEFAULT_DEMOGRAPHICS, ...(stored.demographics || {}) },
   };
+  // Self-ID answers used to be kept here as well; they're saved answers now.
+  chrome.storage.local.remove("demographics").catch(() => {});
   $("inp-app-url").value = state.settings.appUrl;
   $("inp-app-url").placeholder = DEFAULT_APP_URL;
-  renderDemographics();
   renderAiAppSites().catch(() => {});
-}
-
-/** Populate the self-ID inputs from storage. */
-function renderDemographics() {
-  const d = state.settings.demographics || DEFAULT_DEMOGRAPHICS;
-  for (const key of DEMOGRAPHIC_KEYS) {
-    const el = $(`demo-${key}`);
-    if (el) el.value = d[key] || "";
-  }
-}
-
-/** Persist the self-ID inputs as the user edits them. */
-function saveDemographics() {
-  const next = { ...DEFAULT_DEMOGRAPHICS };
-  for (const key of DEMOGRAPHIC_KEYS) {
-    const el = $(`demo-${key}`);
-    if (el) next[key] = el.value.trim();
-  }
-  state.settings.demographics = next;
-  chrome.storage.local.set({ demographics: next }).then(() => toast("Saved")).catch(() => {});
-  renderFields();
 }
 
 function askToConnect() {
@@ -1042,8 +1007,7 @@ async function connectAndSync({ silent }) {
     coverLetterTemplate: coverLetterTemplate || "",
   };
   // Built PDFs are keyed by the profile they show, so a changed profile simply misses.
-  // Self-ID answers live only in this browser, so carry them across.
-  state.settings = { ...synced, demographics: state.settings.demographics };
+  state.settings = synced;
   await chrome.storage.local.set(synced).catch(() => {});
   if (!silent) $("inp-app-url").value = appUrl;
 
@@ -1131,7 +1095,6 @@ function bindEvents() {
     if (e.key === "Enter") $("btn-connect").click();
   });
   on("profile-body", "click", safeAsync(handleCopy));
-  for (const key of DEMOGRAPHIC_KEYS) on(`demo-${key}`, "change", saveDemographics);
   on("btn-mcp-allow", "click", safeAsync(toggleThisSiteForAiApps));
   on("mcp-sites", "click", safeAsync(handleAiAppSiteClick));
   on("btn-mcp-copy", "click", safeAsync(async () => {

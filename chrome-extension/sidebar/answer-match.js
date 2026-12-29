@@ -2,7 +2,7 @@
  * answer-match.js — decides which stored answer, if any, belongs to a form field.
  *
  * Pure functions, no DOM and no network. A field is answered only from the
- * profile, the user's self-ID preferences or a saved Q&A answer. Anything else
+ * profile or a saved Q&A answer. Anything else
  * returns null and autofill skips it, so every rule here prefers skipping over
  * putting the wrong answer on an application.
  */
@@ -86,20 +86,47 @@ var TailrAnswers = (() => {
 
   const DEMOGRAPHIC_RE = /\b(?:gender|sex|race|racial|ethnic\w*|hispanic|latin[oax]|veteran|military|disab\w*|transgender|pronouns?|sexual orientation|lgbt\w*)\b/i;
 
-  /** Only ever what the user chose in Settings; blank leaves the question alone. */
-  function selfIdAnswer(field, demographics) {
-    const l = String(field.label || "").toLowerCase();
-    if (!DEMOGRAPHIC_RE.test(l) || /accommodat|spouse/.test(l)) return null;
-    const d = demographics || {};
-    const pick = (v) => String(v || "").trim() || null;
-    if (/pronouns?/.test(l)) return pick(d.pronouns);
-    if (field.kind === "text") return null; // "describe in your own words"
-    if (/sexual orientation|lgbt|transgender/.test(l)) return null;
-    if (/veteran|military/.test(l)) return pick(d.veteran);
-    if (/disab/.test(l)) return pick(d.disability);
-    if (/\brace\b|racial|ethnic/.test(l)) return pick(d.race);
-    if (/hispanic|latin/.test(l)) return pick(d.hispanic);
-    return pick(d.gender);
+  /**
+   * Which self-ID question this is, so a saved answer to "Gender" can answer
+   * "What is your gender identity?" but never "Are you transgender?". null for
+   * questions only an answer saved word for word may fill.
+   */
+  function selfIdCategory(text) {
+    const l = String(text || "").toLowerCase();
+    if (!DEMOGRAPHIC_RE.test(l) || /accommodat|spouse|sexual orientation|lgbt|transgender/.test(l)) return null;
+    if (/pronouns?/.test(l)) return "pronouns";
+    if (/veteran|military/.test(l)) return "veteran";
+    if (/disab/.test(l)) return "disability";
+    if (/hispanic|latin[oax]/.test(l) && !/\brace\b|racial/.test(l)) return "hispanic";
+    if (/\brace\b|racial|ethnic/.test(l)) return "race";
+    if (/\b(?:gender|sex)\b/.test(l)) return "gender";
+    return null;
+  }
+
+  /**
+   * A saved answer to the same kind of self-ID question in other words; the
+   * closest wording wins, then this board, then the newest. A free-text box
+   * ("describe in your own words") is only filled for pronouns.
+   */
+  function selfIdSaved(field, docs, site) {
+    const want = selfIdCategory(field.label);
+    if (!want || (field.kind === "text" && want !== "pronouns")) return null;
+    // Shared words only rank answers already known to fit, so a loose overlap is fine here.
+    const asked = contentWords(normalize(field.label));
+    const overlap = (q) => {
+      const words = contentWords(normalize(q));
+      const shared = [...words].filter((w) => asked.has(w)).length;
+      return shared / (words.size + asked.size - shared || 1);
+    };
+    let best = null, bestRank = -1;
+    for (const doc of docs || []) {
+      if (!doc.templateAnswer?.trim()) continue;
+      if (selfIdCategory(doc.question || doc.title) !== want) continue;
+      const rank = overlap(doc.question || doc.title) +
+        ((doc.source || "").trim().toLowerCase() === (site || "").toLowerCase() ? 0.01 : 0) + (doc.updatedAt || 0) / 1e16;
+      if (rank > bestRank) { bestRank = rank; best = doc; }
+    }
+    return best;
   }
 
   // ─── Saved answers ──────────────────────────────────────────────────────────
@@ -251,12 +278,12 @@ var TailrAnswers = (() => {
    * The answer for a field and where it came from, so the sidebar can show it
    * and let the user change it at its source.
    * @param field {{label: string, kind?: string}}
-   * @param ctx {{profile, docs, demographics, site, url?, title?}} url and title are the page's,
+   * @param ctx {{profile, docs, site, url?, title?}} url and title are the page's,
    *   so an answer about one company isn't reused for another
-   * @returns {{text: string, from: "profile"|"saved"|"selfid", doc?: object}|null}
+   * @returns {{text: string, from: "profile"|"saved", doc?: object}|null}
    *   null means "nothing stored, leave it to the user"
    */
-  function explain(field, { profile, docs, demographics, site, url, title } = {}) {
+  function explain(field, { profile, docs, site, url, title } = {}) {
     const label = field?.label;
     if (!label) return null;
     const clean = (v) => String(v ?? "").trim() || null;
@@ -273,14 +300,12 @@ var TailrAnswers = (() => {
       const text = clean(profileAnswer(label, profile));
       return text ? { text, from: "profile" } : null;
     };
-    const fromSelfId = () => {
-      const text = clean(selfIdAnswer(field, demographics));
-      return text ? { text, from: "selfid" } : null;
-    };
 
     if (isFollowUp(label)) return exact();
     if (IDENTITY_RE.test(questionLine(label))) return fromProfile() || exact();
-    if (DEMOGRAPHIC_RE.test(label)) return exact() || fromSelfId();
+    // Self-ID: never a loose match ("Gender" must not answer "transgender?"),
+    // only the same wording or the same kind of question.
+    if (DEMOGRAPHIC_RE.test(label)) return exact() || saved(selfIdSaved(field, docs, site));
     return saved(savedAnswer(label, docs, site)) || fromProfile();
   }
 
