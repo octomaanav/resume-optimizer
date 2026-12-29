@@ -6,6 +6,8 @@ export async function compileGeneratedResume(input: {
   experienceIds?: string[];
   projectIds?: string[];
   subsetEnabled?: boolean;
+  manualOrder?: boolean;
+  template?: string;
   title?: string;
   experienceBulletsById?: Record<string, string[]>;
   projectBulletsById?: Record<string, string[]>;

@@ -1,0 +1,1 @@
+ALTER TABLE "profiles" ADD COLUMN "achievements" text DEFAULT '' NOT NULL;

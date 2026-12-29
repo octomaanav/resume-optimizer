@@ -4,9 +4,12 @@
   "private": true,
   "scripts": {
     "dev": "next dev",
-    "build": "next build --webpack",
+    "build": "node scripts/build-mcp-bridge.mjs && next build --webpack",
+    "build:mcp-bridge": "node scripts/build-mcp-bridge.mjs",
     "start": "node scripts/start.mjs",
     "lint": "eslint",
+    "build:extension": "node scripts/build-extension.mjs",
+    "package:extension": "node scripts/package-extension.mjs",
     "db:up": "docker compose up -d",
     "db:down": "docker compose down",
     "db:reset": "docker compose down -v && docker compose up -d",
@@ -14,22 +17,26 @@
     "db:migrate": "dotenv -e .env.local -- drizzle-kit migrate",
     "db:push": "dotenv -e .env.local -- drizzle-kit push",
     "db:studio": "dotenv -e .env.local -- drizzle-kit studio",
+    "db:import-supabase": "node scripts/import-from-supabase.mjs",
     "test:e2e": "dotenv -e .env.local -- playwright test",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
+    "@anthropic-ai/sdk": "^1.23.0",
     "@auth/drizzle-adapter": "^1.11.3",
     "@google/generative-ai": "^0.24.1",
+    "@modelcontextprotocol/sdk": "^1.32.3",
     "bcryptjs": "^3.0.3",
     "drizzle-orm": "^0.45.2",
     "lucide-react": "^1.8.0",
-    "next": "^16.4.3",
+    "next": "^16.5.2",
     "next-auth": "^5.0.0-beta.32",
     "node-latex-compiler": "^1.0.5",
     "pdf-lib": "^1.17.1",
     "postgres": "^3.4.9",
     "react": "19.2.4",
     "react-dom": "19.2.4",
+    "unpdf": "^3.1.0",
     "zod": "^4.3.6"
   },
   "devDependencies": {
@@ -41,8 +48,9 @@
     "@types/react-dom": "^19",
     "dotenv-cli": "^11.0.0",
     "drizzle-kit": "^0.31.10",
+    "esbuild": "^0.25.12",
     "eslint": "^9",
-    "eslint-config-next": "^16.4.3",
+    "eslint-config-next": "^16.5.2",
     "tailwindcss": "^4",
     "typescript": "^5"
   }

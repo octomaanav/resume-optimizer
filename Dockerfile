@@ -7,9 +7,8 @@ COPY package.json package-lock.json ./
 RUN npm ci
 COPY . .
 RUN node scripts/render-warm-template.mjs
-ARG NEXT_PUBLIC_CLOUD_WORKSPACES_ENABLED=false
-ARG NEXT_PUBLIC_DEFAULT_STORAGE=local
-ENV NEXT_PUBLIC_CLOUD_WORKSPACES_ENABLED=$NEXT_PUBLIC_CLOUD_WORKSPACES_ENABLED NEXT_PUBLIC_DEFAULT_STORAGE=$NEXT_PUBLIC_DEFAULT_STORAGE
+ARG NEXT_PUBLIC_CLOUD_WORKSPACES_ENABLED=true
+ENV NEXT_PUBLIC_CLOUD_WORKSPACES_ENABLED=$NEXT_PUBLIC_CLOUD_WORKSPACES_ENABLED
 RUN NODE_OPTIONS=--max-old-space-size=1024 npx tsc --noEmit
 # Build-only placeholders: never put runtime credentials into image layers.
 RUN TYPECHECK_ALREADY_PASSED=true NODE_OPTIONS=--max-old-space-size=768 DATABASE_URL=postgresql://build:build@127.0.0.1/build AUTH_SECRET=build-only-placeholder-not-a-runtime-secret npm run build
@@ -33,7 +32,7 @@ COPY --from=build --chown=node:node /app/.next/static ./.next/standalone/.next/s
 COPY --from=build --chown=node:node /app/public ./.next/standalone/public
 COPY --chown=node:node drizzle ./drizzle
 COPY --chown=node:node scripts ./scripts
-ARG NEXT_PUBLIC_CLOUD_WORKSPACES_ENABLED=false
+ARG NEXT_PUBLIC_CLOUD_WORKSPACES_ENABLED=true
 ENV NEXT_PUBLIC_CLOUD_WORKSPACES_ENABLED=$NEXT_PUBLIC_CLOUD_WORKSPACES_ENABLED
 USER node
 EXPOSE 3000

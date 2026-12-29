@@ -1,16 +1,24 @@
 /**
- * sidebar.js — Side Panel UI Logic
+ * sidebar.js — panel UI (Autofill / Keywords / Profile / Settings).
  *
- * Three-tab layout (Autofill / Keywords Score / Profile).
- * All API calls go through background.js (service worker) via chrome.runtime.sendMessage.
+ * Keyword matching runs locally through keyword-engine.js, which is generated
+ * from the web app's own matcher. answer-match.js decides which stored answer a
+ * field gets. Every network call goes through background.js.
  */
 
 // ─── State ────────────────────────────────────────────────────────────────────
 
+const DEFAULT_APP_URL = globalThis.TAILR_CONFIG?.defaultAppUrl || "http://localhost:3000";
+const SYNC_INTERVAL_MS = 60_000;
+// While signed out, look again this often so signing in in another tab shows up here.
+const SESSION_RECHECK_MS = 8_000;
+const VIEWS = ["autofill", "keywords", "profile", "settings"];
+
 const state = {
-  view: "autofill",       // "autofill" | "keywords" | "profile"
+  view: "autofill",
+  lastTab: "autofill",          // where the settings button returns to
   settings: {
-    appUrl: "http://localhost:3000",
+    appUrl: DEFAULT_APP_URL,
     aiProvider: "ollama",
     geminiApiKey: "",
     ollamaBaseUrl: "http://127.0.0.1:11434",
@@ -19,38 +27,40 @@ const state = {
     personalContext: "",
     profile: null,
     applicationAnswerDocs: [],   // synced from workspace — used for template matching
+    resumes: [],                 // saved résumés from the app; the primary one is attached on autofill
+    primaryResumeId: "",         // set in the app ("" = the most recently edited résumé)
+    coverLetterTemplate: "",     // the latest base cover letter, which sidebar letters start from
     demographics: null,          // voluntary self-ID answers, set by the user only
   },
-  scraped: null,                // { jd, fields, resumeFileInputs?, url, title }
-  results: null,                // { resume, coverLetter, answers }
+  scraped: null,                // { jd, fields, resumeFileInputs?, url, title, jobKey }
+  fillState: new Map(),         // selector → { filled: boolean, reason?: string }
+  drafts: new Map(),            // selector → text typed but not saved
+  openDrawers: new Set(),
+  choices: new Map(),           // selector → { options, multi } read from a dropdown
+  busy: false,
+  stopRequested: false,
+  lastSyncAt: 0,
   resumePdfBase64: null,
   resumePdfObjectUrl: null,
+  resumeFilename: "Resume.pdf",
+  coverLetter: null,            // { text, removed, jobKey } written in the sidebar for this job
+  coverLetterPdf: null,         // { text, pdfBase64, filename }: the PDF of the letter as last attached
+  savedResumePdfs: new Map(),   // "<id>:<updatedAt>" → Promise of { pdfBase64, filename } or { error }
   lastResumeOptimize: null,
-  selectedFields: new Set(),
-  editableAnswers: [],
-  hoursSaved: 0,                // persisted across sessions
-  deterministicKeywordCache: new Map(),
+  kwSource: "resume",          // Keywords tab: score the tailored résumé or the whole profile
+  session: { status: "unknown" }, // app sign-in: unknown | signed-in (+ user) | signed-out | offline
 };
 
-// ─── DOM refs ─────────────────────────────────────────────────────────────────
-
 const $ = (id) => document.getElementById(id);
-
-const viewAutofill = $("view-autofill");
-const viewKeywords = $("view-keywords");
-const viewProfile = $("view-profile");
-
-const tabAutofill = $("tab-autofill");
-const tabKeywords = $("tab-keywords");
-const tabProfile = $("tab-profile");
-
-const btnToggleView = $("btn-toggle-view");
+const on = (id, event, fn) => $(id)?.addEventListener(event, fn);
+/** Field label without the required marker. */
+const fieldLabel = (label) => String(label || "").replace(/\s*[*✱﹡]+\s*$/, "").trim();
+const icon = (name) => `<svg class="icon" aria-hidden="true"><use href="#i-${name}"/></svg>`;
 
 // ─── Init ─────────────────────────────────────────────────────────────────────
 
 function isContextInvalidatedError(err) {
-  const msg = String(err?.message || err || "");
-  return msg.includes("Extension context invalidated");
+  return String(err?.message || err || "").includes("Extension context invalidated");
 }
 
 function safeAsync(fn) {
@@ -60,479 +70,758 @@ function safeAsync(fn) {
       .catch((e) => {
         if (isContextInvalidatedError(e)) return;
         console.error(e);
+        showError(e?.message || "Something went wrong.");
       });
 }
 
 async function init() {
   await loadSettings();
   bindEvents();
-  bindAutoDetectListener();
+  await bindAutoDetectListener();
   showView(state.view);
+  renderAll();
 
-  renderProfileView();
-  renderResumeName();
-  renderHeroHours();
-  renderAutofillQuestions([]);
-  await refreshKeywordViews("");
-
-  updateActiveTabLabels().catch(() => {});
   requestCachedScrape().catch(() => {});
+  await checkSession({ sync: false });
   connectAndSync({ silent: true }).catch(() => {});
-  updateResumeAttachHint();
+  watchSession();
 }
 
-// ─── Auto-detection bridge ────────────────────────────────────────────────────
+function renderAll() {
+  renderAccount();
+  renderConnectionNotice();
+  renderJobBar();
+  renderFields();
+  renderKeywords();
+  renderProfile();
+  updateResumeAttachHint();
+  renderAttachChoice();
+  renderCoverLetter();
+}
 
-function bindAutoDetectListener() {
+// ─── Page detection ───────────────────────────────────────────────────────────
+
+async function bindAutoDetectListener() {
+  // Detections are broadcast to every open panel, so ignore other tabs' jobs.
+  const ownTab = await chrome.tabs.getCurrent().catch(() => null);
   try {
-    chrome.runtime.onMessage.addListener((msg) => {
+    chrome.runtime.onMessage.addListener((msg, sender) => {
       if (msg?.type !== "AUTO_DETECTED") return;
-      handleAutoDetected(msg.payload);
+      if (ownTab && sender.tab?.id !== ownTab.id) return;
+      // One frame reports only itself; read the whole page again.
+      if (!state.busy) requestCachedScrape().catch(() => {});
     });
   } catch {
     // Extension reloaded — listener will be re-registered next time.
   }
 }
 
-function handleAutoDetected(payload) {
+const fieldSignature = (fields) => (fields || []).map((f) => `${f.selector}|${f.label}|${f.currentValue}`).join("\n");
+
+/** Take a fresh scrape of the page and update whatever it changed. */
+function applyScrape(payload) {
   if (!payload) return;
-  const prevJd = state.scraped?.jd || "";
-  state.scraped = payload;
-  if ((!payload.jd || payload.jd.length < 150) && prevJd.length > 150) {
-    state.scraped.jd = prevJd;
-  }
-  state.selectedFields = new Set((payload.fields || []).map((f) => f.selector));
+  const previous = state.scraped;
+  const sameJob = previous && previous.jobKey === payload.jobKey;
+  const next = { ...payload, fields: payload.fields || [] };
+  // Later steps of one application often drop the description; a new job must not inherit it.
+  if (sameJob && (next.jd || "").length < 150 && (previous.jd || "").length >= 150) next.jd = previous.jd;
 
-  if (payload.title) {
-    setText("job-card-title", payload.title);
+  if (previous && !sameJob) {
+    state.fillState.clear();
+    state.drafts.clear();
+    state.openDrawers.clear();
+    state.choices.clear();
+    clearTailoredResume();
+    state.coverLetter = null;
+    state.coverLetterPdf = null;
+    clearMessages();
   }
-  if (payload.site || payload.url) {
-    const site = payload.site || "Job Posting";
-    setText("job-card-sub", `${site} · Updated recently`);
-  }
+  state.scraped = next;
 
-  renderAutofillQuestions(payload.fields || []);
-  refreshKeywordViews(state.scraped.jd || "").catch(console.error);
+  renderJobBar();
+  if (!previous || !sameJob || Boolean(previous.jd) !== Boolean(next.jd) || fieldSignature(previous.fields) !== fieldSignature(next.fields)) renderFields();
+  if (!previous || !sameJob || previous.jd !== next.jd) renderKeywords();
   updateResumeAttachHint();
+  // The page has an empty résumé upload: build the PDF now so autofill doesn't wait for it.
+  if ((next.resumeFileInputs || []).some((i) => !i.attached)) savedResumePdf(primaryResume());
+  renderCoverLetter();
 
-  // Re-sync templates silently so the latest saved Q&A are always available.
-  connectAndSync({ silent: true }).catch(() => {});
-}
-
-function renderResumeName() {
-  const profile = state.settings.profile;
-  const name = profile?.name ? `${profile.name.replace(/\s+/g, "_")}_resume` : "Resume";
-  setText("af-resume-name", name);
-  setText("kw-resume-name", name);
-}
-
-function renderAutofillQuestions(fields) {
-  const list = $("af-questions-list");
-  if (!list) return;
-
-  const n = fields?.length || 0;
-
-  if (!n) {
-    list.innerHTML = `<div class="questions-empty muted">No application questions detected on this page yet.</div>`;
-    const countText = $("af-review-count-text");
-    if (countText) countText.textContent = "0";
-    return;
-  }
-
-  const { common, unique } = classifyFields(fields);
-  let reviewCount = 0;
-  let completedCount = 0;
-
-  const reviewItems = [];
-  const completedItems = [];
-
-  common.forEach((field) => {
-    completedCount++;
-    completedItems.push(field);
-  });
-
-  unique.forEach((field) => {
-    const tmpl = findTemplateForQuestion(field.label);
-    if (!tmpl?.templateAnswer?.trim()) {
-      reviewCount++;
-      reviewItems.push(field);
-    } else {
-      completedCount++;
-      completedItems.push({ ...field, templateAnswer: tmpl.templateAnswer });
-    }
-  });
-
-  const countEl = $("af-review-count-text");
-  if (countEl) countEl.textContent = String(reviewCount);
-
-  let html = "";
-
-  // 1. Need to review / Skipped / Unfilled section
-  if (reviewItems.length > 0) {
-    html += `<div class="review-section-header">Need to review (${reviewItems.length})</div>`;
-    reviewItems.forEach((item, index) => {
-      const fieldId = `q-item-unfilled-${index}`;
-      const options = item.options || [];
-      const hasOptions = options.length >= 2;
-
-      let optionsHtml = "";
-      if (hasOptions) {
-        optionsHtml = `
-          <div class="qa-options-container" id="options-${fieldId}">
-            <div class="qa-options-label">Select an option:</div>
-            <div class="qa-options-grid">
-              ${options.map((opt) => `
-                <button type="button" class="qa-option-pill" data-value="${esc(opt)}" data-field-id="${fieldId}">
-                  ${esc(opt)}
-                </button>
-              `).join("")}
-            </div>
-          </div>
-        `;
-      }
-
-      html += `
-        <div class="review-item-card" id="${fieldId}">
-          <div class="review-item-main">
-            <span class="badge-review-icon" title="Unfilled question">!</span>
-            <div class="review-item-text">
-              <span class="review-item-label">${esc(item.label)}</span>
-            </div>
-            <button class="btn-answer-inline" data-selector="${esc(item.selector)}" data-label="${esc(item.label)}" data-field-id="${fieldId}">
-              ✏️ Answer
-            </button>
-          </div>
-          <div class="qa-inline-drawer hidden" id="drawer-${fieldId}">
-            ${optionsHtml}
-            <textarea class="qa-inline-textarea" placeholder="${hasOptions ? 'Or type custom answer...' : 'Type your answer here...'}" rows="2"></textarea>
-            <div class="qa-inline-actions">
-              <button class="btn-inline-save" data-selector="${esc(item.selector)}" data-label="${esc(item.label)}" data-field-id="${fieldId}">
-                Save &amp; Fill
-              </button>
-              <button class="btn-inline-cancel" data-field-id="${fieldId}">Cancel</button>
-            </div>
-          </div>
-        </div>
-      `;
-    });
-  }
-
-  // 2. Completed / Filled section
-  if (completedItems.length > 0) {
-    html += `<div class="review-section-header" style="margin-top:14px;">Completed (${completedItems.length})</div>`;
-    completedItems.forEach((item) => {
-      const valPreview = item.commonValue || item.templateAnswer || "";
-      html += `
-        <div class="review-item-card completed-item-card">
-          <div class="review-item-main">
-            <span class="badge-completed-icon" title="Filled field">✓</span>
-            <div class="review-item-text">
-              <span class="review-item-label">${esc(item.label)}</span>
-              ${valPreview ? `<span class="review-item-val">${esc(valPreview)}</span>` : ""}
-            </div>
-            <span class="badge-filled-pill">Filled</span>
-          </div>
-        </div>
-      `;
-    });
-  }
-
-  list.innerHTML = html;
-  bindInlineAnswerListeners();
-
-  const heroBtnText = $("btn-hero-text");
-  if (heroBtnText) {
-    heroBtnText.textContent = reviewCount > 0 || completedCount > 0 ? "Run Autofill Again ⚡" : "Autofill This Page";
-  }
-}
-
-function bindInlineAnswerListeners() {
-  const list = $("af-questions-list");
-  if (!list) return;
-
-  // Toggle answer drawer when clicking "✏️ Answer"
-  list.querySelectorAll(".btn-answer-inline").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      const fieldId = btn.dataset.fieldId;
-      const drawer = $(`drawer-${fieldId}`);
-      if (drawer) {
-        drawer.classList.toggle("hidden");
-        if (!drawer.classList.contains("hidden")) {
-          drawer.querySelector("textarea")?.focus();
-        }
-      }
-    });
-  });
-
-  // Option pill click listener for multiple choice questions
-  list.querySelectorAll(".qa-option-pill").forEach((pill) => {
-    pill.addEventListener("click", () => {
-      const fieldId = pill.dataset.fieldId;
-      const val = pill.dataset.value;
-      const drawer = $(`drawer-${fieldId}`);
-      if (!drawer) return;
-
-      const container = $(`options-${fieldId}`);
-      if (container) {
-        container.querySelectorAll(".qa-option-pill").forEach((p) => p.classList.remove("active"));
-      }
-      pill.classList.add("active");
-
-      const textarea = drawer.querySelector("textarea");
-      if (textarea) {
-        textarea.value = val;
-      }
-    });
-  });
-
-  // Cancel button
-  list.querySelectorAll(".btn-inline-cancel").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      const fieldId = btn.dataset.fieldId;
-      $(`drawer-${fieldId}`)?.classList.add("hidden");
-    });
-  });
-
-  // Save & Fill button
-  list.querySelectorAll(".btn-inline-save").forEach((btn) => {
-    btn.addEventListener("click", safeAsync(async () => {
-      const selector = btn.dataset.selector;
-      const label = btn.dataset.label;
-      const fieldId = btn.dataset.fieldId;
-      const drawer = $(`drawer-${fieldId}`);
-      const textarea = drawer?.querySelector("textarea");
-      const answer = textarea?.value?.trim();
-
-      if (!answer) {
-        textarea?.focus();
-        return;
-      }
-
-      btn.disabled = true;
-      btn.textContent = "Saving...";
-
-      try {
-        const now = Date.now();
-        const newDoc = {
-          id: `aa_${crypto.randomUUID()}`,
-          title: label.slice(0, 80),
-          createdAt: now,
-          updatedAt: now,
-          question: label,
-          templateAnswer: answer,
-          source: state.scraped?.site || "",
-        };
-
-        const allDocs = [...(state.settings.applicationAnswerDocs || []), newDoc];
-        await sendToBackground({
-          type: "SAVE_QA_TEMPLATES",
-          payload: {
-            appUrl: state.settings.appUrl || "http://localhost:3000",
-            applicationAnswerDocs: allDocs,
-          },
-        });
-
-        state.settings.applicationAnswerDocs = allDocs;
-        chrome.storage.local.set({ applicationAnswerDocs: allDocs }).catch(() => {});
-
-        // Immediately autofill this input field on the page!
-        await sendToBackground({
-          type: "RELAY_TO_CONTENT",
-          payload: { type: "AUTOFILL", answers: [{ selector, label, text: answer }] },
-        });
-
-        // Re-render questions list to show as Completed (✓)
-        renderAutofillQuestions(state.scraped?.fields || []);
-      } finally {
-        btn.disabled = false;
-        btn.textContent = "Save & Fill";
-      }
-    }));
-  });
-}
-
-const TECHNICAL_KEYWORDS_DICT = [
-  // ── Languages & Scripting ──
-  "Python", "C++", "C", "C#", "Java", "JavaScript", "TypeScript", "Go", "Golang", "Rust", "Ruby", "PHP", "Swift", "Kotlin", "Scala", "R", "SQL", "Bash", "Shell", "HTML", "CSS", "Sass", "Perl", "Haskell", "Elixir", "Assembly", "MATLAB",
-
-  // ── AI, ML, Data Science & Infra ──
-  "Machine Learning", "Deep Learning", "Artificial Intelligence", "AI", "TensorFlow", "PyTorch", "Keras", "Scikit-Learn", "Ray", "Pandas", "NumPy", "OpenCV", "NLP", "LLM", "LLMs", "Transformers", "Computer Vision", "Decision Trees", "Neural Networks", "GPU", "CUDA", "Model Deployment", "Model Serving", "ML Infrastructure", "MLOps", "Distributed Training", "ML Platforms", "GPU Serving", "Feature Engineering", "Data Pipelines", "ETL", "Apache Spark", "Hadoop", "Airflow", "Kafka", "Flink", "Databricks", "Snowflake", "BigQuery", "Data Warehouse", "Data Engineering", "Reinforcement Learning", "Generative AI", "Prompt Engineering", "Fine-Tuning",
-
-  // ── Cloud, DevOps & Infrastructure ──
-  "Docker", "Kubernetes", "AWS", "GCP", "Azure", "Cloud Technologies", "Terraform", "CI/CD", "Ansible", "Linux", "Unix", "Microservices", "Serverless", "Kubeflow", "Helm", "Distributed Systems", "Developer Tooling", "Infrastructure", "Prometheus", "Grafana", "Datadog", "Nginx", "Service Mesh", "Istio", "Cloudflare",
-
-  // ── Web, Mobile & Frameworks ──
-  "React", "React Native", "Next.js", "Vue", "Angular", "Node.js", "Express", "Django", "Flask", "FastAPI", "Spring Boot", "GraphQL", "REST API", "gRPC", "Tailwind", "Bootstrap", "WebSockets", "Electron", "Flutter", "Android", "iOS", "Redux", "Zustand", "Webpack", "Vite",
-
-  // ── Databases & Caching ──
-  "PostgreSQL", "MySQL", "MongoDB", "Redis", "Elasticsearch", "Cassandra", "DynamoDB", "Vector Database", "Supabase", "Prisma", "Firebase", "Neo4j", "SQLite", "CockroachDB",
-
-  // ── Architecture & Computer Science ──
-  "System Design", "Object-Oriented Programming", "OOP", "Functional Programming", "Data Structures", "Algorithms", "Performance Optimization", "Tradeoffs", "Latency", "Scalability", "High Availability", "Fault Tolerance", "Concurrency", "Multithreading", "Clean Code", "Design Patterns", "Refactoring",
-
-  // ── Soft Skills, Leadership & Collaboration ──
-  "Cross-Functional Collaboration", "Technical Leadership", "Mentorship", "Problem Solving", "Critical Thinking", "Stakeholder Management", "Project Management", "Agile", "Scrum", "Kanban", "Written Communication", "Verbal Communication", "Team Player", "Adaptability", "Time Management", "Ownership", "Analytical Thinking", "Conflict Resolution", "Customer Obsession", "Strategic Thinking", "Product Mindset", "Self-Driven",
-
-  // ── Security, Testing & QA ──
-  "Unit Testing", "Integration Testing", "End-to-End Testing", "Jest", "Cypress", "Playwright", "Test-Driven Development", "TDD", "Cybersecurity", "OAuth", "JWT", "Penetration Testing", "Compliance", "SOC2", "GDPR"
-];
-
-/**
- * Local fallback only — used when the app server can't be reached.
- *
- * Deliberately dictionary-only. An earlier version also harvested every
- * /\b[A-Z]{2,10}\b/ token as a "technical acronym", which meant a JD's
- * location and legal boilerplate (NYC, NY, EEO, E-Verify) dominated the
- * keyword list while real terms like "smart contracts" were missed entirely.
- * The authoritative extractor is the curated allowlist in
- * app/lib/jd-keyword-extract.ts, reached via EXTRACT_JD_KEYWORDS_DETERMINISTIC.
- */
-function extractKeywordsFromTextLocal(jdText) {
-  if (!jdText || typeof jdText !== "string" || !jdText.trim()) return [];
-  const found = [];
-  for (const kw of TECHNICAL_KEYWORDS_DICT) {
-    const escKw = kw.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-    const re = new RegExp(`(?:^|[^a-z0-9+#])${escKw}(?:$|[^a-z0-9+#])`, "i");
-    if (re.test(jdText)) found.push(kw);
-  }
-  // Longer, more specific phrases first — same ordering intent as the server.
-  return found.sort((a, b) => b.length - a.length).slice(0, 40);
-}
-
-/** Server-backed extraction, falling back to the local dictionary offline. */
-async function extractKeywordsFromText(jdText) {
-  if (!jdText || typeof jdText !== "string" || !jdText.trim()) return [];
-  try {
-    const res = await sendToBackground({
-      type: "EXTRACT_JD_KEYWORDS_DETERMINISTIC",
-      payload: { jd: jdText, settings: state.settings },
-    });
-    if (Array.isArray(res?.keywords) && res.keywords.length) {
-      return res.keywords;
-    }
-  } catch {
-    // fall through to the local dictionary
-  }
-  return extractKeywordsFromTextLocal(jdText);
-}
-
-async function computeMatchAsync(jd) {
-  const profile = state.settings.profile;
-  const profileText = profileToText(profile);
-  const profileTextLower = profileText.toLowerCase();
-
-  const keywords = await extractKeywordsFromText(jd);
-  if (!keywords.length) {
-    return { score: 0, matched: [], missing: [], keywords: [] };
-  }
-
-  const matched = [];
-  const missing = [];
-
-  for (const kw of keywords) {
-    if (profileHas(profileTextLower, kw)) {
-      matched.push(kw);
-    } else {
-      missing.push(kw);
-    }
-  }
-
-  const score = Math.round((matched.length / keywords.length) * 100);
-  return { score, matched, missing, keywords };
-}
-
-function setScoreDonuts(score, matchedCount, totalCount) {
-  const displayScore = typeof score === "number" ? Math.max(0, Math.min(100, score)) : 0;
-  const strokeColor = displayScore >= 70 ? "#10b981" : displayScore >= 40 ? "#f59e0b" : "#f43f5e";
-  const dasharray = `${displayScore}, 100`;
-
-  const arc1 = $("score-donut-arc");
-  if (arc1) {
-    arc1.setAttribute("stroke-dasharray", dasharray);
-    arc1.setAttribute("stroke", strokeColor);
-  }
-  setText("score-donut-text", String(displayScore));
-  setText("af-matched-count", String(matchedCount));
-  setText("af-total-count", String(totalCount));
-
-  const arc2 = $("kw-gauge-arc");
-  if (arc2) {
-    arc2.setAttribute("stroke-dasharray", dasharray);
-    arc2.setAttribute("stroke", strokeColor);
-  }
-  setText("kw-gauge-score", String(displayScore));
-  setText("kw-matched-count", String(matchedCount));
-  setText("kw-total-count", String(totalCount));
-
-  const matchTitle = totalCount === 0
-    ? "No Job Posted"
-    : displayScore >= 70
-    ? "High Resume Match"
-    : displayScore >= 40
-    ? "Good Resume Match"
-    : "Low Resume Match";
-
-  setText("score-widget-label", matchTitle);
-  setText("kw-headline", matchTitle);
-}
-
-async function refreshKeywordViews(jd) {
-  await renderAutofillKeywordSummary(jd);
-  await renderKeywordsView(jd);
-}
-
-async function renderAutofillKeywordSummary(jd) {
-  const { score, matched, keywords } = await computeMatchAsync(jd);
-  setScoreDonuts(score, matched.length, keywords.length);
-}
-
-async function renderKeywordsView(jd) {
-  const m = await computeMatchAsync(jd);
-  const { score, matched, missing, keywords } = m;
-
-  const tip = $("kw-tip-text");
-  const grid = $("kw-grid");
-
-  setScoreDonuts(score, matched.length, keywords.length);
-
-  if (tip) {
-    if (keywords.length === 0) {
-      tip.innerHTML = `Open a job posting to see keyword breakdown.`;
-    } else if (score >= 70) {
-      tip.innerHTML = `Great job! Your resume covers <strong>${score}%</strong> (${matched.length}/${keywords.length}) of the job's key requirements.`;
-    } else {
-      tip.innerHTML = `Your resume score is <strong>${score}%</strong>. Try adding missing keywords to your profile to increase your match rate!`;
-    }
-  }
-
-  if (grid) {
-    if (keywords.length === 0) {
-      grid.innerHTML = `<div class="kw-grid-empty muted" style="padding:12px;text-align:center;font-size:12.5px;">No active job description detected on this tab. Tap Re-scan on the Autofill tab to scan this page.</div>`;
-    } else {
-      const rows = [
-        ...matched.map((k) => ({ k, matched: true })),
-        ...missing.map((k) => ({ k, matched: false })),
-      ];
-
-      grid.innerHTML = rows.map((r) => `
-        <span class="kw-pill ${r.matched ? "kw-pill-matched" : "kw-pill-missing"}" title="${esc(r.k)}">
-          ${esc(r.k)}
-        </span>
-      `).join("");
-    }
-  }
+  // Pick up answers saved in the app, without syncing on every DOM mutation.
+  if (Date.now() - state.lastSyncAt > SYNC_INTERVAL_MS) connectAndSync({ silent: true }).catch(() => {});
 }
 
 async function requestCachedScrape() {
-  const response = await sendToBackground({
-    type: "RELAY_TO_CONTENT",
-    payload: { type: "GET_LAST_SCRAPE" },
-  }).catch(() => null);
+  const response = await sendToContent({ type: "GET_LAST_SCRAPE" });
+  if (response && !response.error && !state.busy) applyScrape(response);
+}
 
-  if (response && !response.error && (response.fields || response.jd)) {
-    handleAutoDetected(response);
+const currentJd = () => state.scraped?.jd || "";
+
+async function handleRescan() {
+  const btn = $("btn-questions-rescan");
+  const label = btn.querySelector("span");
+  btn.disabled = true;
+  label.textContent = "Scanning…";
+  clearMessages();
+  const ok = await rescan();
+  btn.disabled = false;
+  label.textContent = "Re-scan";
+  if (!ok) return;
+
+  const n = state.scraped.fields.length;
+  const found = [
+    n ? `${n} form field${n === 1 ? "" : "s"}` : "",
+    currentJd() ? "a job description" : "",
+  ].filter(Boolean);
+  setScanStatus(found.length ? `Found ${found.join(" and ")}.` : "No job description or form fields found on this page.");
+}
+
+/** @returns {Promise<boolean>} false when the page couldn't be read */
+async function rescan() {
+  const response = await sendToContent({ type: "SCRAPE" });
+  if (!response || response.error) {
+    showError(`Couldn't read this page. ${response?.error || "Reload the page and try again."}`);
+    return false;
+  }
+  applyScrape(response);
+  return true;
+}
+
+function renderJobBar() {
+  const { title, url, fields, jd } = state.scraped || {};
+  const detected = Boolean(jd || fields?.length);
+  let host = "";
+  try { host = new URL(url).hostname.replace(/^www\./, ""); } catch {}
+  setText("job-card-title", detected ? title || host : "No job detected");
+  setText("job-card-sub", detected ? host : "Open a job posting or application, then re-scan");
+}
+
+// ─── Form fields ──────────────────────────────────────────────────────────────
+
+/** The stored answer for a field and where it came from (saved answer, profile, self-ID), or null. */
+const answerSource = (field) =>
+  TailrAnswers.explain(field, {
+    profile: state.settings.profile,
+    docs: state.settings.applicationAnswerDocs,
+    demographics: state.settings.demographics,
+    site: state.scraped?.site,
+    url: state.scraped?.url,
+    title: state.scraped?.title,
+  });
+const answerFor = (field) => answerSource(field)?.text ?? null;
+const sameText = (a, b) => String(a || "").trim().toLowerCase() === String(b || "").trim().toLowerCase();
+
+function renderFields() {
+  const list = $("af-questions-list");
+  const fields = state.scraped?.fields || [];
+  $("btn-fill-experience").classList.toggle("hidden", !fields.length);
+  // Lead with whichever action this page is actually for.
+  $("btn-hero-autofill").classList.toggle("btn-primary", fields.length > 0);
+  $("btn-optimize-resume-ext").classList.toggle("btn-primary", !fields.length && Boolean(currentJd()));
+
+  if (!fields.length) {
+    list.innerHTML = `<div class="rows-empty">No form fields on this page yet. They appear here when you open the application form.</div>`;
+    setText("af-autofill-status-title", "");
+    return;
+  }
+
+  const todo = [];
+  const ready = [];
+  for (const field of fields) {
+    const status = state.fillState.get(field.selector);
+    const filled = Boolean(field.currentValue || status?.filled);
+    const value = field.currentValue || answerFor(field);
+    (filled || (value && !status?.reason) ? ready : todo).push({ field, value, filled, reason: status?.reason });
+  }
+
+  const filled = ready.filter((r) => r.filled).length;
+  setText(
+    "af-autofill-status-title",
+    [filled ? `${filled} filled` : ready.length ? `${ready.length} ready` : "", todo.length ? `${todo.length} to answer` : ""]
+      .filter(Boolean)
+      .join(", "),
+  );
+
+  const readyHtml = ready.map((r, i) => readyRow(r, todo.length + i)).join("");
+  const editing = ready.some((r) => state.openDrawers.has(r.field.selector));
+
+  list.innerHTML =
+    todo.map(fieldRow).join("") +
+    (ready.length
+      ? `<details ${todo.length && !editing ? "" : "open"}><summary>${filled === ready.length ? `${filled} filled` : `${ready.length} ready to fill`}</summary>${readyHtml}</details>`
+      : "");
+}
+
+/** Where an answer came from, so a wrong one can be fixed at its source. */
+function sourceNote(source, field) {
+  if (source.from === "profile") return "From your profile";
+  if (source.from === "selfid") return "From your self-identification settings";
+  const asked = TailrAnswers.normalize(fieldLabel(field.label));
+  const savedQ = source.doc.question || source.doc.title || "";
+  return TailrAnswers.normalize(savedQ) === asked ? "Saved answer" : `Saved answer to “${savedQ.length > 70 ? `${savedQ.slice(0, 70)}…` : savedQ}”`;
+}
+
+/** A field that has (or will get) an answer, with a way to change that answer. */
+function readyRow({ field, value, filled: done }, index) {
+  const source = answerSource(field);
+  // Only credit a source when the form shows its answer, not something typed by hand.
+  const shown = source && (!field.currentValue || sameText(field.currentValue, source.text)) ? source : null;
+  const open = state.openDrawers.has(field.selector);
+  const action = !shown
+    ? ""
+    : shown.from === "saved"
+      ? `<button class="btn btn-quiet btn-sm" type="button" data-act="toggle" data-idle="Edit" aria-expanded="${open}" aria-controls="drawer-${index}">${open ? "Cancel" : "Edit"}</button>`
+      : shown.from === "profile"
+        ? `<button class="btn btn-quiet btn-sm" type="button" data-act="edit-profile" title="Edit in Tailr">Edit ${icon("external")}</button>`
+        : `<button class="btn btn-quiet btn-sm" type="button" data-act="edit-selfid">Change</button>`;
+  const draft = state.drafts.get(field.selector) ?? value ?? "";
+  return `
+    <div class="field-item" data-selector="${esc(field.selector)}">
+      <div class="row">
+        <div class="row-text">
+          <div class="row-label">${esc(fieldLabel(field.label))}</div>
+          ${value ? `<div class="row-value">${esc(value)}</div>` : ""}
+          ${shown ? `<div class="row-source">${esc(sourceNote(shown, field))}</div>` : ""}
+        </div>
+        ${done && !open ? `<span class="row-state filled">${icon("check")}Filled</span>` : ""}
+        ${action}
+      </div>
+      ${shown?.from === "saved" ? `
+      <div class="drawer ${open ? "" : "hidden"}" id="drawer-${index}">
+        ${open ? answerInput(field, draft) : ""}
+        <div class="actions">
+          <button class="btn btn-quiet btn-sm danger" type="button" data-act="delete-saved">Delete saved answer</button>
+          <button class="btn btn-primary btn-sm" type="button" data-act="save">Save and fill</button>
+        </div>
+      </div>` : ""}
+    </div>`;
+}
+
+function fieldRow({ field, value, reason }, index) {
+  const open = state.openDrawers.has(field.selector);
+  const draft = state.drafts.get(field.selector) ?? (reason ? value || "" : "");
+  return `
+    <div class="field-item" data-selector="${esc(field.selector)}">
+      <div class="row">
+        <div class="row-text">
+          <div class="row-label">${esc(fieldLabel(field.label))}</div>
+          ${reason ? `<div class="row-reason">${esc(reason)}</div>` : ""}
+        </div>
+        <button class="btn btn-sm" type="button" data-act="toggle" aria-expanded="${open}" aria-controls="drawer-${index}">${open ? "Cancel" : "Answer"}</button>
+      </div>
+      <div class="drawer ${open ? "" : "hidden"}" id="drawer-${index}">
+        ${answerInput(field, draft)}
+        <div class="actions"><button class="btn btn-primary btn-sm" type="button" data-act="save">Save and fill</button></div>
+      </div>
+    </div>`;
+}
+
+const SEARCHABLE_OPTIONS = 12; // beyond this, show a box to narrow the list
+
+/** The choices a question offers, or null when it takes free text. */
+function choicesFor(field) {
+  if (field.kind === "checkbox") return { options: ["Yes", "No"], multi: false };
+  const known = state.choices.get(field.selector);
+  if (known) return known;
+  if (field.options?.length) return { options: field.options, multi: field.kind === "multi" };
+  return field.kind === "dropdown" ? "loading" : null;
+}
+
+const pickedIn = (draft, { options, multi }) => (multi ? draft.split("\n") : [draft]).filter((d) => options.includes(d));
+
+function answerInput(field, draft) {
+  const choices = choicesFor(field);
+  if (choices === "loading") return `<p class="hint" role="status">Reading the choices from the page…</p>`;
+  if (!choices?.options.length) {
+    return `<textarea class="input" rows="${field.tagName === "textarea" ? 4 : 2}" aria-label="Answer for ${esc(field.label)}" placeholder="Your answer">${esc(draft)}</textarea>`;
+  }
+  const { options, multi } = choices;
+  const picked = pickedIn(draft, choices);
+  return `
+    ${options.length > SEARCHABLE_OPTIONS ? `<input class="input option-search" type="search" aria-label="Search choices" placeholder="Search ${options.length} choices">` : ""}
+    ${multi ? `<p class="hint">Pick all that apply.</p>` : ""}
+    <div class="options" role="group" aria-label="Choices for ${esc(field.label)}">${options
+      .map((o) => `<button type="button" class="option ${picked.includes(o) ? "active" : ""}" aria-pressed="${picked.includes(o)}" data-act="option" data-value="${esc(o)}">${esc(o)}</button>`)
+      .join("")}</div>
+    <p class="hint no-match hidden">Not in this list. Save to try it on the page anyway.</p>`;
+}
+
+/** Custom dropdowns only reveal their choices when opened, so ask the page. */
+async function loadChoices(field) {
+  const { selector, label } = field;
+  const response = await sendToContent({ type: "GET_OPTIONS", selector, label });
+  // Nothing to show means the list only appears as you type: take free text.
+  state.choices.set(selector, { options: response?.options || [], multi: Boolean(response?.multi) });
+  window.focus(); // opening the dropdown moved focus to the page
+  renderFields();
+  focusAnswer(selector);
+}
+
+function focusAnswer(selector) {
+  const item = [...document.querySelectorAll(".field-item")].find((i) => i.dataset.selector === selector);
+  item?.querySelector(".drawer:not(.hidden) :is(textarea, .option-search, .option.active, .option)")?.focus();
+}
+
+function handleFieldInput(event) {
+  const item = event.target.closest(".field-item");
+  if (!item) return;
+  if (event.target.matches("textarea")) state.drafts.set(item.dataset.selector, event.target.value);
+  if (event.target.matches(".option-search")) {
+    const query = event.target.value.trim().toLowerCase();
+    let matches = 0;
+    for (const o of item.querySelectorAll(".option")) {
+      const match = o.dataset.value.toLowerCase().includes(query);
+      o.classList.toggle("hidden", !match);
+      matches += match;
+    }
+    item.querySelector(".no-match").classList.toggle("hidden", matches > 0);
   }
 }
+
+function handleFieldClick(event) {
+  const btn = event.target.closest("[data-act]");
+  const item = btn?.closest(".field-item");
+  if (!item) return;
+  const { selector } = item.dataset;
+  const field = state.scraped?.fields.find((f) => f.selector === selector);
+  if (!field) return;
+
+  if (btn.dataset.act === "toggle") {
+    const open = !state.openDrawers.has(selector);
+    state.openDrawers[open ? "add" : "delete"](selector);
+    if (open && !state.drafts.has(selector) && btn.dataset.idle) state.drafts.set(selector, answerFor(field) || field.currentValue || "");
+    if (!open && btn.dataset.idle) state.drafts.delete(selector);
+    if (btn.dataset.idle) {
+      // Edit rows build their input only while open.
+      renderFields();
+      if (open && choicesFor(field) === "loading") safeAsync(loadChoices)(field);
+      else if (open) focusAnswer(selector);
+      if (!open) state.choices.delete(selector);
+      return;
+    }
+    item.querySelector(".drawer").classList.toggle("hidden", !open);
+    btn.textContent = open ? "Cancel" : "Answer";
+    btn.setAttribute("aria-expanded", String(open));
+    if (open && choicesFor(field) === "loading") {
+      renderFields();
+      safeAsync(loadChoices)(field);
+    } else if (open) focusAnswer(selector);
+    // A dropdown's choices can depend on other answers, so read them afresh next time.
+    else state.choices.delete(selector);
+  } else if (btn.dataset.act === "option") {
+    const choices = choicesFor(field);
+    if (!choices?.options) return;
+    const { value } = btn.dataset;
+    let picked = pickedIn(state.drafts.get(selector) || "", choices);
+    if (!choices.multi) picked = [value];
+    else picked = picked.includes(value) ? picked.filter((p) => p !== value) : [...picked, value];
+    state.drafts.set(selector, picked.join("\n"));
+    for (const o of item.querySelectorAll(".option")) {
+      const on = picked.includes(o.dataset.value);
+      o.classList.toggle("active", on);
+      o.setAttribute("aria-pressed", String(on));
+    }
+  } else if (btn.dataset.act === "save") {
+    safeAsync(saveAndFill)(field, item, btn);
+  } else if (btn.dataset.act === "delete-saved") {
+    const source = answerSource(field);
+    if (source?.from === "saved") safeAsync(deleteSavedAnswer)(source.doc, btn, selector);
+  } else if (btn.dataset.act === "edit-profile") {
+    openAppPath("/profile");
+  } else if (btn.dataset.act === "edit-selfid") {
+    showView("settings");
+    $("demo-gender")?.closest(".group")?.scrollIntoView({ block: "start" });
+  }
+}
+
+/** Fill the field now, and remember the answer for the next application. */
+async function saveAndFill(field, item, btn) {
+  const { selector } = field;
+  const choices = choicesFor(field);
+  const draft = state.drafts.get(selector) || "";
+  const search = item.querySelector(".option-search");
+  // Some lists (schools, cities) only hold a first page until you search them.
+  const typed = search && !item.querySelector(".option:not(.hidden)") ? search.value : "";
+  const text = (choices?.options?.length ? typed || pickedIn(draft, choices).join("\n") : item.querySelector("textarea")?.value || "").trim();
+  if (!text) {
+    focusAnswer(selector);
+    return;
+  }
+  clearMessages();
+  btn.disabled = true;
+  btn.textContent = "Saving…";
+
+  // Editing an answer that came from a saved one changes that saved answer.
+  const source = answerSource(field);
+  const savedId = source?.from === "saved" ? source.doc.id : undefined;
+  const { filled, error } = await fillOnPage([{ selector, label: field.label, text }]);
+  if (filled) field.currentValue = text;
+  const saveError = await saveAnswer(field.label, text, savedId);
+
+  state.drafts.delete(selector);
+  if (filled) state.openDrawers.delete(selector);
+  else state.drafts.set(selector, text);
+  renderFields();
+
+  if (error) showError(error);
+  else if (!filled) showError(`Couldn't fill "${fieldLabel(field.label)}". ${state.fillState.get(selector)?.reason || "Copy your answer in by hand"}.`);
+  if (saveError) showError(`${filled ? "Filled, but the" : "The"} answer wasn't saved to Tailr: ${saveError}`);
+  else if (filled) toast("Filled and saved");
+}
+
+/**
+ * Save an answer in Tailr: update the saved answer `id`, or this board's answer
+ * to the same question, or add a new one.
+ * @returns {Promise<string|null>} an error message, or null when saved
+ */
+function saveAnswer(question, templateAnswer, id) {
+  return editSavedAnswers([{ type: "upsert", id, question, templateAnswer, source: state.scraped?.site || "" }]);
+}
+
+/**
+ * Change saved answers in the app (not just this sidebar's copy). The app's
+ * list comes back and replaces the local one, which also clears answers that
+ * were deleted in the app since the last sync.
+ * @returns {Promise<string|null>} an error message, or null when saved
+ */
+async function editSavedAnswers(ops) {
+  const response = await sendToBackground({ type: "EDIT_SAVED_ANSWERS", payload: { appUrl: state.settings.appUrl, ops } });
+  if (!response || response.error) return response?.error || "Tailr didn't respond.";
+  const docs = Array.isArray(response.applicationAnswerDocs) ? response.applicationAnswerDocs : [];
+  state.settings.applicationAnswerDocs = docs;
+  await chrome.storage.local.set({ applicationAnswerDocs: docs }).catch(() => {});
+  renderFields();
+  return null;
+}
+
+async function deleteSavedAnswer(doc, btn, selector) {
+  clearMessages();
+  btn.disabled = true;
+  btn.textContent = "Deleting…";
+  const error = await editSavedAnswers([{ type: "delete", id: doc.id }]);
+  if (error) {
+    btn.disabled = false;
+    btn.textContent = "Delete";
+    showError(`The answer wasn't deleted: ${error}`);
+    return;
+  }
+  if (selector) {
+    state.openDrawers.delete(selector);
+    state.drafts.delete(selector);
+    renderFields();
+  }
+  toast(selector ? "Deleted. The form keeps what's in it." : "Deleted");
+}
+
+// ─── Autofill ─────────────────────────────────────────────────────────────────
+
+const MAX_FILL_PASSES = 4;
+const SYNC_WAIT_MS = 2000;
+/** Autofill re-syncs first only if the last sync is older than this. */
+const AUTOFILL_FRESH_SYNC_MS = 20_000;
+
+/** Fill answers on the page and record what actually happened to each one. */
+async function fillOnPage(answers) {
+  if (!answers.length) return { filled: 0, error: null };
+  const response = await sendToContent({ type: "AUTOFILL", answers });
+  if (!response || response.error) return { filled: 0, error: response?.error || "The page didn't respond. Reload it and try again." };
+  const done = new Set(response.filledSelectors || []);
+  for (const { selector } of answers) {
+    state.fillState.set(selector, done.has(selector) ? { filled: true } : { filled: false, reason: response.reasons?.[selector] || "Couldn't fill this field" });
+  }
+  return { filled: done.size, error: null, tracker: response.tracker };
+}
+
+async function handleHeroAutofill() {
+  if (state.busy) return;
+  clearMessages();
+
+  if (!hasProfile() && !state.settings.applicationAnswerDocs.length) {
+    askToConnect();
+    return;
+  }
+
+  setAutofillBusy(true, "Reading the form…");
+  const tried = new Set();
+  let filled = 0;
+  let failure = null;
+  let found = false;
+  let attach = null;
+  let workEntries = 0;
+  let sectionEntries = null;
+  let tracker = null;
+  try {
+    // Start the résumé PDF now; it is usually ready (or stored) before it's needed.
+    if ((state.scraped?.resumeFileInputs || []).some((i) => !i.attached)) savedResumePdf(primaryResume());
+    // Pick up answers saved in the app a moment ago; offline, use the last sync.
+    if (Date.now() - state.lastSyncAt > AUTOFILL_FRESH_SYNC_MS) {
+      await Promise.race([connectAndSync({ silent: true }).catch(() => {}), new Promise((r) => setTimeout(r, SYNC_WAIT_MS))]);
+    }
+    // Answers can reveal more questions, so look again until nothing new appears.
+    for (let pass = 0; pass < MAX_FILL_PASSES && !failure && !state.stopRequested; pass++) {
+      if (!(await rescan())) return;
+      found ||= state.scraped.fields.length > 0;
+      // The résumé first: some boards read it and fill fields from it.
+      if (!attach && !state.stopRequested) {
+        attach = await attachResumeIfNeeded();
+        if (attach) found = true;
+      }
+      // Work history goes in as whole entries (company, title, dates, "current"),
+      // adding one per job, the way the applicant would type it.
+      if (pass === 0 && !state.stopRequested && experiencesNewestFirst().length) {
+        setText("autofill-progress-text", "Filling work experience…");
+        const work = await sendToContent({ type: "FILL_WORK_EXPERIENCE", experiences: experiencesNewestFirst(), auto: true }).catch(() => null);
+        if (work?.filled) {
+          workEntries = work.filled;
+          if (!(await rescan())) return;
+        }
+      }
+      // Then education, websites and skills, entry by entry the same way.
+      if (pass === 0 && !state.stopRequested && state.settings.profile) {
+        setText("autofill-progress-text", "Filling education, websites and skills…");
+        const more = await sendToContent({ type: "FILL_PROFILE_SECTIONS", profile: state.settings.profile }).catch(() => null);
+        if (more && (more.education || more.websites || more.skills)) {
+          sectionEntries = more;
+          if (!(await rescan())) return;
+        }
+      }
+      const todo = state.scraped.fields.flatMap((f) => {
+        // Never overwrite what's already in the form, or retry what it refused.
+        if (f.currentValue || tried.has(`${f.selector}|${f.label}`)) return [];
+        const text = answerFor(f);
+        return text ? [{ selector: f.selector, label: f.label, text }] : [];
+      });
+      if (!todo.length) break;
+
+      for (const [i, answer] of todo.entries()) {
+        if (state.stopRequested) break;
+        setText("autofill-progress-text", `Filling ${i + 1} of ${todo.length}: ${fieldLabel(answer.label)}`);
+        tried.add(`${answer.selector}|${answer.label}`);
+        const result = await fillOnPage([answer]);
+        if (result.error) { failure = result.error; break; }
+        filled += result.filled;
+        if (result.tracker?.applicationId) tracker = result.tracker;
+      }
+      await new Promise((r) => setTimeout(r, 400)); // let the form react
+    }
+    if (!failure && tried.size) await rescan();
+  } finally {
+    const stopped = state.stopRequested;
+    setAutofillBusy(false);
+    renderFields();
+    const fields = state.scraped?.fields || [];
+    const left = fields.filter((f) => !f.currentValue && !state.fillState.get(f.selector)?.filled).length;
+    const skipped = left ? ` Skipped ${left} with no stored answer or no match.` : "";
+    if (failure) showError(failure);
+    if (attach?.error) showError(attach.error);
+    const attached = attach?.attached ? ` Attached ${attach.attached}.` : "";
+    const work = workEntries ? ` Added ${workEntries} job${workEntries === 1 ? "" : "s"} to work experience.` : "";
+    const n = (count, one) => (count ? `${count} ${one}${count === 1 ? "" : "s"}` : "");
+    const extra = [n(sectionEntries?.education, "school"), n(sectionEntries?.websites, "website"), n(sectionEntries?.skills, "skill")].filter(Boolean);
+    const more = extra.length ? ` Added ${extra.join(", ")}.` : "";
+    const logged = tracker?.applicationId ? " Logged to Applications." : "";
+    if (filled || attached || work || more) showSuccess(`${stopped ? "Stopped. " : ""}${filled ? `Filled ${filled} field${filled === 1 ? "" : "s"}.` : ""}${work}${more}${attached}${logged}${skipped} Check everything before you submit.`.replace(/^ /, ""));
+    else if (stopped) setScanStatus("Stopped.");
+    else if (found && !failure) setScanStatus(left ? `Nothing new to fill.${skipped}` : "Every field here already has an answer.");
+  }
+  if (!found && !failure && $("af-error").classList.contains("hidden")) {
+    showError("No form fields found on this page. Open the application form, then try again.");
+  }
+}
+
+function setAutofillBusy(busy, message = "") {
+  state.busy = busy;
+  state.stopRequested = false;
+  $("btn-hero-autofill").disabled = busy;
+  $("btn-hero-autofill").classList.toggle("hidden", busy);
+  $("btn-stop-autofill").classList.toggle("hidden", !busy);
+  $("btn-stop-autofill").disabled = false;
+  $("autofill-progress").classList.toggle("hidden", !busy);
+  setText("autofill-progress-text", message);
+  setText("btn-hero-text", state.fillState.size ? "Autofill again" : "Autofill this page");
+}
+
+function handleStop() {
+  state.stopRequested = true;
+  $("btn-stop-autofill").disabled = true;
+  setText("autofill-progress-text", "Stopping…");
+}
+
+/** Profile jobs as an application lists them: newest first. */
+function experiencesNewestFirst() {
+  return [...(state.settings.profile?.experience || [])].sort((a, b) => entryRecency(b) - entryRecency(a));
+}
+
+async function handleFillWorkExperience() {
+  clearMessages();
+  const experiences = experiencesNewestFirst();
+  if (!experiences.length) {
+    showError("Your profile has no work experience yet. Add it in Tailr, then refresh your profile.");
+    return;
+  }
+  const btn = $("btn-fill-experience");
+  btn.disabled = true;
+  btn.textContent = "Filling work experience…";
+  try {
+    const response = await sendToContent({ type: "FILL_WORK_EXPERIENCE", experiences });
+    if (!response || response.error) {
+      showError(response?.error || "The page didn't respond. Reload it and try again.");
+    } else if (response.filled > 0) {
+      showSuccess(`Filled ${response.filled} work experience entr${response.filled === 1 ? "y" : "ies"}. Check dates and dropdowns before you submit.`);
+    } else {
+      showError("This page has no work experience section Tailr can fill.");
+    }
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "Fill work experience from profile";
+  }
+}
+
+// ─── Keywords ─────────────────────────────────────────────────────────────────
+
+/** Résumé entries keep at most this many bullets (matches the app's tailoring). */
+const RESUME_BULLETS_PER_ENTRY = 3;
+const UNTAILORED_EXPERIENCES = 4;
+const UNTAILORED_PROJECTS = 2;
+
+/** Newest first: "Present" beats any date, then the end (or start) date. */
+function entryRecency(entry) {
+  const end = String(entry.end || "").trim();
+  if (/^(present|current|now)$/i.test(end)) return Number.MAX_SAFE_INTEGER;
+  for (const raw of [end, entry.start]) {
+    const t = Date.parse(raw || "") || Date.parse(`1 ${raw}`);
+    if (Number.isFinite(t)) return t;
+    const year = String(raw || "").match(/\b(19|20)\d{2}\b/)?.[0];
+    if (year) return Date.UTC(Number(year), 0);
+  }
+  return 0;
+}
+
+/** A profile cut down to what one résumé shows: chosen entries, their bullets, no summary. */
+function resumeView(profile, experience, projects) {
+  return { ...profile, summary: "", experience, projects };
+}
+
+/** What an untailored résumé would show: newest roles and projects, as written. */
+function untailoredResume(profile) {
+  const newest = (list, n) => [...(list || [])].sort((a, b) => entryRecency(b) - entryRecency(a)).slice(0, n)
+    .map((e) => ({ ...e, bullets: (e.bullets || []).slice(0, RESUME_BULLETS_PER_ENTRY) }));
+  return resumeView(profile, newest(profile.experience, UNTAILORED_EXPERIENCES), newest(profile.projects, UNTAILORED_PROJECTS));
+}
+
+/** Exactly what the tailored PDF contains, when there is one. */
+function tailoredResume() {
+  const r = state.lastResumeOptimize;
+  const profile = r?.profile || state.settings.profile;
+  if (!r || !profile) return null;
+  const pick = (entries, ids, kind, rewritten) => (ids || [])
+    .map((id) => (entries || []).find((e) => e.id === id))
+    .filter(Boolean)
+    .map((e) => ({ ...e, bullets: r.keptBullets?.[kind]?.[e.id] ?? rewritten?.[e.id] ?? e.bullets }));
+  return resumeView(profile,
+    pick(profile.experience, r.selectedExperienceIds, "experience", r.experienceBulletsById),
+    pick(profile.projects, r.selectedProjectIds, "projects", r.projectBulletsById));
+}
+
+/** Scores for this job: the whole profile, an untailored résumé and the tailored one. */
+function keywordScores(jd) {
+  const profile = state.settings.profile;
+  const match = (p) => TailrKeywords.matchJdKeywords(jd, p);
+  const full = match(profile);
+  if (!profile || full.score === null) return { full };
+  const tailored = tailoredResume();
+  return { full, before: match(untailoredResume(profile)), after: tailored ? match(tailored) : null };
+}
+
+const pct = (n) => (n === null || n === undefined ? "–" : `${n}%`);
+const plural = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
+const verdict = (score) => (score >= 70 ? "Strong match" : score >= 40 ? "Partial match" : "Low match");
+
+function renderKeywords() {
+  const jd = currentJd();
+  const connected = hasProfile();
+  const { full, before, after } = keywordScores(jd);
+  const { keywords } = full;
+  const scored = full.score !== null && connected;
+  // The résumé is what an employer sees, so it leads once one exists.
+  const source = after && state.kwSource !== "profile" ? "resume" : "profile";
+  const shown = source === "resume" ? after : full;
+
+  $("kw-ring").style.setProperty("--value", scored ? shown.score : 0);
+  setText("kw-gauge-score", scored ? pct(shown.score) : "–");
+  setText("tab-score", scored ? pct(after ? after.score : full.score) : "");
+  $("tab-score").classList.toggle("hidden", !scored);
+
+  setText("kw-eyebrow", !scored ? "Keyword match" : source === "resume" ? "Tailored résumé" : "Your whole profile");
+  setText("kw-headline", !jd.trim()
+    ? "No job description yet"
+    : !keywords.length
+      ? "No known keywords in this posting"
+      : !connected ? plural(keywords.length, "keyword") + " in this posting" : verdict(shown.score));
+  setText("kw-tip-text", !jd.trim()
+    ? "Open a job posting to compare it with your profile."
+    : !keywords.length
+      ? "The page may not have loaded fully. Try scanning it again."
+      : !connected
+        ? "Connect your profile to see which ones you cover."
+        : source === "resume"
+          ? `The tailored PDF shows ${shown.matched.length} of ${plural(keywords.length, "keyword")}.`
+          : `Your profile shows ${shown.matched.length} of ${plural(keywords.length, "keyword")}, the most any résumé from it can reach.`);
+
+  // Switch between the tailored résumé and the whole profile, once there is a résumé.
+  $("kw-compare").classList.toggle("hidden", !scored || !after);
+  for (const [id, src] of [["kw-src-resume", "resume"], ["kw-src-profile", "profile"]]) {
+    $(id).classList.toggle("hidden", !after);
+    $(id).setAttribute("aria-pressed", String(source === src));
+  }
+
+  const group = (heading, terms, cls, hint = "") =>
+    terms.length
+      ? `<div class="group"><div class="group-head"><h2>${heading}</h2><span class="count">${terms.length}</span></div>${hint ? `<p class="hint">${hint}</p>` : ""}<div class="kw-list">${terms.map((t) => `<span class="kw ${cls}">${esc(t)}</span>`).join("")}</div></div>`
+      : "";
+  if (!connected) {
+    $("kw-grid").innerHTML = group("In this posting", keywords, "kw-missing");
+  } else if (source === "resume") {
+    const onPage = new Set(after.matched);
+    $("kw-grid").innerHTML =
+      group("On your résumé", after.matched, "kw-matched") +
+      group("In your profile, not on this résumé", full.matched.filter((t) => !onPage.has(t)), "kw-left",
+        "Your profile shows these, but the entries chosen for this job don't. Swap an entry in the résumé editor if one fits better.") +
+      group("Missing from your profile", full.missing, "kw-missing", "Add the ones you have real experience with.");
+  } else {
+    $("kw-grid").innerHTML =
+      group("Missing from your profile", full.missing, "kw-missing", "Add the ones you have real experience with.") +
+      group("In your profile", full.matched, "kw-matched");
+  }
+
+  renderResumeScore(scored ? { before, after, full } : null);
+}
+
+/** The Autofill tab's résumé card: one line for the job, then the tailored result. */
+function renderResumeScore(scores) {
+  const value = scores ? (scores.after ?? scores.full).score : null;
+  $("af-ring").style.setProperty("--value", value ?? 0);
+  setText("score-donut-text", pct(value));
+  const jd = currentJd();
+  setText("score-widget-label", !jd.trim() ? "No job description yet" : !scores ? "Keyword match" : scores.after ? `Tailored résumé: ${verdict(value).toLowerCase()}` : `Profile: ${verdict(value).toLowerCase()}`);
+  setText("score-widget-sub", !jd.trim()
+    ? "Open the job posting to compare it"
+    : !scores ? "Connect your profile to compare it"
+      : scores.after ? `Up from ${pct(scores.before.score)} before tailoring. See keywords`
+        : `An untailored résumé would score ${pct(scores.before.score)}. See keywords`);
+  const tailored = Boolean(scores?.after);
+  $("ro-match").classList.toggle("hidden", !tailored);
+  if (tailored) {
+    const gain = scores.after.score - scores.before.score;
+    setText("ro-match-text", `Keyword match ${pct(scores.before.score)} → ${pct(scores.after.score)}`);
+    setText("ro-match-delta", gain > 0 ? `+${gain}` : gain < 0 ? String(gain) : "±0");
+    $("ro-match-delta").classList.toggle("up", gain > 0);
+    $("ro-match").classList.toggle("down", gain < 0);
+  }
+}
+
+// ─── Settings ─────────────────────────────────────────────────────────────────
 
 // Fresh installs start empty; never autofill an unrelated sample identity.
 const DEFAULT_STANDALONE_PROFILE = {
@@ -540,84 +829,66 @@ const DEFAULT_STANDALONE_PROFILE = {
   education: [], experience: [], projects: [], skills: [], skillCategories: [],
 };
 
-function normalizeOllamaBaseUrl(url) {
-  let u = (url || "http://127.0.0.1:11434").trim().replace(/\/$/, "");
-  u = u.replace(/^http:\/\/localhost/i, "http://127.0.0.1");
-  return u;
-}
-
-function mergeAiSettings(from) {
-  const provider = ["gemini", "groq", "ollama"].includes(from?.aiProvider) ? from.aiProvider : "ollama";
-  state.settings.aiProvider = provider;
-  state.settings.groqApiKey = (from?.groqApiKey || "").trim();
-  state.settings.groqModel = (from?.groqModel || "openai/gpt-oss-120b").trim();
-  state.settings.geminiApiKey = (from?.geminiApiKey || "").trim();
-  state.settings.ollamaBaseUrl = normalizeOllamaBaseUrl(from?.ollamaBaseUrl);
-  state.settings.ollamaModel = (from?.ollamaModel || "llama3.2").trim();
-}
-
-function isAiConfigured() {
-  return !!state.settings.profile?.name?.trim();
-}
-
-function aiSetupErrorMessage() {
-  return "Connect and sync your profile, then choose a configured AI provider in the app’s Settings.";
-}
-
 // EEOC / voluntary self-identification answers. Every field defaults to
 // declining — a protected characteristic is never inferred from the profile,
 // it is only ever what the user typed here.
 const DEMOGRAPHIC_KEYS = ["gender", "race", "hispanic", "veteran", "disability", "pronouns"];
-const DEFAULT_DEMOGRAPHICS = {
-  gender: "",
-  race: "",
-  hispanic: "",
-  veteran: "",
-  disability: "",
-  pronouns: "",
-};
+const DEFAULT_DEMOGRAPHICS = { gender: "", race: "", hispanic: "", veteran: "", disability: "", pronouns: "" };
+
+const hasProfile = () => Boolean(state.settings.profile?.name?.trim());
+
+function normalizeOllamaBaseUrl(url) {
+  return (url || "http://127.0.0.1:11434").trim().replace(/\/$/, "").replace(/^http:\/\/localhost/i, "http://127.0.0.1");
+}
+
+// Copy of AI_PROVIDER_IDS in app/lib/ai-providers.ts.
+const AI_PROVIDER_IDS = ["gemini", "anthropic", "openai", "xai", "mistral", "deepseek", "groq", "openrouter",
+  "together", "fireworks", "cerebras", "huggingface", "openai-compatible", "ollama"];
+
+function aiSettings(from) {
+  const record = (value) => (value && typeof value === "object" && !Array.isArray(value) ? value : {});
+  return {
+    aiProvider: AI_PROVIDER_IDS.includes(from?.aiProvider) ? from.aiProvider : "ollama",
+    aiProviderKeys: record(from?.aiProviderKeys),
+    aiProviderModels: record(from?.aiProviderModels),
+    openAiCompatibleBaseUrl: (from?.openAiCompatibleBaseUrl || "").trim(),
+    groqApiKey: (from?.groqApiKey || "").trim(),
+    groqModel: (from?.groqModel || "openai/gpt-oss-120b").trim(),
+    anthropicApiKey: (from?.anthropicApiKey || "").trim(),
+    anthropicModel: (from?.anthropicModel || "claude-opus-5-5").trim(),
+    geminiApiKey: (from?.geminiApiKey || "").trim(),
+    ollamaBaseUrl: normalizeOllamaBaseUrl(from?.ollamaBaseUrl),
+    ollamaModel: (from?.ollamaModel || "llama3.2").trim(),
+  };
+}
 
 async function loadSettings() {
   const stored = await chrome.storage.local.get([
-    "appUrl",
-    "aiProvider",
-    "geminiApiKey",
-    "groqApiKey",
-    "groqModel",
-    "ollamaBaseUrl",
-    "ollamaModel",
-    "skillsMd",
-    "personalContext",
-    "profile",
-    "hoursSaved",
-    "applicationAnswerDocs",
-    "demographics",
+    "appUrl", "aiProvider", "geminiApiKey", "groqApiKey", "groqModel", "anthropicApiKey", "anthropicModel", "ollamaBaseUrl", "ollamaModel",
+    "aiProviderKeys", "aiProviderModels", "openAiCompatibleBaseUrl",
+    "skillsMd", "personalContext", "profile", "applicationAnswerDocs", "demographics", "resumes", "primaryResumeId", "coverLetterTemplate",
     "autoLogApplications",
   ]);
-  state.settings.appUrl = stored.appUrl || "http://localhost:3000";
-  mergeAiSettings(stored);
-  state.settings.skillsMd = stored.skillsMd || "";
-  state.settings.personalContext = stored.personalContext || "";
+  state.settings = {
+    ...aiSettings(stored),
+    appUrl: stored.appUrl || DEFAULT_APP_URL,
+    skillsMd: stored.skillsMd || "",
+    personalContext: stored.personalContext || "",
+    profile: stored.profile || DEFAULT_STANDALONE_PROFILE,
+    applicationAnswerDocs: Array.isArray(stored.applicationAnswerDocs) ? stored.applicationAnswerDocs : [],
+    resumes: Array.isArray(stored.resumes) ? stored.resumes : [],
+    primaryResumeId: stored.primaryResumeId || "",
+    coverLetterTemplate: stored.coverLetterTemplate || "",
+    demographics: { ...DEFAULT_DEMOGRAPHICS, ...(stored.demographics || {}) },
+  };
+  $("inp-app-url").value = state.settings.appUrl;
+  $("inp-app-url").placeholder = DEFAULT_APP_URL;
 
   const autoLogChk = $("chk-auto-log-applications");
   if (autoLogChk) autoLogChk.checked = stored.autoLogApplications !== false;
 
-  if (!stored.profile) {
-    state.settings.profile = DEFAULT_STANDALONE_PROFILE;
-    chrome.storage.local.set({ profile: DEFAULT_STANDALONE_PROFILE }).catch(() => {});
-  } else {
-    state.settings.profile = stored.profile;
-  }
-
-  state.settings.applicationAnswerDocs = Array.isArray(stored.applicationAnswerDocs)
-    ? stored.applicationAnswerDocs
-    : [];
-  state.settings.demographics = { ...DEFAULT_DEMOGRAPHICS, ...(stored.demographics || {}) };
-  state.hoursSaved = Number(stored.hoursSaved || 0);
-
-  const inp = $("inp-app-url");
-  if (inp) inp.value = state.settings.appUrl;
   renderDemographics();
+  renderAiAppSites().catch(() => {});
 }
 
 /** Populate the self-ID inputs from storage. */
@@ -637,596 +908,454 @@ function saveDemographics() {
     if (el) next[key] = el.value.trim();
   }
   state.settings.demographics = next;
-  chrome.storage.local.set({ demographics: next }).catch(() => {});
+  chrome.storage.local.set({ demographics: next }).then(() => toast("Saved")).catch(() => {});
+  renderFields();
 }
 
-// ─── View switching ───────────────────────────────────────────────────────────
+function askToConnect() {
+  showView("settings");
+  showError("No profile synced yet. Connect to Tailr first.");
+}
+
+function setConnectStatus(text, kind = "") {
+  const el = $("connect-status");
+  el.textContent = text;
+  el.className = `status-line ${kind}`;
+}
+
+function renderConnectionNotice() {
+  const signedOut = state.session.status === "signed-out";
+  $("signed-out").classList.toggle("hidden", !signedOut);
+  $("signed-out-sub").textContent = hasProfile()
+    ? `Autofill keeps using the profile from your last sync (${state.settings.profile.name}). Sign in to refresh it and save answers.`
+    : "Sign in to Tailr to sync your profile, then autofill can use it.";
+  $("not-connected").classList.toggle("hidden", signedOut || hasProfile() || state.view === "settings");
+}
+
+// ─── App sign-in ──────────────────────────────────────────────────────────────
+
+const initials = (name, email) => {
+  const words = String(name || "").trim().split(/\s+/).filter(Boolean);
+  const letters = words.length ? words[0][0] + (words.length > 1 ? words[words.length - 1][0] : "") : String(email || "?")[0];
+  return letters.toUpperCase();
+};
+
+/** Ask the app (through background.js) who is signed in; resync when that changes. */
+async function checkSession({ sync = true } = {}) {
+  const previous = state.session;
+  const response = await sendToBackground({ type: "APP_SESSION", appUrl: state.settings.appUrl });
+  state.session = response?.status ? response : { status: "offline" };
+  renderAccount();
+  renderConnectionNotice();
+  const now = state.session;
+  const cameIn = now.status === "signed-in" && (previous.status !== "signed-in" || previous.user?.id !== now.user.id);
+  if (sync && cameIn && previous.status !== "unknown") {
+    if (await connectAndSync({ silent: true }).catch(() => false)) toast(`Signed in as ${now.user.name || now.user.email}`);
+  }
+  return now;
+}
+
+let sessionTimer = null;
+function watchSession() {
+  const recheck = () => { if (document.visibilityState === "visible") checkSession().catch(() => {}); };
+  window.addEventListener("focus", recheck);
+  document.addEventListener("visibilitychange", recheck);
+  clearInterval(sessionTimer);
+  sessionTimer = setInterval(() => {
+    if (state.session.status !== "signed-in" && document.visibilityState === "visible") checkSession().catch(() => {});
+  }, SESSION_RECHECK_MS);
+}
+
+function renderAccount() {
+  const { status, user } = state.session;
+  const chip = $("account");
+  chip.classList.toggle("hidden", status === "unknown");
+  chip.dataset.status = status;
+  const label = $("account-label");
+  const avatar = $("account-avatar");
+  if (status === "signed-in") {
+    avatar.textContent = initials(user.name, user.email);
+    label.textContent = "";
+    chip.title = `Signed in as ${user.name || user.email}${user.name && user.email ? ` (${user.email})` : ""}`;
+  } else {
+    avatar.textContent = "";
+    label.textContent = status === "signed-out" ? "Sign in" : "Offline";
+    chip.title = status === "signed-out" ? "Sign in to Tailr" : `Can't reach Tailr at ${state.settings.appUrl}`;
+  }
+  chip.setAttribute("aria-label", chip.title);
+
+  const line = $("account-line");
+  line.className = `account-line ${status}`;
+  line.innerHTML = status === "signed-in"
+    ? `<span class="account-dot"></span><span>Signed in as <strong>${esc(user.name || user.email)}</strong>${user.name && user.email ? ` <span class="muted">${esc(user.email)}</span>` : ""}</span>`
+    : status === "signed-out"
+      ? `<span class="account-dot"></span><span>Not signed in to Tailr in this browser.</span>`
+      : status === "offline"
+        ? `<span class="account-dot"></span><span>Can't reach Tailr right now.</span>`
+        : "";
+}
+
+function openSignIn() {
+  openAppPath("/login");
+}
+
+/** Accepts "localhost:3000" as well as a full URL. */
+function parseAppUrl(raw) {
+  const value = raw.trim() || DEFAULT_APP_URL;
+  const withScheme = /^https?:\/\//i.test(value) ? value : `${/^(localhost|127\.)/i.test(value) ? "http" : "https"}://${value}`;
+  try {
+    return new URL(withScheme).origin;
+  } catch {
+    return null;
+  }
+}
+
+async function connectAndSync({ silent }) {
+  const appUrl = silent ? state.settings.appUrl : parseAppUrl($("inp-app-url").value);
+  if (!appUrl) {
+    setConnectStatus(`That isn't a valid address. Try ${DEFAULT_APP_URL}.`, "bad");
+    return false;
+  }
+  state.lastSyncAt = Date.now();
+  const buttons = [$("btn-connect"), $("btn-refresh-profile")];
+  if (!silent) {
+    setConnectStatus("Connecting…");
+    buttons.forEach((b) => { b.disabled = true; });
+  }
+
+  const response = await sendToBackground({ type: "SYNC_PROFILE", appUrl });
+  if (!silent) buttons.forEach((b) => { b.disabled = false; });
+
+  if (!response || response.error) {
+    if (/sign in|not logged in/i.test(response?.error || "")) checkSession({ sync: false }).catch(() => {});
+    const reason = /failed to fetch|networkerror/i.test(response?.error || "")
+      ? `Can't reach Tailr at ${appUrl}. Check that the app is running.`
+      : response?.error || "Tailr didn't respond.";
+    setConnectStatus(hasProfile() ? `${reason} Using the profile from your last sync.` : reason, "bad");
+    if (!silent && state.view !== "settings") showError(reason);
+    return false;
+  }
+
+  const { profile, settings, applicationAnswerDocs, resumes, coverLetterTemplate } = response;
+  const synced = {
+    ...aiSettings(settings),
+    appUrl,
+    skillsMd: settings?.skillsMd || "",
+    personalContext: settings?.personalContext || "",
+    aiPrompts: settings?.aiPrompts && typeof settings.aiPrompts === "object" ? settings.aiPrompts : {},
+    profile: profile || DEFAULT_STANDALONE_PROFILE,
+    applicationAnswerDocs: Array.isArray(applicationAnswerDocs) ? applicationAnswerDocs : [],
+    resumes: Array.isArray(resumes) ? resumes : [],
+    primaryResumeId: settings?.primaryResumeId || "",
+    coverLetterTemplate: coverLetterTemplate || "",
+  };
+  // Built PDFs are keyed by the profile they show, so a changed profile simply misses.
+  // Self-ID answers live only in this browser, so carry them across.
+  state.settings = { ...synced, demographics: state.settings.demographics };
+  await chrome.storage.local.set(synced).catch(() => {});
+  if (!silent) $("inp-app-url").value = appUrl;
+
+  if (!silent) clearMessages();
+  renderConnectionNotice();
+  renderFields();
+  renderKeywords();
+  renderProfile();
+  renderAttachChoice();
+  if (!silent || state.session.status !== "signed-in") checkSession({ sync: false }).catch(() => {});
+  setConnectStatus(hasProfile() ? `Connected as ${state.settings.profile.name}.` : "Connected, but your Tailr profile has no name yet. Fill it in, then refresh.", hasProfile() ? "ok" : "bad");
+  return true;
+}
+
+async function handleRefreshProfile() {
+  clearMessages();
+  if (await connectAndSync({ silent: false })) toast("Profile refreshed");
+}
+
+// ─── Views and events ─────────────────────────────────────────────────────────
 
 function showView(view) {
   state.view = view;
-  viewAutofill?.classList.toggle("hidden", view !== "autofill");
-  viewKeywords?.classList.toggle("hidden", view !== "keywords");
-  viewProfile?.classList.toggle("hidden", view !== "profile");
-
-  for (const [tab, name] of [
-    [tabAutofill, "autofill"],
-    [tabKeywords, "keywords"],
-    [tabProfile, "profile"],
-  ]) {
-    tab?.classList.toggle("active", view === name);
-    tab?.setAttribute("aria-selected", String(view === name));
+  if (view !== "settings") state.lastTab = view;
+  for (const name of VIEWS) {
+    $(`view-${name}`).classList.toggle("hidden", name !== view);
+    const tab = $(`tab-${name}`);
+    tab?.classList.toggle("active", name === view);
+    tab?.setAttribute("aria-selected", String(name === view));
   }
-
-  btnToggleView?.classList.toggle("active", view === "profile");
+  $("job-bar").classList.toggle("hidden", view !== "autofill" && view !== "keywords");
+  $("btn-toggle-view").classList.toggle("active", view === "settings");
+  $("btn-toggle-view").setAttribute("aria-pressed", String(view === "settings"));
+  renderConnectionNotice();
+  $("scroller").scrollTop = 0;
 }
 
-// ─── Event bindings ───────────────────────────────────────────────────────────
-
 function bindEvents() {
-  // Header
-  $("btn-close-overlay").addEventListener("click", () => {
-    window.parent.postMessage({ type: "RO_CLOSE" }, "*");
-  });
-  btnToggleView?.addEventListener("click", () => {
-    showView(state.view === "profile" ? "autofill" : "profile");
-  });
-  $("btn-report")?.addEventListener("click", () => {
-    openAppPath("/feedback");
-  });
+  on("btn-close-overlay", "click", () => window.parent.postMessage({ type: "RO_CLOSE" }, "*"));
+  on("btn-toggle-view", "click", () => showView(state.view === "settings" ? state.lastTab : "settings"));
+  on("btn-open-settings", "click", () => showView("settings"));
+  on("btn-sign-in", "click", openSignIn);
+  on("account", "click", () => (state.session.status === "signed-out" ? openSignIn() : showView("settings")));
+  for (const name of ["autofill", "keywords", "profile"]) {
+    on(`tab-${name}`, "click", () => { clearMessages(); showView(name); });
+  }
 
-  // Tabs
-  tabAutofill?.addEventListener("click", () => showView("autofill"));
-  tabKeywords?.addEventListener("click", () => showView("keywords"));
-  tabProfile?.addEventListener("click", () => showView("profile"));
-
-  // Autofill tab actions
-  $("btn-hero-autofill")?.addEventListener("click", safeAsync(handleHeroAutofill));
-  $("btn-save-job")?.addEventListener("click", () => openAppPath("/jobs/new"));
-  $("btn-referrals")?.addEventListener("click", () => openAppPath("/referrals"));
-  $("af-resume-selector")?.addEventListener("click", () => openAppPath("/profile"));
-  $("af-resume-preview")?.addEventListener("click", () => openAppPath("/resumes"));
-  $("btn-optimize-resume-ext")?.addEventListener("click", safeAsync(handleExtensionResumeOptimize));
-  $("btn-tailor-resume-mini")?.addEventListener("click", safeAsync(handleExtensionResumeOptimize));
-  $("btn-tailor-resume-big")?.addEventListener("click", safeAsync(handleExtensionResumeOptimize));
-  $("btn-attach-tailored-resume")?.addEventListener("click", safeAsync(handleAttachTailoredResume));
-  $("btn-view-pdf-tab")?.addEventListener("click", () => {
-    if (state.resumePdfObjectUrl) {
-      chrome.tabs.create({ url: state.resumePdfObjectUrl });
-    }
-  });
-  $("btn-open-app-resume")?.addEventListener("click", () => openAppPath("/optimize/resume"));
-  $("btn-tailor-application")?.addEventListener("click", () => openAppPath("/optimize"));
-  $("btn-questions-rescan")?.addEventListener("click", safeAsync(handleScrape));
-  $("btn-autofill-all-questions")?.addEventListener("click", safeAsync(handleAutofillAll));
-  $("btn-fill-experience")?.addEventListener("click", safeAsync(handleFillWorkExperience));
-  $("btn-answer-new-questions")?.addEventListener("click", safeAsync(handleAnswerNewQuestions));
-  $("btn-qa-new-save")?.addEventListener("click", safeAsync(handleSaveQaTemplates));
-  $("btn-qa-new-close")?.addEventListener("click", () => $("qa-new-form")?.classList.add("hidden"));
-
-  // Keywords tab actions
-  $("btn-open-optimize-app")?.addEventListener("click", () => openAppPath("/optimize/resume"));
-
-  // Profile tab actions
-  $("btn-job-matches")?.addEventListener("click", () => openAppPath("/jobs/matches"));
-  $("btn-job-tracker")?.addEventListener("click", () => openAppPath("/applications"));
-  $("btn-edit-profile")?.addEventListener("click", () => openAppPath("/profile"));
-  $("btn-refresh-profile")?.addEventListener("click", safeAsync(() => connectAndSync({ silent: false })));
-  $("btn-open-app")?.addEventListener("click", safeAsync(handleOpenApp));
-  $("btn-connect")?.addEventListener("click", safeAsync(() => connectAndSync({ silent: false })));
-  $("btn-open-profile")?.addEventListener("click", () => showView("profile"));
-
-  // Autofill tab: off-switch for logging applications to the tracker.
-  $("chk-auto-log-applications")?.addEventListener("change", (e) => {
+  // Settings tab: job tracker link and off-switch for auto-logging applications.
+  on("btn-job-tracker", "click", () => openAppPath("/applications"));
+  on("chk-auto-log-applications", "change", (e) => {
     chrome.storage.local.set({ autoLogApplications: e.target.checked }).catch(() => {});
   });
 
-  // Voluntary self-identification answers
-  for (const key of DEMOGRAPHIC_KEYS) {
-    $(`demo-${key}`)?.addEventListener("change", saveDemographics);
-  }
+  on("btn-questions-rescan", "click", safeAsync(handleRescan));
+  on("btn-hero-autofill", "click", safeAsync(handleHeroAutofill));
+  on("btn-stop-autofill", "click", handleStop);
+  on("btn-fill-experience", "click", safeAsync(handleFillWorkExperience));
+  on("af-questions-list", "click", handleFieldClick);
+  on("af-questions-list", "input", handleFieldInput);
 
-  // Legacy hidden buttons (kept so handlers don't throw if referenced)
-  $("btn-detect-questions")?.addEventListener("click", safeAsync(handleScrape));
-  $("btn-rescrape")?.addEventListener("click", safeAsync(handleScrape));
-  $("btn-optimize")?.addEventListener("click", safeAsync(handleOptimize));
-  $("btn-back")?.addEventListener("click", () => {});
-  $("btn-autofill")?.addEventListener("click", safeAsync(handleAutofill));
+  on("score-widget", "click", () => showView("keywords"));
+  on("ro-match", "click", () => { state.kwSource = "resume"; renderKeywords(); showView("keywords"); });
+  on("kw-src-resume", "click", () => { state.kwSource = "resume"; renderKeywords(); });
+  on("kw-src-profile", "click", () => { state.kwSource = "profile"; renderKeywords(); });
+  on("btn-optimize-resume-ext", "click", safeAsync(handleTailorResume));
+  on("btn-tailor-resume-big", "click", safeAsync(handleTailorResume));
+  on("btn-attach-tailored-resume", "click", safeAsync(handleAttachTailoredResume));
+  on("btn-view-pdf-tab", "click", () => {
+    if (state.resumePdfObjectUrl) chrome.tabs.create({ url: state.resumePdfObjectUrl });
+  });
+
+  on("af-resume-selector", "click", () => openAppPath("/resume-builder"));
+  on("btn-cl-generate", "click", safeAsync(handleWriteCoverLetter));
+  on("btn-cl-attach", "click", safeAsync(handleAttachCoverLetter));
+  on("btn-cl-copy", "click", () => navigator.clipboard.writeText($("cl-text").value).then(() => toast("Copied")).catch(() => {}));
+  on("cl-text", "input", (e) => { if (state.coverLetter) state.coverLetter.text = e.target.value; });
+
+  on("btn-open-app-resume", "click", () => openAppPath("/optimize/resume"));
+  // The job goes in the URL fragment, which the browser never sends to a server.
+  on("btn-cover-letter", "click", () => {
+    const jd = currentJd().trim();
+    openAppPath("/optimize/cover-letter" + (jd ? `#jd=${encodeURIComponent(jd)}` : ""));
+  });
+  on("btn-answers", "click", () => openAppPath("/application-questions"));
+  on("btn-edit-profile", "click", () => openAppPath("/profile"));
+  on("btn-open-app", "click", () => openAppPath("/"));
+
+  on("btn-refresh-profile", "click", safeAsync(handleRefreshProfile));
+  on("btn-connect", "click", safeAsync(() => connectAndSync({ silent: false })));
+  on("inp-app-url", "keydown", (e) => {
+    if (e.key === "Enter") $("btn-connect").click();
+  });
+  on("profile-body", "click", safeAsync(handleCopy));
+  for (const key of DEMOGRAPHIC_KEYS) on(`demo-${key}`, "change", saveDemographics);
+  on("btn-mcp-allow", "click", safeAsync(toggleThisSiteForAiApps));
+  on("mcp-sites", "click", safeAsync(handleAiAppSiteClick));
+  on("btn-mcp-copy", "click", safeAsync(async () => {
+    await navigator.clipboard.writeText(bridgeSetupCommand());
+    toast("Copied");
+  }));
+  on("mcp-allow-submit", "change", safeAsync(async (e) => {
+    await chrome.storage.local.set({ mcpAllowSubmit: e.target.checked });
+    toast(e.target.checked ? "AI apps can now submit applications" : "AI apps will stop at a filled form");
+    await renderApplying();
+  }));
+  on("mcp-submit-limit", "change", safeAsync(async (e) => {
+    const value = Math.min(100, Math.max(1, Math.round(Number(e.target.value)) || SUBMIT_LIMIT_DEFAULT));
+    await chrome.storage.local.set({ mcpSubmitDailyLimit: value });
+    e.target.value = String(value);
+    toast(`Limit: ${value} a day`);
+  }));
+  chrome.storage.onChanged.addListener((changes, area) => {
+    if (area === "local" && (changes.mcpApplications || changes.mcpAllowSubmit)) renderApplying().catch(() => {});
+  });
+  on("mcp-any-tab", "change", safeAsync(async (e) => {
+    await chrome.storage.local.set({ mcpAnyTab: e.target.checked });
+    toast(e.target.checked ? "AI apps can use any tab" : "AI apps can use job pages only");
+  }));
 }
 
-// ─── Global error hardening ──────────────────────────────────────────────────
+// ─── AI apps (MCP bridge) ─────────────────────────────────────────────────────
+
+/** The page this sidebar sits on (it's a frame inside that page). */
+function pageHost() {
+  try { return new URL(location.ancestorOrigins?.[0] || document.referrer).hostname; } catch { return ""; }
+}
+
+async function renderAiAppSites() {
+  const { mcpAllowedSites, mcpAnyTab } = await chrome.storage.local.get(["mcpAllowedSites", "mcpAnyTab"]);
+  const sites = Array.isArray(mcpAllowedSites) ? mcpAllowedSites : [];
+  const host = pageHost();
+  const here = $("mcp-this-site");
+  const btn = $("btn-mcp-allow");
+  if (here) here.textContent = host ? `This site: ${host}` : "";
+  if (btn) {
+    btn.hidden = !host;
+    btn.textContent = sites.includes(host) ? "Remove this site" : "Allow this site";
+  }
+  const list = $("mcp-sites");
+  if (list) {
+    list.innerHTML = sites.map((site) =>
+      `<li class="input-row"><span class="hint wrap">${esc(site)}</span><button type="button" class="link-btn" data-remove-site="${esc(site)}">Remove</button></li>`).join("");
+  }
+  const any = $("mcp-any-tab");
+  if (any) any.checked = mcpAnyTab === true;
+  const cmd = $("mcp-setup-cmd");
+  if (cmd) cmd.value = bridgeSetupCommand();
+  await renderApplying();
+}
+
+const SUBMIT_LIMIT_DEFAULT = 15;
+const APP_STATUS_LABEL = { submitted: "Sent", unconfirmed: "Sent, not confirmed", not_submitted: "Didn't go through" };
+
+/** Settings → Applying for you: the submit switch, the daily limit and what AI apps sent. */
+async function renderApplying() {
+  const { mcpAllowSubmit, mcpSubmitDailyLimit, mcpApplications } = await chrome.storage.local.get(["mcpAllowSubmit", "mcpSubmitDailyLimit", "mcpApplications"]);
+  const allowed = mcpAllowSubmit === true;
+  $("mcp-allow-submit").checked = allowed;
+  $("mcp-submit-limit").value = String(Math.max(1, Number(mcpSubmitDailyLimit) || SUBMIT_LIMIT_DEFAULT));
+  $("mcp-limit-row").classList.toggle("hidden", !allowed);
+  const log = Array.isArray(mcpApplications) ? mcpApplications : [];
+  const today = new Date().toISOString().slice(0, 10);
+  const sentToday = log.filter((a) => a.status !== "not_submitted" && String(a.submittedAt).startsWith(today)).length;
+  $("mcp-sent-count").textContent = log.length ? `${sentToday} today · ${log.filter((a) => a.status !== "not_submitted").length} total` : "";
+  const list = $("mcp-applications");
+  list.classList.toggle("hidden", !log.length);
+  list.innerHTML = log.slice(0, 20).map((a) => {
+    let host = "";
+    try { host = new URL(a.url).hostname.replace(/^www\./, ""); } catch { /* keep blank */ }
+    const when = new Date(a.submittedAt);
+    const date = Number.isFinite(when.getTime()) ? when.toLocaleDateString(undefined, { month: "short", day: "numeric" }) : "";
+    const resume = a.resume?.kind === "tailored" ? " · tailored résumé" : "";
+    return `<li class="row app-row"><div class="row-text"><a class="row-label app-link" href="${/^https?:\/\//i.test(a.url || "") ? esc(a.url) : "#"}" target="_blank" rel="noopener">${esc(a.title || host)}</a>` +
+      `<div class="row-value">${esc([a.company, host].filter(Boolean).join(" · "))}${esc(resume)}</div></div>` +
+      `<span class="app-status ${esc(a.status)}">${esc(APP_STATUS_LABEL[a.status] || a.status)}</span><span class="row-value app-date">${esc(date)}</span></li>`;
+  }).join("");
+}
+
+/** The bridge's one-line install, for this copy of the extension and its app. */
+function bridgeSetupCommand() {
+  const app = String(state.settings?.appUrl || DEFAULT_APP_URL).replace(/\/$/, "");
+  return `curl -fsSL ${app}/tailr-mcp.mjs -o tailr-mcp.mjs && node tailr-mcp.mjs install --extension-id=${chrome.runtime.id}`;
+}
+
+async function setAiAppSites(change) {
+  const { mcpAllowedSites } = await chrome.storage.local.get("mcpAllowedSites");
+  const next = change(Array.isArray(mcpAllowedSites) ? mcpAllowedSites : []);
+  await chrome.storage.local.set({ mcpAllowedSites: [...new Set(next)].sort() });
+  await renderAiAppSites();
+}
+
+async function toggleThisSiteForAiApps() {
+  const host = pageHost();
+  if (!host) return;
+  let added = false;
+  await setAiAppSites((sites) => {
+    added = !sites.includes(host);
+    return added ? [...sites, host] : sites.filter((s) => s !== host);
+  });
+  toast(added ? `AI apps can use ${host}` : `Removed ${host}`);
+}
+
+async function handleAiAppSiteClick(e) {
+  const site = e.target.closest("[data-remove-site]")?.dataset.removeSite;
+  if (!site) return;
+  await setAiAppSites((sites) => sites.filter((s) => s !== site));
+  toast(`Removed ${site}`);
+}
+
+function openAppPath(path) {
+  chrome.tabs.create({ url: `${state.settings.appUrl.replace(/\/$/, "")}${path}` }).catch(() => {});
+}
 
 window.addEventListener("unhandledrejection", (event) => {
-  const msg = String(event?.reason?.message || event?.reason || "");
-  if (msg.includes("Extension context invalidated")) event.preventDefault();
-});
-window.addEventListener("error", (event) => {
-  const msg = String(event?.error?.message || event?.message || "");
-  if (msg.includes("Extension context invalidated")) event.preventDefault();
+  if (isContextInvalidatedError(event.reason)) event.preventDefault();
 });
 
-// ─── Profile / Connect ───────────────────────────────────────────────────────
+// ─── Profile ──────────────────────────────────────────────────────────────────
 
-function renderResumeName() {
-  const name = state.settings.profile?.name?.trim();
-  const label = name ? `${slugifyName(name)}_resume (default)` : "No resume connected";
-  const af = $("af-resume-name");
-  const kw = $("kw-resume-name");
-  if (af) af.textContent = label;
-  if (kw) kw.textContent = label;
-}
+const copyBtn = (cls, html, text) =>
+  `<button type="button" class="copy ${cls}" data-copy="${esc(String(text).replace(/\*\*/g, ""))}" title="Copy">${html}${icon("copy")}</button>`;
 
-function slugifyName(name) {
-  return name.replace(/\s+/g, "_").replace(/[^A-Za-z0-9_]/g, "");
-}
-
-function renderHeroHours() {
-  const hrs = $("hero-hours-saved");
-  if (!hrs) return;
-  const n = state.hoursSaved | 0;
-  hrs.textContent = `${n} hour${n === 1 ? "" : "s"}`;
-}
-
-function renderProfileView() {
-  const profile = state.settings.profile;
-  const disconnected = $("profile-disconnected");
-
-  if (!profile) {
-    disconnected?.classList.remove("hidden");
-    setText("prof-name", "Not connected");
-    setText("prof-avatar", "?");
-    setText("prof-location", "—");
-    setText("prof-email", "—");
-    setText("prof-phone", "—");
-    setHtml("prof-education", "");
-    setHtml("prof-experience", "");
-    setHtml("prof-projects", "");
-    $("prof-projects-title")?.classList.add("hidden");
+function renderProfile() {
+  const p = state.settings.profile;
+  const connected = hasProfile();
+  setText("prof-name", connected ? p.name : "No profile yet");
+  if (!connected) {
+    $("profile-body").innerHTML = "";
     return;
   }
 
-  disconnected?.classList.add("hidden");
+  const section = (title, html) =>
+    html ? `<div class="group"><div class="group-head"><h2>${title}</h2></div>${html}</div>` : "";
 
-  setText("prof-name", profile.name || "—");
-  setText("prof-avatar", initials(profile.name));
-  setText("prof-location", profile.location || "—");
-  setText("prof-email", profile.email || "—");
-  setText("prof-phone", profile.phone || "—");
+  const contact = [
+    ["Email", p.email],
+    ["Phone", p.phone],
+    ["Location", p.location],
+    ...(p.links || []).map((l) => [l.label || "Link", l.url]),
+  ].filter(([, value]) => value?.trim());
+  const contactHtml = contact.length
+    ? `<div class="card rows">${contact.map(([label, value]) => copyBtn("contact", `<span class="muted">${esc(label)}</span><span>${esc(value)}</span>`, value)).join("")}</div>`
+    : "";
 
-  bindCopyable("prof-location");
-  bindCopyable("prof-email");
-  bindCopyable("prof-phone");
+  const groups = p.skillCategories?.length ? p.skillCategories : p.skills?.length ? [{ label: "", items: p.skills }] : [];
+  const skillsHtml = groups.some((g) => g.items?.length)
+    ? `<div class="card rows">${groups.filter((g) => g.items?.length).map((g) => copyBtn("skill-copy", `${g.label ? `<span class="entry-meta">${esc(g.label)}</span>` : ""}<span>${esc(g.items.join(", "))}</span>`, g.items.join(", "))).join("")}</div>`
+    : "";
 
-  setHtml("prof-education", renderEducation(profile.education || []));
-  setHtml("prof-experience", renderExperience(profile.experience || []));
+  const entry = (title, meta, bullets) => `
+    <div class="card rows entry">
+      ${copyBtn("entry-head", `<span class="entry-title">${esc(title || "Untitled")}</span>${meta.filter(Boolean).map((m) => `<span class="entry-meta">${esc(m)}</span>`).join("")}`, title || "")}
+      <div>${(bullets || []).filter(Boolean).map((b) => copyBtn("entry-bullet", `<span>${bulletHtml(b)}</span>`, b)).join("")}</div>
+    </div>`;
+  const line = (...parts) => parts.filter(Boolean).join(", ");
 
-  const projects = profile.projects || [];
-  if (projects.length) {
-    $("prof-projects-title")?.classList.remove("hidden");
-    setHtml("prof-projects", renderProjects(projects));
-  } else {
-    $("prof-projects-title")?.classList.add("hidden");
-    setHtml("prof-projects", "");
-  }
-}
-
-function initials(name) {
-  if (!name) return "?";
-  return name.trim().split(/\s+/).map((p) => p[0]).join("").slice(0, 2).toUpperCase();
-}
-
-function renderEducation(items) {
-  if (!items.length) return `<div class="muted" style="font-size:12px;">No education entries.</div>`;
-  return items.map((e) => `
-    <div class="profile-entry">
-      <div class="profile-entry-icon">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-          <path d="M22 10L12 5 2 10l10 5 10-5z"/><path d="M6 12v5c3 3 9 3 12 0v-5"/>
-        </svg>
-      </div>
-      <div class="profile-entry-body">
-        <div class="profile-entry-title">${esc(e.school || "—")}</div>
-        <div class="profile-entry-meta">${esc(e.degree || "")}</div>
-        <div class="profile-entry-dates">${esc(formatYears(e.start, e.end))}</div>
-        ${(e.details || []).length ? `<ul class="profile-entry-bullets">${(e.details || []).map((d) => `<li>${esc(d)}</li>`).join("")}</ul>` : ""}
-      </div>
-    </div>
-  `).join("");
-}
-
-function renderExperience(items) {
-  if (!items.length) return `<div class="muted" style="font-size:12px;">No experience entries.</div>`;
-  return items.map((e) => `
-    <div class="profile-entry">
-      <div class="profile-entry-icon">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-          <rect x="2" y="7" width="20" height="14" rx="2"/><path d="M16 7V5a2 2 0 0 0-2-2h-4a2 2 0 0 0-2 2v2"/>
-        </svg>
-      </div>
-      <div class="profile-entry-body">
-        <div class="profile-entry-title">${esc(e.title || "—")}</div>
-        <div class="profile-entry-meta">${esc([e.company, e.location].filter(Boolean).join(" • "))}</div>
-        <div class="profile-entry-dates">${esc(formatYears(e.start, e.end))}</div>
-        ${(e.bullets || []).length ? `<ul class="profile-entry-bullets">${(e.bullets || []).map((b) => `<li>${bulletHtml(b)}</li>`).join("")}</ul>` : ""}
-      </div>
-    </div>
-  `).join("");
-}
-
-function renderProjects(items) {
-  return items.map((p) => `
-    <div class="profile-entry">
-      <div class="profile-entry-icon">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-          <polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/>
-        </svg>
-      </div>
-      <div class="profile-entry-body">
-        <div class="profile-entry-title">${esc(p.name || "—")}</div>
-        <div class="profile-entry-meta">${esc([p.role, (p.tech || []).slice(0, 4).join(", ")].filter(Boolean).join(" • "))}</div>
-        <div class="profile-entry-dates">${esc(formatYears(p.start, p.end))}</div>
-        ${(p.bullets || []).length ? `<ul class="profile-entry-bullets">${(p.bullets || []).map((b) => `<li>${bulletHtml(b)}</li>`).join("")}</ul>` : ""}
-      </div>
-    </div>
-  `).join("");
+  $("profile-body").innerHTML =
+    section("Contact", contactHtml) +
+    section("Experience", (p.experience || []).map((e) => entry(e.title, [line(e.company, e.location), formatYears(e.start, e.end)], e.bullets)).join("")) +
+    section("Projects", (p.projects || []).map((x) => entry(x.name, [x.role, (x.tech || []).join(", "), formatYears(x.start, x.end)], x.bullets)).join("")) +
+    section("Education", (p.education || []).map((e) => entry(e.school, [e.degree, formatYears(e.start, e.end)], e.details)).join("")) +
+    section("Skills", skillsHtml);
 }
 
 function formatYears(start, end) {
   const s = (start || "").trim();
   const e = (end || "").trim();
-  if (!s && !e) return "";
-  return `${s || ""}${s && (e || "Present") ? " – " : ""}${e || (s ? "Present" : "")}`;
+  if (!s) return e;
+  return `${s} – ${e || "Present"}`;
 }
 
-function bindCopyable(id) {
-  const el = $(id);
-  if (!el) return;
-  el.classList.add("copyable");
-  el.title = "Click to copy";
-  el.onclick = () => {
-    const text = el.textContent || "";
-    if (!text || text === "—") return;
-    try {
-      navigator.clipboard.writeText(text).then(() => flashCopied(el));
-    } catch {
-      // fallback: select-and-copy
-      const r = document.createRange();
-      r.selectNode(el);
-      window.getSelection()?.removeAllRanges();
-      window.getSelection()?.addRange(r);
-      try { document.execCommand("copy"); flashCopied(el); } catch {}
-      window.getSelection()?.removeAllRanges();
-    }
-  };
-}
-
-function flashCopied(el) {
-  el.classList.add("copied");
-  const original = el.textContent;
-  el.textContent = "Copied!";
-  setTimeout(() => {
-    el.classList.remove("copied");
-    el.textContent = original;
-  }, 900);
-}
-
-async function handleOpenApp() {
-  const base = ($("inp-app-url")?.value || state.settings.appUrl || "http://localhost:3000")
-    .trim().replace(/\/$/, "");
-  await chrome.tabs.create({ url: base });
-}
-
-function openAppPath(path) {
-  const base = (state.settings.appUrl || "http://localhost:3000").trim().replace(/\/$/, "");
-  const url = path.startsWith("http") ? path : `${base}${path.startsWith("/") ? "" : "/"}${path}`;
-  chrome.tabs.create({ url }).catch(() => {});
-}
-
-async function connectAndSync({ silent }) {
-  const statusEl = $("connect-status");
-  const errEl = $("profile-error");
-  const okEl = $("profile-success");
-
-  errEl?.classList.add("hidden");
-  okEl?.classList.add("hidden");
-
-  const appUrl = ($("inp-app-url")?.value || state.settings.appUrl || "http://localhost:3000")
-    .trim().replace(/\/$/, "");
-
-  if (statusEl && !silent) {
-    statusEl.textContent = "Connecting…";
-    statusEl.style.color = "var(--muted)";
-  }
-
-  const response = await sendToBackground({ type: "SYNC_PROFILE", appUrl });
-
-  if (response?.error) {
-    if (statusEl) {
-      statusEl.style.color = "var(--muted)";
-      statusEl.textContent = silent
-        ? "Standalone / Local Storage Active"
-        : `Local Storage Active (web app offline)`;
-    }
-    renderProfileView();
-    renderResumeName();
-    return;
-  }
-
-  const { profile, settings, applicationAnswerDocs: syncedDocs } = response || {};
-  const skillsMd = settings?.skillsMd || state.settings.skillsMd || "";
-  const personalContext = settings?.personalContext || state.settings.personalContext || "";
-  const aiProvider = ["gemini", "groq", "ollama"].includes(settings?.aiProvider) ? settings.aiProvider : "ollama";
-  const geminiApiKey = (settings?.geminiApiKey || "").trim();
-  const groqApiKey = (settings?.groqApiKey || "").trim();
-  const groqModel = (settings?.groqModel || "openai/gpt-oss-120b").trim();
-  const ollamaBaseUrl = (settings?.ollamaBaseUrl || "http://127.0.0.1:11434").trim();
-  const ollamaModel = (settings?.ollamaModel || "llama3.2").trim();
-  const applicationAnswerDocs = Array.isArray(syncedDocs) ? syncedDocs : [];
-
-  state.settings = {
-    appUrl,
-    aiProvider,
-    geminiApiKey,
-    groqApiKey,
-    groqModel,
-    ollamaBaseUrl,
-    ollamaModel,
-    skillsMd,
-    personalContext,
-    profile,
-    applicationAnswerDocs,
-    // Local-only, never synced from the web app — carry it across the reassign.
-    demographics: state.settings.demographics || { ...DEFAULT_DEMOGRAPHICS },
-  };
-  await chrome.storage.local
-    .set({
-      appUrl,
-      aiProvider,
-      geminiApiKey,
-    groqApiKey,
-    groqModel,
-      ollamaBaseUrl,
-      ollamaModel,
-      skillsMd,
-      personalContext,
-      profile,
-      applicationAnswerDocs,
-    })
-    .catch(() => {});
-
-  renderProfileView();
-  renderResumeName();
-  await refreshKeywordViews(state.scraped?.jd || "");
-
-  if (statusEl && !silent) {
-    statusEl.style.color = "var(--success-fg)";
-    statusEl.textContent = "Connected.";
-  }
-  okEl?.classList.remove("hidden");
-  setTimeout(() => okEl?.classList.add("hidden"), 1500);
-}
-
-// ─── Page label sync ─────────────────────────────────────────────────────────
-
-async function updateActiveTabLabels() {
-  try {
-    const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
-    if (tab?.title) setText("af-page-title", tab.title);
-    if (tab?.url) setText("af-page-url", tab.url);
-  } catch {
-    // ignore
-  }
-}
-
-// ─── Scrape (force re-scan) ──────────────────────────────────────────────────
-
-async function handleScrape() {
-  const rescanBtn = $("btn-questions-rescan");
-  const spanEl = rescanBtn?.querySelector("span");
-  if (rescanBtn) { rescanBtn.disabled = true; if (spanEl) spanEl.textContent = "Scanning…"; }
-
-  const response = await sendToBackground({
-    type: "RELAY_TO_CONTENT",
-    payload: { type: "SCRAPE" },
-  });
-
-  if (rescanBtn) { rescanBtn.disabled = false; if (spanEl) spanEl.textContent = "Re-scan"; }
-
-  if (!response || response.error) {
-    setScanStatus(`Scan failed: ${response?.error || "no response"}`, "error");
-    return;
-  }
-
-  state.scraped = response;
-  state.selectedFields = new Set((response.fields || []).map((f) => f.selector));
-  renderAutofillQuestions(response.fields || []);
-  await refreshKeywordViews(response.jd || "");
-  updateResumeAttachHint();
-
-  const n = (response.fields || []).length;
-  setScanStatus(
-    n > 0 ? `Found ${n} question${n === 1 ? "" : "s"}.` : "No application questions found on this page.",
-    n > 0 ? "ok" : "warn"
-  );
-
-  // If questions were found but there are no saved templates at all, open the
-  // inline form immediately so the user can add answers without an extra click.
-  if (n > 0 && !(state.settings.applicationAnswerDocs || []).length) {
-    showQaInlineForm(response.fields);
-  }
-}
-
-// ─── Fill work experience from profile ───────────────────────────────────────
-
-async function handleFillWorkExperience() {
-  const errEl = $("af-error");
-  const okEl = $("autofill-result");
-  errEl?.classList.add("hidden");
-  okEl?.classList.add("hidden");
-
-  const experiences = state.settings.profile?.experience || [];
-  if (!experiences.length) {
-    showError(errEl, "No experience in your profile. Connect & Sync on the Profile tab first.");
-    return;
-  }
-
-  const btn = $("btn-fill-experience");
-  if (btn) { btn.disabled = true; btn.textContent = "Filling experience…"; }
-
-  try {
-    const response = await sendToBackground({
-      type: "RELAY_TO_CONTENT",
-      payload: { type: "FILL_WORK_EXPERIENCE", experiences },
-    });
-
-    if (response?.error) {
-      showError(errEl, response.error);
-      return;
-    }
-    const filled = response?.filled ?? 0;
-    if (filled > 0) {
-      showSuccess(okEl, `Filled ${filled} work experience entr${filled === 1 ? "y" : "ies"}. Review dates/dropdowns before submitting.`);
-    } else {
-      showError(errEl, "Could not fill experience — no Work Experience section detected on this page.");
-    }
-  } finally {
-    if (btn) { btn.disabled = false; btn.textContent = "Fill work experience from profile"; }
-  }
-}
-
-function setScanStatus(msg, type) {
-  const el = $("af-scan-status");
-  if (!el) return;
-  el.textContent = msg;
-  el.className = `scan-status scan-status-${type}`;
-}
-
-// ─── Hero autofill (full pipeline) ───────────────────────────────────────────
-
-async function handleHeroAutofill() {
-  const errEl = $("af-error");
-  const okEl = $("autofill-result");
-  errEl?.classList.add("hidden");
-  okEl?.classList.add("hidden");
-
-  // Re-scrape if page reloaded or no fields cached
-  if (!state.scraped || !(state.scraped.fields || []).length) {
-    await handleScrape();
-  }
-
-  const fields = state.scraped?.fields || [];
-  if (!fields.length) {
-    showError(errEl, "No job application input fields detected on this page yet. Tap Re-scan to scan.");
-    return;
-  }
-
-  // Select all detected fields
-  state.selectedFields = new Set(fields.map((f) => f.selector));
-
-  const card = $("questions-card");
-  const progView = $("questions-card-progress");
-  const resView = $("questions-card-results");
-
-  if (card) card.classList.remove("hidden");
-  if (progView) progView.classList.remove("hidden");
-  if (resView) resView.classList.add("hidden");
-
-  setText("step-detected-count", `${fields.length} fields detected`);
-
-  const liveList = $("step-live-fields");
-  if (liveList) {
-    liveList.innerHTML = fields.slice(0, 5).map((f) => `
-      <div class="step-item step-done">
-        <span class="step-check">✓</span>
-        <span>${esc(f.label || "Input field")}</span>
-      </div>
-    `).join("");
-  }
-
-  setHeroLoading(true);
-  try {
-    await handleOptimize();
-    if (state.editableAnswers.length) {
-      await handleAutofill();
-    }
-  } catch (e) {
-    showError(errEl, e.message || "Autofill failed.");
-    console.error("[RO] Autofill pipeline error:", e);
-  } finally {
-    setHeroLoading(false);
-    if (progView) progView.classList.add("hidden");
-    if (resView) resView.classList.remove("hidden");
-    renderAutofillQuestions(state.scraped?.fields || []);
-  }
-}
-
-function setHeroLoading(loading) {
-  const btn = $("btn-hero-autofill");
+async function handleCopy(event) {
+  const btn = event.target.closest("[data-copy]");
   if (!btn) return;
-  btn.disabled = loading;
-  const textEl = $("btn-hero-text");
-  if (textEl) {
-    textEl.textContent = loading ? "Autofilling page..." : "Run Autofill Again ⚡";
+  const ok = await copyText(btn.dataset.copy);
+  toast(ok ? "Copied" : "Copy was blocked by this page");
+  if (!ok) return;
+  btn.classList.add("copied");
+  const use = btn.querySelector(":scope > .icon use");
+  use?.setAttribute("href", "#i-check");
+  setTimeout(() => {
+    btn.classList.remove("copied");
+    use?.setAttribute("href", "#i-copy");
+  }, 1200);
+}
+
+async function copyText(text) {
+  try {
+    await navigator.clipboard.writeText(text);
+    return true;
+  } catch {
+    // Some sites' permission policy blocks the async clipboard in frames.
+    const ta = document.createElement("textarea");
+    ta.value = text;
+    ta.style.cssText = "position:fixed;opacity:0";
+    document.body.appendChild(ta);
+    ta.select();
+    const ok = document.execCommand("copy");
+    ta.remove();
+    return ok;
   }
 }
 
-async function handleOptimize() {
-  if (!state.scraped) return;
-  const selectedQuestions = (state.scraped.fields || []).filter((f) =>
-    state.selectedFields.has(f.selector)
-  );
-
-  state.editableAnswers = buildEditableAnswers(selectedQuestions);
-  const known = new Set(state.editableAnswers.map(a => a.selector));
-  // Generate prose only. Missing identity, legal, choice and consent values
-  // require the user's explicit profile/preferences, never an AI guess.
-  for (const field of selectedQuestions) {
-    if (known.has(field.selector) || field.currentValue || field.options?.length || field.tagName !== "textarea") continue;
-    if (/authorization|sponsor|salary|compensation|consent|agree|disabil|veteran|gender|ethnic|race/i.test(field.label)) continue;
-    const generated = await sendToBackground({ type: "GENERATE_FIELD_ANSWER", payload: {
-      question: field.label, jd: state.scraped?.jd || "", maxChars: field.maxChars || 0,
-    }});
-    if (generated?.error) throw new Error(generated.error);
-    let text = (generated?.optimizedAnswer || "").trim();
-    if (field.maxChars > 0 && text.length > field.maxChars) {
-      text = text.slice(0, field.maxChars);
-      const boundary = text.lastIndexOf(" ");
-      if (boundary > field.maxChars * 0.7) text = text.slice(0, boundary);
-    }
-    if (text) state.editableAnswers.push({ selector: field.selector, label: field.label, text });
-  }
-  console.log(`[RO] editableAnswers:`, state.editableAnswers.length, "fillable out of", selectedQuestions.length, "selected");
-  state.results = { answers: [] };
-}
-
-async function handleAutofill() {
-  if (!state.editableAnswers.length) return;
-  const answersToFill = state.editableAnswers.filter((a) => a.text?.trim());
-  if (!answersToFill.length) return;
-
-  const response = await sendToBackground({
-    type: "RELAY_TO_CONTENT",
-    payload: { type: "AUTOFILL", answers: answersToFill },
-  });
-
-  if (response?.error) {
-    showError($("af-error"), `Autofill failed: ${response.error}`);
-    return;
-  }
-
-  const { filled = 0, skipped = 0, tracker } = response || {};
-  showSuccess($("autofill-result"),
-    `Filled ${filled} field${filled !== 1 ? "s" : ""}${skipped ? ` (${skipped} skipped)` : ""}.` +
-    (tracker?.applicationId ? " Logged to Applications." : ""));
-
-  // Bump hours-saved counter (~3 min per field, capped per session).
-  if (filled > 0) {
-    state.hoursSaved += Math.max(1, Math.round((filled * 3) / 60));
-    chrome.storage.local.set({ hoursSaved: state.hoursSaved }).catch(() => {});
-    renderHeroHours();
-  }
-}
-
-// ─── Extension: optimize résumé + PDF + attach ───────────────────────────────
+// ─── Tailored résumé ──────────────────────────────────────────────────────────
 
 function disposeResumePdfObjectUrl() {
   if (state.resumePdfObjectUrl) {
@@ -1246,659 +1375,327 @@ function base64ToBlob(b64, mime) {
   return new Blob([arr], { type: mime });
 }
 
-function updateResumeAttachHint() {
-  const hint = $("ro-attach-hint");
-  if (!hint) return;
-  const inputs = state.scraped?.resumeFileInputs || [];
-  if (inputs.length === 0) {
-    hint.textContent =
-      "No résumé upload field detected yet. Open the step that asks for your résumé/CV and tap Re-scan, then attach.";
-  } else if (inputs.length === 1) {
-    hint.textContent = `Ready to attach to: ${inputs[0].label}`;
-  } else {
-    hint.textContent = `${inputs.length} upload fields found — attaches to the first (${inputs[0].label}).`;
-  }
+function clearTailoredResume() {
+  disposeResumePdfObjectUrl();
+  state.resumePdfBase64 = null;
+  state.lastResumeOptimize = null;
+  state.kwSource = "resume";
+  $("ro-resume-pdf-iframe").src = "about:blank";
+  $("ro-resume-panel").classList.add("hidden");
+  for (const id of ["btn-optimize-resume-ext", "btn-tailor-resume-big"]) $(id).innerHTML = `<span>${tailorLabel()}</span>`;
+  renderKeywords();
+  renderAttachChoice();
 }
 
-function renderResumeOptimizePanel() {
-  const iframe = $("ro-resume-pdf-iframe");
-  if (iframe) {
-    iframe.src = state.resumePdfObjectUrl || "";
-  }
+// ─── Cover letter ─────────────────────────────────────────────────────────────
 
-  const badge = $("ro-resume-badge");
-  const changes = state.lastResumeOptimize?.bulletChanges || [];
-  if (badge) {
-    badge.textContent = changes.length
-      ? `${changes.length} bullet${changes.length === 1 ? "" : "s"} updated`
-      : "No bullet edits";
-    const omitted = state.lastResumeOptimize?.exportStats?.bulletsDropped || 0;
-    if (omitted) badge.textContent += ` · ${omitted} whole bullet${omitted === 1 ? "" : "s"} omitted to fit one page`;
-    const guarded = state.lastResumeOptimize?.metricWarnings?.length || 0;
-    if (guarded) badge.textContent += ` · ${guarded} unsupported rewrite${guarded === 1 ? "" : "s"} reverted`;
-  }
+/** Where a letter can go on this page: a cover-letter upload, else a cover-letter text box. */
+function coverLetterTarget() {
+  const upload = (state.scraped?.coverLetterFileInputs || [])[0];
+  if (upload) return { upload };
+  const field = (state.scraped?.fields || []).find((f) => /cover\s*letter/i.test(f.label || "") && !/upload|attach|file/i.test(f.label || ""));
+  return field ? { field } : null;
+}
 
-  const box = $("ro-bullet-changes");
-  if (box) {
-    if (!changes.length) {
-      box.innerHTML = `<div class="muted ro-bc-empty">No wording changes were detected versus your profile bullets. The PDF still reflects your profile with any minor normalizations from the model.</div>`;
-    } else {
-      box.innerHTML = changes.map((c) => renderOneBulletChange(c)).join("");
+function renderCoverLetter() {
+  const letter = state.coverLetter;
+  $("cl-panel").classList.toggle("hidden", !letter);
+  $("btn-cl-generate").innerHTML = `<span>${letter ? "Write it again" : "Write a cover letter for this job"}</span>`;
+  if (!letter) return;
+  if ($("cl-text").value !== letter.text) $("cl-text").value = letter.text;
+  const cut = letter.removed || [];
+  setText("cl-removed", cut.length
+    ? `Left out ${cut.length === 1 ? "a sentence" : `${cut.length} sentences`} claiming things your profile doesn't show (${[...new Set(cut.flatMap((c) => c.unsupported))].join(", ")}).`
+    : "");
+  const target = coverLetterTarget();
+  $("btn-cl-attach").disabled = !target;
+  $("btn-cl-attach").textContent = target?.field ? "Paste into the form" : "Attach to application";
+  setText("cl-attach-hint", !target
+    ? "This page has no cover letter field. Copy it, or open the step that asks for one."
+    : target.upload ? `Uploads a PDF to "${target.upload.label}".` : `Fills "${fieldLabel(target.field.label)}".`);
+}
+
+async function handleWriteCoverLetter() {
+  clearMessages();
+  if (!hasProfile()) { askToConnect(); return; }
+  const jd = currentJd();
+  if (!jd.trim()) { showError("No job description yet. Open the posting and re-scan."); return; }
+  const jobKey = state.scraped?.jobKey;
+  const button = $("btn-cl-generate");
+  button.disabled = true;
+  button.innerHTML = `<span class="spinner"></span><span>Writing your cover letter…</span>`;
+  try {
+    const response = await sendToBackground({
+      type: "GENERATE_COVER_LETTER",
+      payload: { jd, profile: state.settings.profile, settings: state.settings, coverLetterTemplate: state.settings.coverLetterTemplate },
+    });
+    if (!response || response.error || !response.outputMarkdown) {
+      showError(response?.error || "Couldn't write the cover letter. Try again.");
+      return;
     }
+    if (state.scraped?.jobKey !== jobKey) return; // moved to another job meanwhile
+    state.coverLetter = { text: response.outputMarkdown, removed: response.removedClaims || [] };
+    state.coverLetterPdf = null;
+  } finally {
+    button.disabled = false;
+    renderCoverLetter();
   }
 }
 
-function renderOneBulletChange(c) {
-  const kind = c.kind === "experience" ? "Experience" : "Project";
-  const rationale = c.rationale?.trim()
-    ? `<div class="ro-bc-note">${esc(c.rationale)}</div>`
-    : `<div class="ro-bc-note muted">Wording adjusted to align with this job description while staying truthful to your profile.</div>`;
-  return `
-    <div class="ro-bc-card">
-      <div class="ro-bc-meta">${esc(kind)} — ${esc(c.label)} <span class="muted">#${c.index + 1}</span></div>
-      <div class="ro-bc-before"><span class="ro-bc-tag">Before</span>${esc(c.before)}</div>
-      <div class="ro-bc-after"><span class="ro-bc-tag">After</span>${bulletHtml(c.after)}</div>
-      ${rationale}
-    </div>
-  `;
+async function handleAttachCoverLetter() {
+  clearMessages();
+  const text = $("cl-text").value.trim();
+  const target = coverLetterTarget();
+  if (!text || !target) return;
+  if (target.field) {
+    const result = await fillOnPage([{ selector: target.field.selector, label: target.field.label, text }]);
+    if (result.error || !result.filled) showError(result.error || `Couldn't fill "${fieldLabel(target.field.label)}". Copy the letter in by hand.`);
+    else toast("Cover letter added");
+    return;
+  }
+  const button = $("btn-cl-attach");
+  button.disabled = true;
+  button.textContent = "Making the PDF…";
+  try {
+    // Edits to the letter make a new PDF; otherwise reuse the last one.
+    if (state.coverLetterPdf?.text !== text) {
+      const built = await sendToBackground({
+        type: "BUILD_COVER_LETTER_PDF",
+        payload: { appUrl: state.settings.appUrl, profile: state.settings.profile, letter: text },
+      });
+      if (!built?.pdfBase64) { showError(built?.error || "Couldn't make the cover letter PDF."); return; }
+      state.coverLetterPdf = { text, ...built };
+    }
+    const response = await sendToContent({
+      type: "ATTACH_RESUME_PDF", // attaches any PDF to the given file input
+      selector: target.upload.selector,
+      base64Pdf: state.coverLetterPdf.pdfBase64,
+      filename: state.coverLetterPdf.filename,
+    });
+    if (response?.ok) toast("Cover letter attached");
+    else showError(`Couldn't attach the cover letter. ${response?.error || "Upload it by hand."}`);
+  } finally {
+    button.disabled = false;
+    renderCoverLetter();
+  }
 }
 
-async function handleExtensionResumeOptimize() {
-  await runExtensionResumeOptimize({ autoAttach: false });
+// ─── Attaching a résumé on autofill ───────────────────────────────────────────
+
+/**
+ * The résumé autofill attaches: the one marked primary in the app, else the
+ * most recently edited. Mirrors app/lib/primary-resume.ts.
+ */
+function primaryResume() {
+  const list = state.settings.resumes || [];
+  return list.find((r) => r.id === state.settings.primaryResumeId) ||
+    [...list].sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0))[0] || null;
+}
+
+function renderAttachChoice() {
+  const primary = primaryResume();
+  $("af-primary-note").innerHTML = primary
+    ? `Autofill attaches your primary résumé, <strong>${esc(primary.title)}</strong>.${state.resumePdfBase64 ? " Use <em>Attach to application</em> below for the tailored one." : ""}`
+    : "No saved résumé in Tailr yet, so autofill won't attach one.";
+}
+
+/** Where the last built primary résumé is kept, so a new page doesn't rebuild it. */
+const RESUME_PDF_STORE = "primaryResumePdf";
+
+/** A short, stable fingerprint of a string (FNV-1a). */
+function textHash(text) {
+  let h = 2166136261;
+  for (let i = 0; i < text.length; i++) { h ^= text.charCodeAt(i); h = Math.imul(h, 16777619); }
+  return (h >>> 0).toString(36);
 }
 
 /**
- * Backend: AI bullet rewrite → PDF → optional attach to detected upload field.
- * @returns {Promise<boolean>} false if optimization failed
+ * The saved résumé as a PDF, built once per edit of it or of the profile.
+ * Building takes several seconds (LaTeX, fitted to one page), so the result is
+ * kept in extension storage and reused on every later page and application.
  */
-async function runExtensionResumeOptimize({ autoAttach }) {
-  const errEl = $("af-error");
-  const okEl = $("autofill-result");
-  errEl?.classList.add("hidden");
-  if (!autoAttach) okEl?.classList.add("hidden");
+function savedResumePdf(doc) {
+  if (!doc) return Promise.resolve({ error: "No saved résumé." });
+  const key = `${doc.id}:${doc.updatedAt}:${textHash(JSON.stringify(state.settings.profile || {}))}`;
+  if (!state.savedResumePdfs.has(key)) {
+    const build = chrome.storage.local.get(RESUME_PDF_STORE).catch(() => ({})).then((stored) => {
+      const kept = stored?.[RESUME_PDF_STORE];
+      if (kept?.key === key && kept.pdfBase64) return { pdfBase64: kept.pdfBase64, filename: kept.filename };
+      return sendToBackground({
+        type: "BUILD_RESUME_PDF",
+        payload: { appUrl: state.settings.appUrl, profile: state.settings.profile, resumeDoc: doc },
+      }).then((built) => {
+        if (built?.pdfBase64) {
+          chrome.storage.local.set({ [RESUME_PDF_STORE]: { key, pdfBase64: built.pdfBase64, filename: built.filename } }).catch(() => {});
+          return built;
+        }
+        state.savedResumePdfs.delete(key); // let the next autofill try again
+        return { error: built?.error || "Couldn't build your résumé PDF." };
+      });
+    });
+    state.savedResumePdfs.set(key, build);
+  }
+  return state.savedResumePdfs.get(key);
+}
 
-  if (!isAiConfigured()) {
-    showView("profile");
-    showError(errEl, aiSetupErrorMessage());
-    return false;
+/**
+ * Puts the primary résumé in the page's upload field, skipping uploads that
+ * already hold a file. A tailored résumé is only attached by its own button.
+ * @returns {Promise<{attached?: string, error?: string} | null>} null when there was nothing to do
+ */
+async function attachResumeIfNeeded() {
+  const input = (state.scraped?.resumeFileInputs || []).find((i) => !i.attached);
+  const doc = primaryResume();
+  if (!input || !doc) return null;
+  setText("autofill-progress-text", `Building "${doc.title}"…`);
+  const pdf = await savedResumePdf(doc);
+  if (pdf.error) return { error: pdf.error };
+  setText("autofill-progress-text", "Attaching your résumé…");
+  const response = await sendToContent({ type: "ATTACH_RESUME_PDF", selector: input.selector, base64Pdf: pdf.pdfBase64, filename: pdf.filename });
+  return response?.ok ? { attached: pdf.filename } : { error: `Couldn't attach your résumé. ${response?.error || "Upload it by hand."}` };
+}
+
+function updateResumeAttachHint() {
+  const inputs = state.scraped?.resumeFileInputs || [];
+  $("btn-attach-tailored-resume").disabled = !inputs.length;
+  setText(
+    "ro-attach-hint",
+    inputs.length
+      ? `Attaches to "${inputs[0].label}".`
+      : "No résumé upload on this page. Go to the step that asks for one, then re-scan.",
+  );
+}
+
+function renderTailoredResume() {
+  $("ro-resume-pdf-iframe").src = state.resumePdfObjectUrl || "about:blank";
+  const { bulletChanges: changes = [], exportStats, metricWarnings } = state.lastResumeOptimize || {};
+  const omitted = exportStats?.bulletsDropped || 0;
+  const reverted = metricWarnings?.length || 0;
+  setText(
+    "ro-resume-badge",
+    [
+      changes.length ? `${changes.length} bullet${changes.length === 1 ? "" : "s"} rewritten` : "no rewrites",
+      omitted ? `${omitted} bullet${omitted === 1 ? "" : "s"} omitted to fit one page` : "",
+      reverted ? `${reverted} unsupported rewrite${reverted === 1 ? "" : "s"} reverted` : "",
+    ].filter(Boolean).join(", "),
+  );
+  $("ro-bullet-changes").innerHTML = changes.length
+    ? changes.map((c) => `
+        <div class="change">
+          <div class="change-label">${esc(c.label)}</div>
+          <del>${esc(c.before)}</del>
+          <ins>${bulletHtml(c.after)}</ins>
+          ${c.rationale?.trim() ? `<div class="muted">${esc(c.rationale)}</div>` : ""}
+        </div>`).join("")
+    : `<p class="hint">The wording matches your profile. The PDF shows the entries that fit this job best.</p>`;
+  $("ro-resume-panel").classList.remove("hidden");
+}
+
+const tailorLabel = () => (state.lastResumeOptimize ? "Tailor again" : "Tailor résumé to this job");
+
+/**
+ * What tailoring starts from: the primary résumé's template and its own edits
+ * (Customize tab). A file can't be rewritten, so an uploaded PDF isn't sent;
+ * the app reads the PDF's wording for each profile entry when it's uploaded
+ * (`uploadedPdf.wording`) and that goes on top, so tailoring starts from what
+ * the PDF says. Mirrors resumeOverridesFor() in app/lib/resume-upload.ts.
+ */
+function tailoringBase() {
+  const doc = primaryResume();
+  if (!doc) return null;
+  const upload = doc.uploadedPdf && doc.uploadedPdf.active !== false ? doc.uploadedPdf : null;
+  const wording = upload?.wording;
+  if (!wording) return { template: doc.template || "jake", overrides: doc.overrides || undefined };
+  const own = doc.overrides || {};
+  const merge = (a = {}, b = {}) => {
+    const out = { ...a };
+    for (const [id, entry] of Object.entries(b)) out[id] = { ...(a[id] || {}), ...entry };
+    return out;
+  };
+  return {
+    template: doc.template || "jake",
+    overrides: {
+      profileHeader: wording.profileHeader ? { ...own.profileHeader, ...wording.profileHeader } : own.profileHeader,
+      experience: merge(own.experience, wording.experience),
+      projects: merge(own.projects, wording.projects),
+      education: merge(own.education, wording.education),
+    },
+  };
+}
+
+async function handleTailorResume() {
+  clearMessages();
+  if (!hasProfile()) {
+    askToConnect();
+    return;
+  }
+  const jd = currentJd();
+  if (!jd.trim()) {
+    showError("No job description yet. Open the posting and re-scan.");
+    return;
   }
 
-  if (!(state.scraped?.jd || "").trim()) {
-    showError(
-      errEl,
-      "No job description on this page yet. Open the job posting or application step with the JD visible, then Re-scan.",
-    );
-    return false;
-  }
-
-  const mainBtn = $("btn-optimize-resume-ext");
-  const mini = $("btn-tailor-resume-mini");
-  const big = $("btn-tailor-resume-big");
-  const busy = [mainBtn, mini, big].filter(Boolean);
-  const prevMainHtml = mainBtn?.innerHTML;
-  busy.forEach((b) => {
-    b.disabled = true;
+  const jobKey = state.scraped?.jobKey;
+  const buttons = [$("btn-optimize-resume-ext"), $("btn-tailor-resume-big")];
+  const setBusy = (busy) => buttons.forEach((b) => {
+    b.disabled = busy;
+    b.innerHTML = busy ? `<span class="spinner"></span><span>Tailoring résumé… about a minute</span>` : `<span>${tailorLabel()}</span>`;
   });
-  if (mainBtn) {
-    mainBtn.innerHTML = `<span class="spinner"></span><span>Optimizing…</span>`;
-  }
-
+  setBusy(true);
   try {
     const response = await sendToBackground({
       type: "OPTIMIZE_RESUME",
-      payload: {
-        jd: state.scraped?.jd || "",
-        profile: state.settings.profile,
-        settings: state.settings,
-      },
+      payload: { jd, profile: state.settings.profile, settings: state.settings, base: tailoringBase() },
     });
-
-    if (response?.error) {
-      showError(errEl, response.error);
-      return false;
+    if (!response || response.error) {
+      showError(response?.error || "Tailoring failed. Try again.");
+      return;
     }
+    if (state.scraped?.jobKey !== jobKey) return; // moved to another job meanwhile
 
-    state.lastResumeOptimize = { ...response.resume, exportStats: { pages: response.pages, bulletsDropped: response.bulletsDropped } };
+    state.lastResumeOptimize = {
+      ...response.resume,
+      selectedExperienceIds: response.selectedExperienceIds ?? response.resume?.selectedExperienceIds,
+      selectedProjectIds: response.selectedProjectIds ?? response.resume?.selectedProjectIds,
+      keptBullets: response.keptBullets,
+      profile: response.profile,
+      exportStats: { pages: response.pages, bulletsDropped: response.bulletsDropped },
+    };
+    state.kwSource = "resume";
     state.resumePdfBase64 = response.pdfBase64;
+    state.resumeFilename = response.filename || "Resume.pdf";
     disposeResumePdfObjectUrl();
-    if (response.pdfBase64) {
-      state.resumePdfObjectUrl = URL.createObjectURL(
-        base64ToBlob(response.pdfBase64, "application/pdf"),
-      );
-    }
-
-    renderResumeOptimizePanel();
-    $("ro-resume-panel")?.classList.remove("hidden");
-    showView("autofill");
+    state.resumePdfObjectUrl = URL.createObjectURL(base64ToBlob(response.pdfBase64, "application/pdf"));
+    renderTailoredResume();
+    renderKeywords();
     updateResumeAttachHint();
-
-    const changeCount = state.lastResumeOptimize?.bulletChanges?.length ?? 0;
-    const inputs = state.scraped?.resumeFileInputs || [];
-
-    if (autoAttach && inputs.length && state.resumePdfBase64) {
-      const attach = await sendToBackground({
-        type: "RELAY_TO_CONTENT",
-        payload: {
-          type: "ATTACH_RESUME_PDF",
-          selector: inputs[0].selector,
-          base64Pdf: state.resumePdfBase64,
-          filename: response.filename || "resume-tailored.pdf",
-        },
-      });
-      if (attach?.error || !attach?.ok) {
-        showError(
-          errEl,
-          attach?.error ||
-            "Résumé optimized but attach failed. Open the upload step and tap Attach PDF.",
-        );
-        return true;
-      }
-      showSuccess(
-        okEl,
-        `Résumé optimized (${changeCount} bullet${changeCount === 1 ? "" : "s"} updated) and attached.`,
-      );
-    } else if (autoAttach && !inputs.length) {
-      showSuccess(
-        okEl,
-        `Résumé optimized (${changeCount} bullet${changeCount === 1 ? "" : "s"} updated). Open the upload step and tap Attach PDF.`,
-      );
-    }
-
-    return true;
+    renderAttachChoice();
+    showView("autofill");
+    $("ro-resume-panel").scrollIntoView({ block: "start" });
   } finally {
-    busy.forEach((b) => {
-      b.disabled = false;
-    });
-    if (mainBtn && prevMainHtml) mainBtn.innerHTML = prevMainHtml;
+    setBusy(false);
   }
 }
 
 async function handleAttachTailoredResume() {
-  const errEl = $("af-error");
-  errEl?.classList.add("hidden");
-
-  if (!state.resumePdfBase64) {
-    showError(errEl, "Optimize the résumé first.");
-    return;
-  }
-
-  const inputs = state.scraped?.resumeFileInputs || [];
-  if (!inputs.length) {
-    showError(errEl, "Open the application step with the résumé upload, then tap Re-scan.");
-    return;
-  }
-
-  const response = await sendToBackground({
-    type: "RELAY_TO_CONTENT",
-    payload: {
-      type: "ATTACH_RESUME_PDF",
-      selector: inputs[0].selector,
-      base64Pdf: state.resumePdfBase64,
-      filename: "resume-tailored.pdf",
-    },
+  clearMessages();
+  const input = state.scraped?.resumeFileInputs?.[0];
+  if (!input || !state.resumePdfBase64) return;
+  const response = await sendToContent({
+    type: "ATTACH_RESUME_PDF",
+    selector: input.selector,
+    base64Pdf: state.resumePdfBase64,
+    filename: state.resumeFilename,
   });
-
-  if (response?.error || !response?.ok) {
-    showError(errEl, response?.error || "Attach failed.");
-    return;
-  }
-
-  showSuccess($("autofill-result"), "Résumé PDF attached to the upload field.");
+  if (response?.ok) toast("Résumé attached");
+  else showError(`Couldn't attach the résumé. ${response?.error || "Open the PDF and upload it by hand."}`);
 }
 
-// ─── Autofill: detected questions list ───────────────────────────────────────
-
-// ─── Template matching ────────────────────────────────────────────────────────
-
-function normalizeQLabel(s) {
-  return (s || "").toLowerCase().replace(/[^a-z0-9\s]/g, "").replace(/\s+/g, " ").trim();
-}
-
-// Common filler words excluded from word-overlap scoring. Includes generic
-// form-field nouns ("status", "information") that appear across many unrelated
-// questions and must not by themselves cause a match.
-const STOP_WORDS = new Set([
-  "the","and","for","are","you","have","been","with","that","this",
-  "from","not","was","were","will","can","your","our","their","its",
-  "any","all","has","had","did","does","but","what","when","who",
-  "how","why","which","would","could","should","may","might",
-  "status","information","details","please","select","question","answer",
-]);
-
-// EEOC / demographic / protected-class questions. These must NEVER be matched
-// by loose word-overlap — auto-selecting a protected-class answer is both wrong
-// and harmful. They only match a template on a near-exact basis.
-const DEMOGRAPHIC_RE =
-  /\b(veteran|disabilit|disabled|gender|race|ethnic|hispanic|latino|sexual orientation|pronoun|transgender|national origin|protected|eeo|self[\s-]?identif)\w*/i;
-
-function isDemographicQuestion(label) {
-  return DEMOGRAPHIC_RE.test(label || "");
-}
-
-/**
- * Score how well a saved template (cand) matches a scraped field label (field).
- * Returns a value in [0, 1]: 0 = no match, 1 = exact match.
- */
-function templateMatchScore(candNorm, fieldNorm) {
-  if (!candNorm || !fieldNorm) return 0;
-  if (candNorm === fieldNorm) return 1;
-  // Substring containment (both must be reasonably long to be meaningful)
-  if (candNorm.length >= 12 && fieldNorm.length >= 12) {
-    if (candNorm.includes(fieldNorm) || fieldNorm.includes(candNorm)) return 0.95;
-  }
-  // Word-overlap: needs at least 2 shared meaningful words AND a high ratio,
-  // so a single common word (e.g. "status") can never trigger a match.
-  const words = (s) => s.split(/\s+/).filter((w) => w.length >= 3 && !STOP_WORDS.has(w));
-  const cw = new Set(words(candNorm));
-  const fw = words(fieldNorm);
-  if (cw.size === 0 || fw.length === 0) return 0;
-  const overlap = fw.filter((w) => cw.has(w)).length;
-  if (overlap < 2) return 0;
-  const ratio = overlap / Math.min(cw.size, fw.length);
-  return ratio >= 0.6 ? ratio * 0.8 : 0;
-}
-
-/** Find the best saved ApplicationAnswerDoc for a scraped field label. */
-function findTemplateForQuestion(fieldLabel) {
-  const allDocs = state.settings.applicationAnswerDocs || [];
-  if (!allDocs.length) return null;
-
-  // Filter templates to matching job board or global/generic templates
-  const currentSite = (state.scraped?.site || "").trim().toLowerCase();
-  const docs = allDocs.filter((d) => {
-    const docSource = (d.source || "").trim().toLowerCase();
-    if (!docSource || docSource === "other" || docSource === "generic") return true;
-    if (currentSite && docSource === currentSite) return true;
-    return false;
-  });
-
-  if (!docs.length) return null;
-  const fieldNorm = normalizeQLabel(fieldLabel);
-  if (!fieldNorm) return null;
-
-  // Protected-class questions require a reasonable match threshold.
-  const demographic = isDemographicQuestion(fieldLabel);
-  const threshold = demographic ? 0.70 : 0.5;
-
-  let bestDoc = null;
-  let bestScore = 0;
-
-  for (const d of docs) {
-    const qNorm = normalizeQLabel(d.question || "");
-    const tNorm = normalizeQLabel(d.title || "");
-    const cand = qNorm.length >= tNorm.length ? qNorm : tNorm;
-    const score = templateMatchScore(cand, fieldNorm);
-    if (score > bestScore) { bestScore = score; bestDoc = d; }
-  }
-
-  const matched = bestScore >= threshold ? bestDoc : null;
-  if (matched) {
-    console.log(`[RO] matched "${fieldLabel}" → "${matched.title}" (score ${bestScore.toFixed(2)})`);
-  } else {
-    console.log(`[RO] no template match for "${fieldLabel}" (best score ${bestScore.toFixed(2)}, threshold ${threshold})`);
-  }
-
-  return matched;
-}
-
-// ─── Common-field classification (Simplify-style) ─────────────────────────────
-//
-// "Common" questions are standard identity/contact fields present on most
-// applications — they fill straight from the synced profile, no answer bank
-// needed. Everything else is a "Unique" (application-specific) question that
-// relies on the Q&A template bank.
-
-function slugifyName(name) {
-  return (name || "").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
-}
-
-/**
- * Answer for an EEOC / voluntary self-identification question, taken from the
- * user's own saved preferences. Returns null when nothing is set, so a blank
- * preference leaves the question untouched rather than guessing.
- */
-function getDemographicValue(labelLower) {
-  const l = labelLower;
-  if (!/\b(gender|sex|race|ethnic\w*|hispanic|latin[ox]|veteran|military|disab\w*|transgender|pronouns?|sexual orientation)\b/.test(l)) {
-    return null;
-  }
-  const d = state.settings.demographics || {};
-  const pick = (v) => (v && String(v).trim() ? String(v).trim() : null);
-
-  // Most specific first — "sexual orientation" must not fall through to "sex".
-  if (/pronouns?/.test(l)) return pick(d.pronouns);
-  if (/sexual orientation/.test(l)) return null;
-  if (/veteran|military/.test(l)) return pick(d.veteran);
-  if (/disab/.test(l)) return pick(d.disability);
-  if (/\brace\b|ethnic/.test(l)) return pick(d.race);
-  if (/hispanic|latin[ox]/.test(l)) return pick(d.hispanic);
-  if (/gender|transgender|\bsex\b/.test(l)) return pick(d.gender);
-  return null;
-}
-
-/**
- * Strip the required/optional chrome ATS forms append to a label — "Name ✱",
- * "Email *", "LinkedIn (optional)" — so short labels still match exactly.
- */
-function cleanFieldLabel(label) {
-  return (label || "")
-    .toLowerCase()
-    .replace(/\((?:required|optional)\)/g, "")
-    .replace(/[*✱﹡·•:]/g, " ")
-    .replace(/\s+/g, " ")
-    .trim();
-}
-
-/** Return the profile-derived value for a common field label, or null. */
-function getCommonFieldValue(label, profile) {
-  if (!profile) return null;
-  const l = cleanFieldLabel(label);
-
-  // Self-ID questions come from the user's saved preferences, not the profile.
-  const demographic = getDemographicValue(l);
-  if (demographic) return demographic;
-
-  const links = profile.links || [];
-  const findLink = (kw) => {
-    const m = links.find(
-      (x) => (x.label || "").toLowerCase().includes(kw) || (x.url || "").toLowerCase().includes(kw)
-    );
-    return m?.url || null;
-  };
-  const nameParts = (profile.name || "").trim().split(/\s+/).filter(Boolean);
-
-  // Specific patterns first, generic last.
-  if (/\b(first|given)\s*name\b/.test(l)) return nameParts[0] || null;
-  if (/\b(last|family)\s*name\b|\bsurname\b/.test(l)) return nameParts.slice(1).join(" ") || null;
-  if (/\bpreferred\s*name\b/.test(l)) return nameParts[0] || null;
-  if (/\bfull\s*name\b|^name$|\byour name\b|\blegal name\b/.test(l)) return profile.name || null;
-  if (/\be-?mail\b/.test(l)) return profile.email || null;
-  if (/country/.test(l) && /phone|code/.test(l)) return null; // phone country code — skip
-  if (/\bphone\b|\bmobile\b|\bcontact number\b|\btelephone\b/.test(l)) return profile.phone || null;
-  if (/\blinkedin\b/.test(l)) return findLink("linkedin");
-  if (/\bgithub\b/.test(l)) return findLink("github");
-  if (/\b(portfolio|personal website|personal site)\b/.test(l)) return findLink("portfolio") || findLink("http");
-  if (/\bwebsite\b/.test(l)) return findLink("http");
-  const locationParts = (profile.location || "").split(",").map(s => s.trim());
-  if (/^city$|^current city$/.test(l)) return locationParts[0] || null;
-  if (/^state$|^state.*province|^province$/.test(l)) return locationParts[1] || null;
-  if (/^country$|^country of residence$/.test(l)) return locationParts[2] || null;
-  if (/\b(location|current location)\b/.test(l)) return profile.location || null;
-  const experiences = [...(profile.experience || [])].sort((a, b) => (Date.parse(b.start || "") || 0) - (Date.parse(a.start || "") || 0));
-  const currentRole = experiences.find(e => !e.end?.trim() || /^(present|current|now)$/i.test(e.end.trim()));
-  if (/current company|current employer/.test(l)) return currentRole?.company || null;
-  if (/most recent employer|company name/.test(l)) return experiences[0]?.company || null;
-  if (/current job title/.test(l)) return currentRole?.title || null;
-  if (/most recent job title|^job title$/.test(l)) return experiences[0]?.title || null;
-  if (/^gpa$|grade point average/.test(l)) return (profile.education?.[0]?.details || []).join(" ").match(/GPA\s*:?\s*(\d(?:\.\d+)?)/i)?.[1] || null;
-  if (/\b(legally authorized|work authorization|authorized to work|eligible to work)\b/i.test(l)) return null;
-  if (/\b(sponsorship|require visa|require sponsorship|need sponsorship)\b/i.test(l)) return null;
-  if (/\bschool\b|\buniversity\b|\bcollege\b/.test(l)) return profile.education?.[0]?.school || null;
-  if (/\bdegree\b/.test(l)) return profile.education?.[0]?.degree || null;
-  if (/\bmajor\b|\bfield of study\b|\bdiscipline\b/.test(l)) return profile.education?.[0]?.major || profile.education?.[0]?.degree?.split(/\s+in\s+/i)[1] || null;
-  if (/graduation year/.test(l)) return profile.education?.[0]?.end?.match(/\d{4}/)?.[0] || null;
-  if (/\bgraduats?ion\b|\bgrad date\b/.test(l)) return profile.education?.[0]?.end || null;
-  return null;
-}
-
-// Identity/contact fields whose answer is the profile's, full stop. A saved Q&A
-// template must never win here: fuzzy label matching on a two-word label like
-// "Full name" is exactly where a generic answer (a LinkedIn URL, say) gets
-// pulled into the wrong box.
-const IDENTITY_FIELD_RE =
-  /\b((first|last|full|legal|preferred|middle|given|family|your)\s*name|surname|e-?mail|phone|mobile|telephone|linkedin|github|portfolio|website)\b|^name$/i;
-
-function isIdentityField(label) {
-  return IDENTITY_FIELD_RE.test(cleanFieldLabel(label));
-}
-
-/** Resolve one field's fill value: profile for identity fields, template first otherwise. */
-function resolveFieldValue(label, profile) {
-  const commonVal = getCommonFieldValue(label, profile);
-  const commonText = commonVal != null ? String(commonVal).trim() : "";
-  if (isIdentityField(label)) return commonText || null;
-
-  const tmpl = findTemplateForQuestion(label);
-  return tmpl?.templateAnswer?.trim() || commonText || null;
-}
-
-/** Split detected fields into { common, unique } buckets. */
-function classifyFields(fields) {
-  const profile = state.settings.profile;
-  const common = [];
-  const unique = [];
-  for (const f of fields) {
-    const resolvedValue = resolveFieldValue(f.label, profile);
-    if (resolvedValue) {
-      common.push({ ...f, commonValue: resolvedValue });
-    } else {
-      unique.push(f);
-    }
-  }
-  return { common, unique };
-}
-
-/** Build the fill list for selected fields (see resolveFieldValue for precedence). */
-function buildEditableAnswers(fields) {
-  const profile = state.settings.profile;
-  return fields.flatMap((q) => {
-    const text = resolveFieldValue(q.label, profile);
-    return text ? [{ selector: q.selector, label: q.label, text }] : [];
-  });
-}
-
-// ─── Autofill all questions ───────────────────────────────────────────────────
-
-/**
- * Autofill ALL detected questions:
- * - questions that match a saved template → use templateAnswer directly (no AI)
- * - questions with no template → AI-generate an answer
- */
-async function handleAutofillAll() {
-  const errEl = $("af-error");
-  const okEl = $("autofill-result");
-  errEl?.classList.add("hidden");
-  okEl?.classList.add("hidden");
-
-  const allFields = state.scraped?.fields || [];
-  if (!allFields.length) {
-    showError(errEl, "No questions detected yet. Click Re-scan first.");
-    return;
-  }
-
-  // Select all fields so handleOptimize processes all of them
-  state.selectedFields = new Set(allFields.map((f) => f.selector));
-
-  setAutofillAllBusy(true);
-  try {
-    await handleOptimize();
-
-    if (!state.editableAnswers.length) {
-      // Nothing fillable — offer to add answers for the unique (non-common) questions.
-      const { unique } = classifyFields(allFields);
-      const unmatched = unique.filter(
-        (f) => !findTemplateForQuestion(f.label)?.templateAnswer?.trim()
-      );
-      if (unmatched.length) {
-        showQaInlineForm(unmatched);
-      } else {
-        showSuccess(okEl, "All questions already have answers.");
-      }
-      return;
-    }
-
-    await handleAutofill();
-  } finally {
-    setAutofillAllBusy(false);
-  }
-}
-
-/**
- * Show the inline form so the user can type answers for unmatched questions
- * and save them directly to the workspace Q&A templates without leaving the page.
- */
-function handleAnswerNewQuestions() {
-  const { unique } = classifyFields(state.scraped?.fields || []);
-  // Only unique questions with no saved answer need a new template.
-  const newFields = unique.filter(
-    (f) => !findTemplateForQuestion(f.label)?.templateAnswer?.trim()
-  );
-  if (!newFields.length) return;
-  showQaInlineForm(newFields);
-}
-
-function showQaInlineForm(fields) {
-  const form = $("qa-new-form");
-  const entries = $("qa-new-entries");
-  if (!form || !entries) return;
-
-  entries.innerHTML = "";
-  fields.forEach((field, i) => {
-    const div = document.createElement("div");
-    div.className = "qa-entry";
-
-    const qEl = document.createElement("div");
-    qEl.className = "qa-entry-q";
-    qEl.textContent = field.label || "(no label)";
-
-    const ta = document.createElement("textarea");
-    ta.className = "qa-entry-a";
-    ta.placeholder = "Your answer…";
-    ta.rows = 3;
-    ta.dataset.label = field.label || "";
-    ta.id = `qa-entry-${i}`;
-
-    div.append(qEl, ta);
-    entries.appendChild(div);
-  });
-
-  $("qa-new-error")?.classList.add("hidden");
-  $("qa-new-success")?.classList.add("hidden");
-  form.classList.remove("hidden");
-  form.scrollIntoView({ behavior: "smooth", block: "nearest" });
-}
-
-async function handleSaveQaTemplates() {
-  const entries = $("qa-new-entries");
-  if (!entries) return;
-
-  const source = state.scraped?.site || "";
-  const newDocs = [];
-  entries.querySelectorAll("textarea.qa-entry-a").forEach((ta) => {
-    const answer = ta.value.trim();
-    if (!answer) return;
-    const label = ta.dataset.label || "Question";
-    const now = Date.now();
-    newDocs.push({
-      id: `aa_${crypto.randomUUID()}`,
-      title: label.slice(0, 80),
-      createdAt: now,
-      updatedAt: now,
-      question: label,
-      templateAnswer: answer,
-      source,
-    });
-  });
-
-  if (!newDocs.length) {
-    showError($("qa-new-error"), "Fill in at least one answer before saving.");
-    return;
-  }
-
-  const btn = $("btn-qa-new-save");
-  if (btn) { btn.disabled = true; btn.textContent = "Saving…"; }
-  $("qa-new-error")?.classList.add("hidden");
-
-  try {
-    const allDocs = [...(state.settings.applicationAnswerDocs || []), ...newDocs];
-    const response = await sendToBackground({
-      type: "SAVE_QA_TEMPLATES",
-      payload: {
-        appUrl: state.settings.appUrl || "http://localhost:3000",
-        applicationAnswerDocs: allDocs,
-      },
-    });
-
-    if (response?.error) {
-      showError($("qa-new-error"), response.error);
-      return;
-    }
-
-    // Update local cache immediately
-    state.settings.applicationAnswerDocs = allDocs;
-    chrome.storage.local.set({ applicationAnswerDocs: allDocs }).catch(() => {});
-
-    showSuccess(
-      $("qa-new-success"),
-      `${newDocs.length} template${newDocs.length === 1 ? "" : "s"} saved.`
-    );
-    setTimeout(() => {
-      $("qa-new-form")?.classList.add("hidden");
-      renderAutofillQuestions(state.scraped?.fields || []);
-    }, 1200);
-  } finally {
-    if (btn) { btn.disabled = false; btn.textContent = "Save to Q&A templates"; }
-  }
-}
-
-function setAutofillAllBusy(busy) {
-  const btn = $("btn-autofill-all-questions");
-  if (!btn) return;
-  btn.disabled = busy;
-  btn.textContent = busy ? "Generating answers…" : "Autofill all answers";
-}
-
-
-// ─── Keyword scoring helpers ───────────────
-
-function profileToText(profile) {
-  try {
-    const parts = [];
-    if (profile?.name) parts.push(profile.name);
-    if (Array.isArray(profile?.skills)) parts.push(profile.skills.join(" "));
-    if (Array.isArray(profile?.skillCategories)) {
-      parts.push(profile.skillCategories.flatMap((c) => c.items || []).join(" "));
-    }
-    if (Array.isArray(profile?.experience)) {
-      for (const e of profile.experience) {
-        parts.push([e.company, e.title, ...(e.bullets || [])].filter(Boolean).join(" "));
-      }
-    }
-    if (Array.isArray(profile?.projects)) {
-      for (const p of profile.projects) {
-        parts.push([p.name, p.role, ...(p.tech || []), ...(p.bullets || [])].filter(Boolean).join(" "));
-      }
-    }
-    return parts.join("\n");
-  } catch {
-    return JSON.stringify(profile);
-  }
-}
-
-function profileHas(profileTextLower, keyword) {
-  const k = keyword.toLowerCase();
-  const esc = k.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  try {
-    const re = new RegExp(`(^|[^a-z0-9+#])${esc}($|[^a-z0-9+#])`, "i");
-    return re.test(profileTextLower);
-  } catch {
-    return profileTextLower.includes(k);
-  }
-}
-
-// Heuristic keywords: inclusion-only extraction lives in app/lib/jd-keyword-extract.ts
-// and is served at POST /api/jd/extract-keywords (see fetchDeterministicKeywords).
-
-// ─── Helpers ─────────────────────────────────────────────────────────────────
+// ─── Helpers ──────────────────────────────────────────────────────────────────
 
 function setText(id, text) {
   const el = $(id);
   if (el) el.textContent = text;
-}
-
-function setHtml(id, html) {
-  const el = $(id);
-  if (el) el.innerHTML = html;
 }
 
 function esc(str) {
@@ -1930,17 +1727,30 @@ function bulletHtml(text) {
   return html;
 }
 
-function showError(el, msg) {
-  if (!el) { console.warn(msg); return; }
+function showMessage(id, msg) {
+  const el = $(id);
   el.textContent = msg;
   el.classList.remove("hidden");
+  $("scroller").scrollTop = 0;
+}
+const showError = (msg) => showMessage("af-error", msg);
+const showSuccess = (msg) => showMessage("autofill-result", msg);
+const setScanStatus = (msg) => showMessage("af-scan-status", msg);
+
+function clearMessages() {
+  for (const id of ["af-error", "autofill-result", "af-scan-status"]) $(id).classList.add("hidden");
 }
 
-function showSuccess(el, msg) {
-  if (!el) return;
+let toastTimer;
+function toast(msg) {
+  const el = $("toast");
   el.textContent = msg;
-  el.classList.remove("hidden");
+  el.classList.add("show");
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => el.classList.remove("show"), 1600);
 }
+
+const sendToContent = (payload) => sendToBackground({ type: "RELAY_TO_CONTENT", payload });
 
 function sendToBackground(message) {
   return new Promise((resolve) => {

@@ -14,6 +14,7 @@ import {
 } from "../lib/use-hydrated-storage";
 import { useWorkspace } from "../lib/workspace-context";
 import { OptimizationModal } from "../components/optimization-modal";
+import { StoryMetaEditor } from "../components/story-meta-editor";
 
 function chipSplit(value: string): string[] {
   return value
@@ -293,6 +294,7 @@ export default function ProfilePage() {
           kind: "profileBullet",
           profile,
           skillsMd: settings.skillsMd ?? "",
+          aiPrompts: settings.aiPrompts ?? {},
           profileBulletDraft: draft,
           profileBulletContext: exp ? experienceBulletContext(exp) : "",
         }),
@@ -351,6 +353,7 @@ export default function ProfilePage() {
           kind: "profileBullet",
           profile,
           skillsMd: settings.skillsMd ?? "",
+          aiPrompts: settings.aiPrompts ?? {},
           profileBulletDraft: draft,
           profileBulletContext: proj ? projectBulletContext(proj) : "",
         }),
@@ -500,6 +503,19 @@ export default function ProfilePage() {
                 rows={4}
                 placeholder="2-3 lines on what you do best…"
               />
+            </Field>
+            <Field label="Achievements (optional)">
+              <Textarea
+                value={profile.achievements ?? ""}
+                onChange={(e) =>
+                  setProfile({ ...profile, achievements: e.target.value })
+                }
+                rows={3}
+                placeholder={"**1st Place**, HackDuke | **Best Use of AI**, HackIllinois\nDean's List (7 semesters)"}
+              />
+              <p className="mt-1 text-xs text-muted">
+                Leave blank for no Achievements section. Each line prints as a line; wrap words in **double asterisks** to bold them, and put &quot; | &quot; between items.
+              </p>
             </Field>
           </div>
         </div>
@@ -725,6 +741,16 @@ export default function ProfilePage() {
                           className="font-mono text-xs"
                         />
                       </Field>
+                    </div>
+                    <div className="sm:col-span-2">
+                      <StoryMetaEditor
+                        value={exp.story}
+                        onChange={(story) => {
+                          const next = [...profile.experience];
+                          next[idx] = { ...exp, story };
+                          setProfile({ ...profile, experience: next });
+                        }}
+                      />
                     </div>
                   </div>
                 ) : null}
@@ -978,6 +1004,16 @@ export default function ProfilePage() {
                           className="font-mono text-xs"
                         />
                       </Field>
+                    </div>
+                    <div className="sm:col-span-2">
+                      <StoryMetaEditor
+                        value={proj.story}
+                        onChange={(story) => {
+                          const next = [...profile.projects];
+                          next[idx] = { ...proj, story };
+                          setProfile({ ...profile, projects: next });
+                        }}
+                      />
                     </div>
                   </div>
                 ) : null}

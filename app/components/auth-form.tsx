@@ -6,6 +6,7 @@ import { useRouter, useSearchParams } from "next/navigation";
 import { signIn } from "next-auth/react";
 import { Loader2 } from "lucide-react";
 import { Mark } from "./brand";
+import { safeNextPath } from "@/app/lib/safe-redirect";
 
 type Mode = "login" | "signup";
 
@@ -41,6 +42,16 @@ function GitHubMark() {
   );
 }
 
+/** Auth.js sends OAuth failures back as ?error=<code>. */
+function authErrorMessage(code: string | null): string | null {
+  if (!code) return null;
+  if (code === "OAuthAccountNotLinked") {
+    return "An account with that email already exists. Sign in the way you first signed up.";
+  }
+  if (code === "AccessDenied") return "That sign-in was refused. Use an account with a verified email.";
+  return "Sign-in failed. Please try again.";
+}
+
 export function AuthForm({
   mode,
   oauth,
@@ -50,12 +61,12 @@ export function AuthForm({
 }) {
   const router = useRouter();
   const params = useSearchParams();
-  const next = params.get("next") || "/";
+  const next = safeNextPath(params.get("next"));
 
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(() => authErrorMessage(params.get("error")));
   const [busy, setBusy] = useState<null | "credentials" | "google" | "github">(
     null,
   );

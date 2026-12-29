@@ -1,6 +1,7 @@
 import type { ResumeDoc, ResumeOverrides } from "./document-schemas";
 import { emptyResumeOverrides } from "./document-schemas";
 import { ProfileSchema, type Profile } from "./profile-model";
+import { resumeOverridesFor } from "./resume-upload";
 
 function mergeRecord<T extends Record<string, unknown>>(
   base: T,
@@ -16,10 +17,10 @@ function mergeRecord<T extends Record<string, unknown>>(
 }
 
 function normOverrides(doc: ResumeDoc): ResumeOverrides {
-  return doc.overrides ?? emptyResumeOverrides();
+  return resumeOverridesFor(doc) ?? emptyResumeOverrides();
 }
 
-/** Profile + this resume’s `overrides` (does not mutate global profile). */
+/** Profile + this resume’s `overrides`, and its active upload's wording (does not mutate global profile). */
 export function mergeProfileForResume(profile: Profile, doc: ResumeDoc): Profile {
   const o = normOverrides(doc);
   const h = o.profileHeader;
@@ -31,6 +32,7 @@ export function mergeProfileForResume(profile: Profile, doc: ResumeDoc): Profile
     if (h.phone !== undefined) next = { ...next, phone: h.phone };
     if (h.location !== undefined) next = { ...next, location: h.location };
     if (h.summary !== undefined) next = { ...next, summary: h.summary };
+    if (h.achievements !== undefined) next = { ...next, achievements: h.achievements };
     if (h.skills !== undefined) next = { ...next, skills: h.skills };
     if (h.skillCategories !== undefined) {
       next = { ...next, skillCategories: h.skillCategories };

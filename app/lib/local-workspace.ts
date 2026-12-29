@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { ProfileSchema, WorkspacePayloadSchema, defaultWorkspacePayload, type Profile, type WorkspacePatch, type WorkspacePayload } from "./document-schemas";
 import { mergeWorkspacePatch } from "./database/workspace-row";
+import { deviceKeySettings } from "./storage-policy";
 
 const SnapshotSchema = z.object({
   version: z.literal(1),
@@ -15,6 +16,18 @@ export function emptyLocalSnapshot(): LocalSnapshot {
   return { version: 1, profile: ProfileSchema.parse({}), workspace: defaultWorkspacePayload() };
 }
 export function parseLocalSnapshot(value: unknown): LocalSnapshot { return SnapshotSchema.parse(value); }
+/** Anything the user saved: a profile or a document. Settings alone don't count. */
+export function hasSavedContent({ profile, workspace }: LocalSnapshot): boolean {
+  return Boolean(
+    profile.name.trim() || profile.experience.length || profile.projects.length || profile.education.length ||
+    workspace.resumes.length || workspace.coverLetters.length || workspace.applicationAnswerDocs.length,
+  );
+}
+/** An empty snapshot that keeps only this device's API keys. */
+export function keysOnlySnapshot(snapshot: LocalSnapshot): LocalSnapshot {
+  const empty = emptyLocalSnapshot();
+  return { ...empty, workspace: { ...empty.workspace, settings: { ...empty.workspace.settings, ...deviceKeySettings(snapshot.workspace.settings) } } };
+}
 
 function openDatabase(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
@@ -49,5 +62,5 @@ export const saveLocalProfile = (owner: string, profile: Profile) => access(owne
 export const patchLocalWorkspace = (owner: string, patch: WorkspacePatch) => access(owner, previous => ({ ...previous, workspace: mergeWorkspacePatch(previous.workspace, patch) }));
 export const replaceLocalWorkspace = (owner: string, snapshot: LocalSnapshot) => access(owner, () => snapshot);
 export const saveDeviceSettings = (owner: string, settings: WorkspacePayload["settings"]) => patchLocalWorkspace(owner, {
-  settings: { geminiApiKey: settings.geminiApiKey, groqApiKey: settings.groqApiKey },
+  settings: deviceKeySettings(settings),
 });

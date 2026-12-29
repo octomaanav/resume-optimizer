@@ -7,6 +7,7 @@ import {
   FolderOpen,
   Home,
   MessageSquareText,
+  ScrollText,
   Settings,
   Sparkles,
   User,
@@ -26,6 +27,7 @@ const dockItems: Array<{
 }> = [
   { href: "/", label: "Home", icon: Home },
   { href: "/profile", label: "Profile", icon: User },
+  { href: "/resume-builder", label: "Resume", icon: ScrollText },
   { href: "/documents", label: "Documents", icon: FolderOpen },
   { href: "/application-questions", label: "Q&A", icon: MessageSquareText },
   { href: "/optimize", label: "Optimize", icon: Sparkles },
@@ -90,7 +92,7 @@ function ShellBody({ children }: { children: React.ReactNode }) {
         <header className="workspace-topbar">
           <div className="flex min-w-0 items-center gap-2 text-xs text-muted">
             <span className="hidden sm:inline">Workspace</span><span className="hidden sm:inline text-faint" aria-hidden>/</span>
-            <span className="truncate font-medium text-foreground">{dockItems.find(item => isActive(pathname, item.href))?.label ?? (pathname === "/login" ? "Sign in" : pathname === "/signup" ? "Create account" : "Document editor")}</span>
+            <span className="truncate font-medium text-foreground">{dockItems.find(item => isActive(pathname, item.href))?.label ?? (pathname === "/login" ? "Sign in" : pathname === "/signup" ? "Create account" : pathname === "/privacy" ? "Privacy" : pathname.startsWith("/oauth/") ? "Connect an app" : "Document editor")}</span>
           </div>
           <div className="ml-auto flex shrink-0 items-center gap-2 sm:gap-4"><ThemeToggle /><AuthHeader /></div>
         </header>

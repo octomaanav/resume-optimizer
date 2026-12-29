@@ -13,12 +13,13 @@ import {
   type SetStateAction,
 } from "react";
 import { useSession } from "next-auth/react";
-import { defaultStorageMode, cloudStorageAvailable, withoutApiKeys, type StorageMode } from "./storage-policy";
-import { readLocalWorkspace, saveLocalProfile, patchLocalWorkspace, replaceLocalWorkspace, parseLocalSnapshot, saveDeviceSettings, type LocalSnapshot } from "./local-workspace";
+import { storageModeFor, withoutApiKeys, deviceKeySettings, type StorageMode } from "./storage-policy";
+import { readLocalWorkspace, saveLocalProfile, patchLocalWorkspace, replaceLocalWorkspace, parseLocalSnapshot, saveDeviceSettings, hasSavedContent, keysOnlySnapshot, type LocalSnapshot } from "./local-workspace";
 import { saveDatabaseProfile } from "@/app/lib/database-profiles-api";
 import { fetchDatabaseProfile } from "@/app/lib/database-profiles-api";
 import {
   defaultWorkspacePayload,
+  type ResumeDoc,
   type WorkspacePatch,
   type WorkspacePayload,
 } from "@/app/lib/document-schemas";
@@ -28,11 +29,16 @@ import {
   type Profile,
 } from "@/app/lib/profile-model";
 import { reconcileWorkspace, sameSnapshot } from "./workspace-reconcile";
+import { readUploadWording, uploadNeedsReading } from "./resume-upload";
+import { profileEntryKey } from "./resume-text-import";
 import { fetchWorkspaceMe, patchWorkspaceMe } from "@/app/lib/workspace-api";
 
 type WorkspaceContextValue = {
   storageMode: StorageMode;
-  switchStorageMode: (mode: StorageMode) => void;
+  /** Data this browser held from before workspaces moved to the account, when the account already had its own. */
+  browserCopy: LocalSnapshot | null;
+  adoptBrowserCopy: () => Promise<void>;
+  discardBrowserCopy: () => Promise<void>;
   exportSnapshot: () => Promise<LocalSnapshot>;
   restoreSnapshot: (snapshot: unknown) => Promise<void>;
   ready: boolean;
@@ -56,9 +62,9 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
 }
 
 function OwnedWorkspace({ children, owner }: { children: ReactNode; owner: string }) {
-  const [storageMode, setStorageMode] = useState<StorageMode>(defaultStorageMode);
-  const modeInitialized = useRef(false);
-  const modeRevision = useRef(0);
+  const storageMode = storageModeFor(owner);
+  const [browserCopy, setBrowserCopy] = useState<LocalSnapshot | null>(null);
+  const browserCopyChecked = useRef(false);
   const [ready, setReady] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [profile, setProfile] = useState<Profile>(() =>
@@ -78,12 +84,7 @@ function OwnedWorkspace({ children, owner }: { children: ReactNode; owner: strin
     const oldProfile = profileBaseline.current;
     const oldWorkspace = workspaceBaseline.current;
     try {
-      if (!modeInitialized.current) {
-        const preference = localStorage.getItem(`resume-storage-mode:${owner}`);
-        const initial = preference === "local" ? "local" : preference === "cloud" && cloudStorageAvailable ? "cloud" : defaultStorageMode();
-        modeInitialized.current = true;
-        if (initial !== storageMode) { ++refreshVersion.current; setStorageMode(initial); return; }
-      }
+      // The extension reads this to know where the workspace lives.
       localStorage.setItem(`resume-storage-mode:${owner}`, storageMode);
       let ws: WorkspacePayload;
       let prof: Profile;
@@ -98,8 +99,20 @@ function OwnedWorkspace({ children, owner }: { children: ReactNode; owner: strin
           throw error;
         }),
       ]);
-      const device = await readLocalWorkspace(owner);
-      ws.settings = { ...ws.settings, geminiApiKey: device.workspace.settings.geminiApiKey, groqApiKey: device.workspace.settings.groqApiKey };
+      let device = await readLocalWorkspace(owner);
+      if (!browserCopyChecked.current) {
+        browserCopyChecked.current = true;
+        if (hasSavedContent(device)) {
+          if (hasSavedContent({ version: 1, profile: prof, workspace: ws })) {
+            setBrowserCopy(device);
+          } else {
+            // Data saved in this browser before workspaces moved to the account: move it in once.
+            [prof, ws] = await uploadSnapshot(device);
+            device = await replaceLocalWorkspace(owner, keysOnlySnapshot(device));
+          }
+        }
+      }
+      ws.settings = { ...ws.settings, ...deviceKeySettings(device.workspace.settings) };
       }
       if (version !== refreshVersion.current) return;
       setLoadError(null);
@@ -134,7 +147,6 @@ function OwnedWorkspace({ children, owner }: { children: ReactNode; owner: strin
   }, [refresh]);
 
   const patchWorkspace = useCallback((p: WorkspacePatch) => {
-    const revision = modeRevision.current;
     const task = saveQueue.current.catch(() => {}).then(async () => {
       const previous = workspaceBaseline.current;
       let next: WorkspacePayload;
@@ -145,9 +157,8 @@ function OwnedWorkspace({ children, owner }: { children: ReactNode; owner: strin
         const cloudPatch = p.settings ? { ...p, settings: withoutApiKeys(p.settings) } : p;
         next = await patchWorkspaceMe(cloudPatch);
         const device = await readLocalWorkspace(owner);
-        next.settings = { ...next.settings, geminiApiKey: device.workspace.settings.geminiApiKey, groqApiKey: device.workspace.settings.groqApiKey };
+        next.settings = { ...next.settings, ...deviceKeySettings(device.workspace.settings) };
       }
-      if (revision !== modeRevision.current) return;
       ++refreshVersion.current; // Ignore refreshes that began before this save.
       setWorkspace(current => reconcileWorkspace(current, previous, next, p));
       workspaceBaseline.current = next;
@@ -156,41 +167,70 @@ function OwnedWorkspace({ children, owner }: { children: ReactNode; owner: strin
     return task;
   }, [owner, storageMode]);
 
+  // An uploaded résumé PDF is read once against the profile, so tailoring (here,
+  // in the extension and over MCP) starts from what the PDF says. Read again
+  // after a new upload or when the profile's entries change.
+  const readingUploads = useRef(new Set<string>());
+  useEffect(() => {
+    if (!ready) return;
+    const pending = workspace.resumes.filter((d) => uploadNeedsReading(d, profile) &&
+      !readingUploads.current.has(`${d.id}:${d.uploadedPdf?.uploadedAt}:${profileEntryKey(profile)}`));
+    if (!pending.length) return;
+    for (const d of pending) readingUploads.current.add(`${d.id}:${d.uploadedPdf?.uploadedAt}:${profileEntryKey(profile)}`);
+    void (async () => {
+      const read = new Map<string, NonNullable<ResumeDoc["uploadedPdf"]>>();
+      for (const d of pending) if (d.uploadedPdf) read.set(d.id, await readUploadWording(d.uploadedPdf, profile));
+      // Apply to the latest saved list: the user may have edited résumés meanwhile.
+      const current = workspaceBaseline.current.resumes;
+      const resumes = current.map((d) => {
+        const upload = read.get(d.id);
+        return upload && d.uploadedPdf?.uploadedAt === upload.uploadedAt ? { ...d, uploadedPdf: { ...d.uploadedPdf, wording: upload.wording, wordingFor: upload.wordingFor } } : d;
+      });
+      if (resumes.some((d, i) => d !== current[i])) await patchWorkspace({ resumes }).catch(() => {});
+    })();
+  }, [ready, workspace.resumes, profile, patchWorkspace]);
+
   const saveProfileToCloud = useCallback(async (p: Profile) => {
-    const revision = modeRevision.current;
     const parsed = migrateLegacyProfileSkills(ProfileSchema.parse(p));
     const saved = storageMode === "local" ? (await saveLocalProfile(owner, parsed)).profile : await saveDatabaseProfile(parsed);
-    if (revision !== modeRevision.current) return;
     ++refreshVersion.current;
     profileBaseline.current = saved;
     setProfile(current => sameSnapshot(current, p) ? saved : current);
   }, [owner, storageMode]);
 
-  const switchStorageMode = useCallback((mode: StorageMode) => {
-    if (mode === "cloud" && !cloudStorageAvailable) throw new Error("Cloud storage is disabled on this deployment.");
-    if (mode === storageMode) return;
-    ++modeRevision.current;
-    ++refreshVersion.current;
-    localStorage.setItem(`resume-storage-mode:${owner}`, mode);
-    setReady(false);
-    // Separate workspaces: switching never uploads or overwrites device data.
-    setProfile(ProfileSchema.parse({})); setWorkspace(defaultWorkspacePayload());
-    profileBaseline.current = ProfileSchema.parse({}); workspaceBaseline.current = defaultWorkspacePayload();
-    setStorageMode(mode);
-  }, [owner, storageMode]);
   const exportSnapshot = useCallback(async () => ({ version: 1 as const, profile: profileBaseline.current, workspace: workspaceBaseline.current }), []);
+  /** Replaces this account's data with a backup (or the browser's old copy). API keys on this device stay. */
   const restoreSnapshot = useCallback(async (input: unknown) => {
-    if (storageMode !== "local") throw new Error("Switch to device storage before restoring a backup.");
     const restored = parseLocalSnapshot(input);
-    await replaceLocalWorkspace(owner, restored);
+    await saveQueue.current.catch(() => {});
+    let profile = restored.profile;
+    let ws = restored.workspace;
+    const device = await readLocalWorkspace(owner);
+    if (storageMode === "local") {
+      ws = { ...ws, settings: { ...ws.settings, ...deviceKeySettings(device.workspace.settings) } };
+      await replaceLocalWorkspace(owner, { ...restored, workspace: ws });
+    } else {
+      [profile, ws] = await uploadSnapshot(restored);
+      ws.settings = { ...ws.settings, ...deviceKeySettings(device.workspace.settings) };
+    }
     ++refreshVersion.current;
-    profileBaseline.current = restored.profile; workspaceBaseline.current = restored.workspace;
-    setProfile(restored.profile); setWorkspace(restored.workspace);
+    profileBaseline.current = profile; workspaceBaseline.current = ws;
+    setProfile(profile); setWorkspace(ws);
   }, [owner, storageMode]);
+  const discardBrowserCopy = useCallback(async () => {
+    const device = await readLocalWorkspace(owner);
+    await replaceLocalWorkspace(owner, keysOnlySnapshot(device));
+    setBrowserCopy(null);
+  }, [owner]);
+  const adoptBrowserCopy = useCallback(async () => {
+    if (!browserCopy) return;
+    await restoreSnapshot(browserCopy);
+    await discardBrowserCopy();
+  }, [browserCopy, restoreSnapshot, discardBrowserCopy]);
 
   const value = useMemo(
     (): WorkspaceContextValue => ({
-      storageMode, switchStorageMode, exportSnapshot, restoreSnapshot,
+      storageMode, browserCopy, adoptBrowserCopy, discardBrowserCopy, exportSnapshot, restoreSnapshot,
       ready,
       loadError,
       workspace,
@@ -202,7 +242,7 @@ function OwnedWorkspace({ children, owner }: { children: ReactNode; owner: strin
       refresh,
     }),
     [
-      storageMode, switchStorageMode, exportSnapshot, restoreSnapshot,
+      storageMode, browserCopy, adoptBrowserCopy, discardBrowserCopy, exportSnapshot, restoreSnapshot,
       ready,
       loadError,
       workspace,
@@ -218,6 +258,14 @@ function OwnedWorkspace({ children, owner }: { children: ReactNode; owner: strin
       {children}
     </WorkspaceContext.Provider>
   );
+}
+
+/** Writes a whole snapshot to the account (never its API keys) and returns what the server saved. */
+async function uploadSnapshot(snapshot: LocalSnapshot): Promise<[Profile, WorkspacePayload]> {
+  const { settings, resumes, coverLetters, applicationAnswerDocs, resumeOptimizations, coverLetterOptimizations, applicationAnswerOptimizations } = snapshot.workspace;
+  const profile = await saveDatabaseProfile(migrateLegacyProfileSkills(snapshot.profile));
+  const ws = await patchWorkspaceMe({ settings: withoutApiKeys(settings), resumes, coverLetters, applicationAnswerDocs, resumeOptimizations, coverLetterOptimizations, applicationAnswerOptimizations });
+  return [profile, ws];
 }
 
 export function useWorkspace() {

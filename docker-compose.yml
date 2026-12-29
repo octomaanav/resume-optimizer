@@ -1,18 +1,26 @@
+# Local Postgres for development.
+#
+# Every value is overridable from the environment so a second checkout, a CI
+# runner, or a teammate on a busy port can differ without editing this file.
+# Defaults match .env.example.
 services:
   postgres:
-    image: postgres:17-alpine
-    container_name: resume_optimizer_db
+    image: ${POSTGRES_IMAGE:-postgres:17-alpine}
+    container_name: ${POSTGRES_CONTAINER:-resume_optimizer_db}
     restart: unless-stopped
     environment:
-      POSTGRES_USER: resume
-      POSTGRES_PASSWORD: resume_local_dev
-      POSTGRES_DB: resume_optimizer
+      POSTGRES_USER: ${POSTGRES_USER:-resume}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-resume_local_dev}
+      POSTGRES_DB: ${POSTGRES_DB:-resume_optimizer}
     ports:
-      - "5433:5432"
+      # Host port is configurable; 5433 by default so it never collides with a
+      # Postgres already running on 5432.
+      - "${POSTGRES_PORT:-5433}:5432"
     volumes:
       - pgdata:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U resume -d resume_optimizer"]
+      test:
+        ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-resume} -d ${POSTGRES_DB:-resume_optimizer}"]
       interval: 5s
       timeout: 5s
       retries: 10

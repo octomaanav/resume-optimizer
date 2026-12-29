@@ -26,6 +26,15 @@ The database schema retains the existing `profiles` and `user_workspace` tables 
 - Ollama runs wherever the app server runs. The public deployment disables Ollama requests. For entirely device-local AI, run the app and Ollama locally; a hosted app cannot reach the user's `localhost` by using the server's loopback address.
 - Extension connection reads IndexedDB only from a matching, explicitly configured app tab. A job website cannot auto-import its own page storage into the extension. Opening the app and signing in is required before connecting a device workspace.
 
+## Security settings
+
+- **Server-side AI keys are shared.** Sign-up is open, so any `GEMINI_API_KEY`, `ANTHROPIC_API_KEY`, `GROQ_API_KEY` or other provider key set on the server can be spent by every account. The blueprint sets none; users bring their own key in Settings. AI generation is rate-limited per account (`AI_GENERATE_RATE_LIMIT` in `app/lib/constants.ts`).
+- **User-supplied AI URLs are off in production.** Ollama and the OpenAI-compatible server make the app server fetch a URL the user typed. Unless `ALLOW_OLLAMA` / `ALLOW_CUSTOM_AI_BASE_URL` is `true`, production refuses both; the blueprint sets them to `false` explicitly.
+- **Rate limits.** Sign-up (per address and server-wide) and password sign-in (per account and per address) are limited in memory, in production builds only (development and tests are not throttled). Limits reset when the instance restarts and apply per instance.
+- **Account linking.** Google links to an existing email/password account only when Google reports the address verified, and the link removes that account's unverified password, so someone who registered a victim's address first is locked out. GitHub does not link by email; a GitHub sign-in whose email already has an account shows an error instead.
+- **MCP server (`/api/mcp`).** AI apps connect with OAuth (authorization at `/oauth/authorize`, consent page at `/oauth/consent`, PKCE required, rotating refresh tokens) or a personal access token from Settings. Tokens are stored only as SHA-256 hashes and carry `read` / `write` / `ai` scopes. OAuth discovery and the consent redirect depend on `AUTH_URL` being the exact public origin. With cloud workspaces off, remote MCP can only run tools that need no stored data; the local bridge (`mcp-bridge/`) reaches browser data through the extension instead. MCP calls are rate-limited per account, and failed token checks per address (`MCP_*` and `OAUTH_*` in `app/lib/constants.ts`). Server-side AI keys are spent by MCP AI tools too, unless the client sends its own `x-ai-*` headers.
+- **Headers.** Every response refuses framing and MIME sniffing and sends HSTS in production (`next.config.ts`). Request bodies over 4 MB are cut off at the proxy.
+
 ## Create free hosting accounts
 
 Render and Neon must be connected before provisioning a live deployment. Choose their **Free** plans and do not add paid resources or a card-backed upgrade. A Vercel account alone cannot provision the selected Render runtime or Neon database.
@@ -34,7 +43,7 @@ Render and Neon must be connected before provisioning a live deployment. Choose 
 2. Put its connection string into Render's secret `DATABASE_URL` field. Use certificate-verified TLS (`DATABASE_REQUIRE_TLS=true` is in the blueprint). Do not commit it or paste it into chat.
 3. Connect the reviewed repository to Render and apply `render.yaml`. It creates only a `plan: free` web service. The Docker image targets Linux amd64.
 4. Set `AUTH_URL` to the exact assigned `https://…onrender.com` origin. The blueprint generates `AUTH_SECRET`.
-5. Keep `NEXT_PUBLIC_CLOUD_WORKSPACES_ENABLED=false`. This setting is compiled into the browser bundle; changing it requires rebuilding the image. Do not just change the running environment.
+5. Keep `NEXT_PUBLIC_CLOUD_WORKSPACES_ENABLED=true` (the blueprint's value): each signed-in user's workspace is saved with their account. `false` keeps workspaces in each browser instead. This setting is compiled into the browser bundle; changing it requires rebuilding the image. Do not just change the running environment.
 6. The container runs versioned Drizzle migrations before starting Next.js. A migration failure stops startup; it does not launch against an unknown schema. Do not use `db:push` for a live deployment.
 7. Verify the deployment using the checklist below before treating it as ready.
 
@@ -50,7 +59,7 @@ Render's free Postgres database is deliberately not in the blueprint because it 
 
 - Generated resumes submit structured data to the fixed template endpoint, with all profile text and project links escaped. Compiler child processes receive no application secrets, use cached TeX packages, and have a timeout.
 - Raw custom LaTeX uses the separate OS-sandboxed route. It fails closed if Linux user namespaces/bubblewrap are unavailable. Do not add `--privileged`, disable the sandbox, or hand app secrets to a raw compiler to make a host pass.
-- A synthetic resume is generated from the actual renderer at build time, then `scripts/warm-latex.mjs` preloads its fonts and packages. Normal resume compilation does not need runtime package downloads.
+- A synthetic resume is generated from the actual renderer at build time, then `scripts/warm-latex.mjs` preloads its fonts and packages. If the cache is missing a file (another template, or a cleanup tool emptied it), the app downloads it once from the Tectonic bundle; only package names are requested, never resume text.
 - The runtime uses a 128 MB Node old-space cap, small young generation, and bounded single-compiler queue. A cgroup v2 memory-budget check refuses a compile when less than 256 MB is available, so low-memory requests receive a retry/.tex-export message rather than knowingly starting a process that can kill the app.
 - Local Linux amd64 emulation passed PDF stress at a 1 GB cap but exceeded 512 MB in some runs. Browser privacy tests passed at 512 MB. **Native Render Free PDF capacity is not yet verified**; its live PDF check remains a release gate. A free instance may report insufficient memory for compilation.
 - A host that cannot run the raw-LaTeX sandbox must be reported as limited; testing the image locally is not proof that Render permits the same namespaces.
@@ -78,17 +87,9 @@ RESUME_RUNTIME_ENV_FILE=/absolute/path/to/test-runtime.env docker compose -f dep
 
 The container builds JavaScript on the builder’s native architecture, checks TypeScript in a separate process, and uses a single-worker webpack build with a bounded Node heap. Runtime dependencies and Tectonic are installed separately for Linux amd64; build-machine native modules are removed from standalone output. Fully emulated builds exceeded the local 2 GB VM limit. Ordinary `npm run build` still checks TypeScript normally. Render’s free/Hobby Starter pipeline currently has 8 GB build memory and included minutes, separately from runtime RAM: [build pipeline](https://render.com/docs/build-pipeline). Keep its spend limit at zero and do not add a payment method for this no-budget setup.
 
-## Moving earlier cloud workspaces
+## Workspaces saved in a browser
 
-Before disabling cloud access on an existing installation:
-
-1. Temporarily build that installation with `NEXT_PUBLIC_CLOUD_WORKSPACES_ENABLED=true`.
-2. In Settings, explicitly open the separate cloud workspace and export an encrypted backup.
-3. Switch to device storage and restore the backup after reviewing its preview. This replaces that device workspace, so export it first if it already has data.
-4. Reenter personal API keys on the device. Existing server-stored keys are not exposed by the new cloud API. Rotate keys if they were previously saved on a server you do not control.
-5. Disable cloud access and rebuild. Cloud rows are deliberately not deleted automatically.
-
-Device and cloud workspaces are separate: switching does not upload the local profile or merge documents. Each deployment origin/browser has its own IndexedDB; a backup is needed when changing domains, devices, or browsers.
+Users don't choose where their data lives. With cloud workspaces on, the first time someone signs in on a browser that still holds a workspace from before (IndexedDB), it is moved into their account if the account is empty, and the browser keeps only its API keys. If the account already has data, nothing is overwritten: Settings → Your data offers to use the browser's copy instead or delete it. Encrypted backups (Settings → Your data) restore into the account.
 
 ## Deployment checks
 
@@ -103,6 +104,7 @@ Device and cloud workspaces are separate: switching does not upload the local pr
 9. Try self-contained raw TeX and a harmless absolute-file read canary. Require successful safe compilation and denied file access before claiming full custom-LaTeX support.
 10. Connect the extension from the app tab; verify local profile sync and local answer persistence.
 11. Confirm no provider API key appears in cloud workspace responses, backups, build artifacts, or logs.
+12. MCP: `/.well-known/oauth-protected-resource/api/mcp` names the public `https://` origin; `POST /api/mcp` without a token returns 401 with a `WWW-Authenticate` header; adding the `/api/mcp` address as a custom connector in claude.ai opens the consent page and, once approved, lists the tools. Revoking the app in Settings stops it.
 
 ## Research
 

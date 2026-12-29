@@ -56,3 +56,7 @@ next-env.d.ts
 # Legacy local environment file
 /env.example.local
 /.mcp-workspace.json
+
+# packaged Chrome extension (npm run package:extension)
+/dist/
+public/tailr-mcp.mjs

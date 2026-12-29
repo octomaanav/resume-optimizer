@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { extractJdKeywordsDeterministic } from "@/app/lib/jd-keyword-extract";
+import { AI_CONFIG } from "@/app/lib/ai-config";
 
 export async function POST(req: Request) {
   let body: unknown;
@@ -14,6 +15,6 @@ export async function POST(req: Request) {
       ? String((body as { jd?: unknown }).jd ?? "")
       : "";
 
-  const keywords = extractJdKeywordsDeterministic(jd.slice(0, 12000));
+  const keywords = extractJdKeywordsDeterministic(jd.slice(0, AI_CONFIG.jdCharLimit));
   return NextResponse.json({ keywords });
 }

@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useParams } from "next/navigation";
+import { ChevronDown, ChevronUp } from "lucide-react";
 import Link from "next/link";
 import type { ResumeDoc, ResumeOverrides } from "../../lib/document-schemas";
 import { emptyResumeOverrides } from "../../lib/document-schemas";
@@ -10,8 +11,13 @@ import {
   resumeFilteredExperience,
   resumeFilteredProjects,
 } from "../../lib/resume-filter";
-import { renderJakeResumeTex } from "../../lib/jake-latex";
 import { compileGeneratedResume } from "../../lib/resume-pdf-client";
+import {
+  BLANK_LATEX_STARTER,
+  RESUME_TEMPLATES,
+  renderResumeTex,
+  type ResumeTemplateId,
+} from "../../lib/resume-templates";
 import {
   useHydratedProfile,
   useHydratedResumes,
@@ -20,6 +26,11 @@ import { AiMagicIcon } from "../../components/ai-magic-icon";
 import { JakeResumePreview } from "./jake-preview";
 import { sortedExperience, sortedProjects } from "../../lib/sort-profile";
 import { ResumeCustomizePanel } from "./resume-customize-panel";
+import { UploadPanel, useUploadUrl } from "./uploaded-resume";
+import { activeUpload } from "../../lib/resume-upload";
+
+/** Wait after the last edit before rebuilding the preview PDF. */
+const PREVIEW_DEBOUNCE_MS = 700;
 
 function downloadText(filename: string, text: string) {
   const blob = new Blob([text], { type: "text/plain;charset=utf-8" });
@@ -37,6 +48,44 @@ function cx(...parts: Array<string | false | null | undefined>) {
   return parts.filter(Boolean).join(" ");
 }
 
+/** Up/down controls for reordering a selected row. */
+function MoveButtons({
+  index,
+  total,
+  onMove,
+}: {
+  index: number;
+  total: number;
+  onMove: (delta: -1 | 1) => void;
+}) {
+  const base =
+    "flex h-5 w-5 items-center justify-center rounded border border-border text-muted transition-colors hover:bg-surface-sunken hover:text-foreground disabled:cursor-not-allowed disabled:opacity-30";
+  return (
+    <span className="mt-0.5 flex shrink-0 gap-0.5">
+      <button
+        type="button"
+        aria-label="Move up"
+        title="Move up"
+        disabled={index <= 0}
+        onClick={() => onMove(-1)}
+        className={base}
+      >
+        <ChevronUp size={12} />
+      </button>
+      <button
+        type="button"
+        aria-label="Move down"
+        title="Move down"
+        disabled={index < 0 || index >= total - 1}
+        onClick={() => onMove(1)}
+        className={base}
+      >
+        <ChevronDown size={12} />
+      </button>
+    </span>
+  );
+}
+
 export default function ResumeDetailPage() {
   const params = useParams();
   const id = String(params.id);
@@ -50,7 +99,7 @@ export default function ResumeDetailPage() {
 
   const [title, setTitle] = useState("");
   const [view, setView] = useState<
-    "preview" | "customize" | "latex" | "markdown"
+    "preview" | "customize" | "latex" | "upload"
   >("preview");
 
   const [overridesDraft, setOverridesDraft] = useState<ResumeOverrides>(() =>
@@ -60,7 +109,35 @@ export default function ResumeDetailPage() {
   const [subsetEnabled, setSubsetEnabled] = useState(false);
   const [selExp, setSelExp] = useState<string[]>([]);
   const [selProj, setSelProj] = useState<string[]>([]);
+  const [manualOrder, setManualOrder] = useState(false);
 
+  /**
+   * Turning manual order on seeds the id lists from the current display order.
+   * In legacy mode those lists are empty (empty == "all"), so without seeding
+   * there would be nothing to reorder.
+   */
+  function enableManualOrder(on: boolean) {
+    setManualOrder(on);
+    if (!on) return;
+    setSelExp((prev) =>
+      prev.length ? prev : sortedExperience(profile).map((e) => e.id),
+    );
+    setSelProj((prev) =>
+      prev.length ? prev : sortedProjects(profile).map((p) => p.id),
+    );
+  }
+
+  /** Moves an id one slot up (-1) or down (+1) within a selection list. */
+  function moveId(list: string[], id: string, delta: -1 | 1): string[] {
+    const i = list.indexOf(id);
+    const j = i + delta;
+    if (i < 0 || j < 0 || j >= list.length) return list;
+    const next = [...list];
+    [next[i], next[j]] = [next[j], next[i]];
+    return next;
+  }
+
+  const [templateId, setTemplateId] = useState<ResumeTemplateId>("jake");
   const [latexMode, setLatexMode] = useState<"generated" | "custom">(
     "generated",
   );
@@ -74,8 +151,10 @@ export default function ResumeDetailPage() {
   const hydrateFromDoc = useCallback((d: ResumeDoc) => {
     setTitle(d.title);
     setSubsetEnabled(d.subsetEnabled ?? false);
+    setManualOrder(d.manualOrder ?? false);
     setSelExp([...(d.defaults?.experienceIds ?? [])]);
     setSelProj([...(d.defaults?.projectIds ?? [])]);
+    setTemplateId(d.template ?? "jake");
     setLatexMode(d.latexMode ?? "generated");
     setCustomLatexDraft(d.customLatex ?? "");
     setOverridesDraft(
@@ -101,15 +180,46 @@ export default function ResumeDetailPage() {
     };
   }, []);
 
+  /**
+   * With manual order on, selected rows render in their stored order (and
+   * first), so the list mirrors what the PDF will contain. Otherwise the
+   * existing date-sorted view is unchanged.
+   *
+   * Declared above the `!doc` early return — hooks must run in the same order
+   * on every render.
+   */
+  const orderedExperience = useMemo(() => {
+    const sorted = sortedExperience(profile);
+    if (!manualOrder) return sorted;
+    const byId = new Map(sorted.map((e) => [e.id, e]));
+    const chosen = selExp
+      .map((id) => byId.get(id))
+      .filter((e): e is (typeof sorted)[number] => Boolean(e));
+    const rest = sorted.filter((e) => !selExp.includes(e.id));
+    return [...chosen, ...rest];
+  }, [manualOrder, profile, selExp]);
+
+  const orderedProjects = useMemo(() => {
+    const sorted = sortedProjects(profile);
+    if (!manualOrder) return sorted;
+    const byId = new Map(sorted.map((p) => [p.id, p]));
+    const chosen = selProj
+      .map((id) => byId.get(id))
+      .filter((p): p is (typeof sorted)[number] => Boolean(p));
+    const rest = sorted.filter((p) => !selProj.includes(p.id));
+    return [...chosen, ...rest];
+  }, [manualOrder, profile, selProj]);
+
   const previewDoc = useMemo((): ResumeDoc | null => {
     if (!doc) return null;
     return {
       ...doc,
       subsetEnabled,
+      manualOrder,
       defaults: { experienceIds: selExp, projectIds: selProj },
       overrides: overridesDraft,
     };
-  }, [doc, subsetEnabled, selExp, selProj, overridesDraft]);
+  }, [doc, subsetEnabled, manualOrder, selExp, selProj, overridesDraft]);
 
   const displayProfile = useMemo(() => {
     if (!previewDoc) return profile;
@@ -118,14 +228,24 @@ export default function ResumeDetailPage() {
 
   const generatedLatex = useMemo(() => {
     if (!doc) return "";
-    return renderJakeResumeTex({
+    return renderResumeTex(templateId, {
       profile: displayProfile,
       experienceIds: selExp,
       projectIds: selProj,
       subsetEnabled,
+      manualOrder,
       title: title.trim() || doc.title,
     });
-  }, [doc, displayProfile, selExp, selProj, subsetEnabled, title]);
+  }, [
+    doc,
+    templateId,
+    displayProfile,
+    selExp,
+    selProj,
+    subsetEnabled,
+    manualOrder,
+    title,
+  ]);
 
   const effectiveLatex = useMemo(() => {
     if (latexMode === "custom" && customLatexDraft.trim()) {
@@ -188,6 +308,8 @@ export default function ResumeDetailPage() {
       experienceIds: selExp,
       projectIds: selProj,
       subsetEnabled,
+      manualOrder,
+      template: templateId,
       title: title.trim() || doc?.title,
     });
     return { bytes: fitted.pdfBytes, bulletsDropped: fitted.bulletsDropped };
@@ -213,6 +335,13 @@ export default function ResumeDetailPage() {
   }
 
   async function downloadPdf() {
+    if (upload && uploadUrl) {
+      const a = document.createElement("a");
+      a.href = uploadUrl;
+      a.download = upload.filename;
+      a.click();
+      return;
+    }
     if (!effectiveLatex.trim()) return;
     setPdfError(null);
     setPdfBusy(true);
@@ -247,6 +376,39 @@ export default function ResumeDetailPage() {
     return [...set];
   }
 
+  // The Preview tab shows the same PDF that Download produces. An HTML imitation
+  // drifted from it (fonts, spacing, bold numbers, bullets the one-page fit
+  // drops), so it only stands in while the first build runs or if one fails.
+  // While an uploaded PDF is in use it is the résumé: preview and Download show it.
+  const upload = activeUpload(doc);
+  const uploaded = Boolean(upload);
+  const uploadUrl = useUploadUrl(upload);
+  const buildRef = useRef(buildFittedPdf);
+  useEffect(() => { buildRef.current = buildFittedPdf; });
+  const [previewBusy, setPreviewBusy] = useState(false);
+  const [previewError, setPreviewError] = useState<string | null>(null);
+  const [previewTrimmed, setPreviewTrimmed] = useState(0);
+  useEffect(() => {
+    // An uploaded résumé is its own PDF; there is nothing to build.
+    if (view !== "preview" || !effectiveLatex.trim() || uploaded) return;
+    let stale = false;
+    const timer = setTimeout(async () => {
+      setPreviewBusy(true);
+      try {
+        const { bytes, bulletsDropped } = await buildRef.current();
+        if (stale) return;
+        replacePdfUrl(URL.createObjectURL(new Blob([new Uint8Array(bytes)], { type: "application/pdf" })));
+        setPreviewTrimmed(bulletsDropped);
+        setPreviewError(null);
+      } catch (e) {
+        if (!stale) setPreviewError(e instanceof Error ? e.message : "Could not build the PDF preview.");
+      } finally {
+        if (!stale) setPreviewBusy(false);
+      }
+    }, PREVIEW_DEBOUNCE_MS);
+    return () => { stale = true; clearTimeout(timer); };
+  }, [view, effectiveLatex, uploaded]);
+
   function selectAllProfileEntries() {
     setSelExp(profile.experience.map((e) => e.id));
     setSelProj(profile.projects.map((p) => p.id));
@@ -271,8 +433,6 @@ export default function ResumeDetailPage() {
     );
   }
 
-  const experienceSorted = sortedExperience(profile);
-  const projectsSorted = sortedProjects(profile);
 
   return (
     <div className="flex flex-col gap-6">
@@ -308,7 +468,7 @@ export default function ResumeDetailPage() {
           </button>
           <button
             type="button"
-            disabled={pdfBusy || !effectiveLatex.trim()}
+            disabled={pdfBusy || (!uploaded && !effectiveLatex.trim())}
             onClick={() => void downloadPdf()}
             className="rounded-md border border-border px-3 py-2 text-sm hover:bg-surface-sunken disabled:opacity-50 "
           >
@@ -362,17 +522,33 @@ export default function ResumeDetailPage() {
         </button>
         <button
           type="button"
-          onClick={() => setView("markdown")}
+          onClick={() => setView("upload")}
           className={cx(
             "rounded-md px-3 py-1.5 text-sm transition",
-            view === "markdown"
+            view === "upload"
               ? "bg-accent text-on-accent"
               : "text-muted hover:bg-surface-sunken ",
           )}
         >
-          (Legacy) Markdown
+          Upload PDF
         </button>
       </div>
+
+      {upload && view !== "upload" ? (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-md border border-border bg-surface-sunken px-4 py-2.5 text-sm">
+          <span className="text-muted">
+            This résumé uses your uploaded PDF, <span className="font-medium text-foreground">{upload.filename}</span>.
+            {view === "preview" ? "" : " Changes here apply when you switch back to the built version."}
+          </span>
+          <button
+            type="button"
+            onClick={() => persist({ ...doc, uploadedPdf: { ...upload, active: false }, updatedAt: Date.now() })}
+            className="rounded-md border border-border bg-surface px-2.5 py-1 text-xs font-medium hover:bg-surface-sunken"
+          >
+            Use the built version
+          </button>
+        </div>
+      ) : null}
 
       <div className="grid gap-6 xl:grid-cols-2">
         <div className="flex flex-col gap-4">
@@ -425,6 +601,21 @@ export default function ResumeDetailPage() {
               <span>Pick from profile (strict selection)</span>
             </label>
 
+            <label className="mt-3 flex cursor-pointer items-center gap-2 text-xs">
+              <input
+                type="checkbox"
+                checked={manualOrder}
+                onChange={(e) => enableManualOrder(e.target.checked)}
+                className="rounded border-zinc-300"
+              />
+              <span>
+                Manual order{" "}
+                <span className="text-muted">
+                  (otherwise newest first by date)
+                </span>
+              </span>
+            </label>
+
             <div
               className={cx(
                 "mt-3 space-y-3",
@@ -453,9 +644,9 @@ export default function ResumeDetailPage() {
                   Experience
                 </div>
                 <ul className="mt-1 max-h-48 space-y-1 overflow-y-auto rounded-lg border border-border p-2">
-                  {experienceSorted.map((exp) => (
-                    <li key={exp.id}>
-                      <label className="flex cursor-pointer items-start gap-2 text-xs">
+                  {orderedExperience.map((exp) => (
+                    <li key={exp.id} className="flex items-start gap-1">
+                      <label className="flex flex-1 cursor-pointer items-start gap-2 text-xs">
                         <input
                           type="checkbox"
                           checked={selExp.includes(exp.id)}
@@ -476,6 +667,15 @@ export default function ResumeDetailPage() {
                           </span>
                         </span>
                       </label>
+                      {manualOrder && selExp.includes(exp.id) ? (
+                        <MoveButtons
+                          index={selExp.indexOf(exp.id)}
+                          total={selExp.length}
+                          onMove={(d) =>
+                            setSelExp((prev) => moveId(prev, exp.id, d))
+                          }
+                        />
+                      ) : null}
                     </li>
                   ))}
                   {profile.experience.length === 0 ? (
@@ -489,9 +689,9 @@ export default function ResumeDetailPage() {
                   Projects
                 </div>
                 <ul className="mt-1 max-h-48 space-y-1 overflow-y-auto rounded-lg border border-border p-2">
-                  {projectsSorted.map((proj) => (
-                    <li key={proj.id}>
-                      <label className="flex cursor-pointer items-start gap-2 text-xs">
+                  {orderedProjects.map((proj) => (
+                    <li key={proj.id} className="flex items-start gap-1">
+                      <label className="flex flex-1 cursor-pointer items-start gap-2 text-xs">
                         <input
                           type="checkbox"
                           checked={selProj.includes(proj.id)}
@@ -514,6 +714,15 @@ export default function ResumeDetailPage() {
                           ) : null}
                         </span>
                       </label>
+                      {manualOrder && selProj.includes(proj.id) ? (
+                        <MoveButtons
+                          index={selProj.indexOf(proj.id)}
+                          total={selProj.length}
+                          onMove={(d) =>
+                            setSelProj((prev) => moveId(prev, proj.id, d))
+                          }
+                        />
+                      ) : null}
                     </li>
                   ))}
                   {profile.projects.length === 0 ? (
@@ -529,6 +738,7 @@ export default function ResumeDetailPage() {
                 persist({
                   ...doc,
                   subsetEnabled,
+                  manualOrder,
                   defaults: {
                     experienceIds: selExp,
                     projectIds: selProj,
@@ -552,10 +762,45 @@ export default function ResumeDetailPage() {
         </div>
 
         <div className="flex min-h-0 flex-col gap-3">
-          {view === "preview" && previewDoc ? (
+          {view === "preview" && upload && uploadUrl ? (
             <>
               <div className="text-sm font-semibold">Preview</div>
-              <JakeResumePreview profile={displayProfile} doc={previewDoc} />
+              <iframe
+                title="Resume PDF preview"
+                src={`${uploadUrl}#view=FitH&toolbar=0`}
+                className="h-[80vh] min-h-[520px] w-full rounded-md border border-border bg-white"
+              />
+            </>
+          ) : null}
+
+          {view === "preview" && !upload && previewDoc ? (
+            <>
+              <div className="flex flex-wrap items-baseline justify-between gap-2">
+                <div className="text-sm font-semibold">Preview</div>
+                <div className="text-xs text-muted" aria-live="polite">
+                  {previewBusy ? "Updating PDF…" : previewTrimmed > 0
+                    ? `${previewTrimmed} bullet${previewTrimmed === 1 ? "" : "s"} left out to fit one page`
+                    : pdfObjectUrl ? "Exactly what Download PDF gives you" : ""}
+                </div>
+              </div>
+              {pdfObjectUrl && !previewError ? (
+                <iframe
+                  title="Resume PDF preview"
+                  src={`${pdfObjectUrl}#view=FitH&toolbar=0`}
+                  className="h-[80vh] min-h-[520px] w-full rounded-md border border-border bg-white"
+                />
+              ) : (
+                <>
+                  <p className="text-xs text-muted">
+                    {previewError
+                      ? `The PDF preview failed (${previewError.split("\n")[0]}). Showing an approximate layout instead.`
+                      : "Building the PDF… this approximate layout is shown until it's ready."}
+                  </p>
+                  <div className="opacity-70">
+                    <JakeResumePreview profile={displayProfile} doc={previewDoc} highlightMetrics />
+                  </div>
+                </>
+              )}
             </>
           ) : null}
 
@@ -571,12 +816,22 @@ export default function ResumeDetailPage() {
                   profile,
                   subsetEnabled,
                   selExp,
+                  manualOrder,
                 )}
                 includedProjects={resumeFilteredProjects(
                   profile,
                   subsetEnabled,
                   selProj,
+                  manualOrder,
                 )}
+                manualOrder={manualOrder}
+                onEnableManualOrder={() => enableManualOrder(true)}
+                onMoveExperience={(id, d) =>
+                  setSelExp((prev) => moveId(prev, id, d))
+                }
+                onMoveProject={(id, d) =>
+                  setSelProj((prev) => moveId(prev, id, d))
+                }
                 onSave={() => {
                   persist({
                     ...doc,
@@ -588,21 +843,23 @@ export default function ResumeDetailPage() {
             </>
           ) : null}
 
+          {view === "upload" ? <UploadPanel doc={doc} onChange={persist} /> : null}
+
           {view === "latex" ? (
             <div className="flex flex-col gap-3">
               <div className="text-sm font-semibold">LaTeX</div>
-              <div className="flex flex-wrap gap-2 rounded-md border border-border p-2">
+              <div className="flex flex-wrap gap-1 rounded-lg border border-border p-1">
                 <button
                   type="button"
                   onClick={() => setLatexMode("generated")}
                   className={cx(
-                    "rounded-lg px-3 py-1.5 text-xs font-medium",
+                    "rounded-md px-3 py-1.5 text-xs font-medium transition-colors",
                     latexMode === "generated"
                       ? "bg-accent text-on-accent"
-                      : "text-muted",
+                      : "text-muted hover:bg-surface-sunken hover:text-foreground",
                   )}
                 >
-                  Generated (Jake + profile)
+                  From template
                 </button>
                 <button
                   type="button"
@@ -613,30 +870,93 @@ export default function ResumeDetailPage() {
                     }
                   }}
                   className={cx(
-                    "rounded-lg px-3 py-1.5 text-xs font-medium",
+                    "rounded-md px-3 py-1.5 text-xs font-medium transition-colors",
                     latexMode === "custom"
                       ? "bg-accent text-on-accent"
-                      : "text-muted",
+                      : "text-muted hover:bg-surface-sunken hover:text-foreground",
                   )}
                 >
-                  Custom (full document)
+                  Custom document
                 </button>
               </div>
 
               {latexMode === "generated" ? (
-                <p className="text-xs text-muted">
-                  Read-only output from your profile and the selection on the
-                  left. Switch to Custom to edit the full .tex yourself
-                  (Tectonic / node-latex-compiler).
-                </p>
+                <>
+                  <div className="flex flex-col gap-1.5">
+                    <span className="eyebrow">Template</span>
+                    <div className="grid gap-1.5 sm:grid-cols-2">
+                      {RESUME_TEMPLATES.map((t) => {
+                        const active = templateId === t.id;
+                        return (
+                          <button
+                            key={t.id}
+                            type="button"
+                            aria-pressed={active}
+                            onClick={() => {
+                              setTemplateId(t.id);
+                              persist({
+                                ...doc,
+                                template: t.id,
+                                overrides: overridesDraft,
+                                updatedAt: Date.now(),
+                              });
+                            }}
+                            className={cx(
+                              "rounded-lg border p-2.5 text-left transition-colors",
+                              active
+                                ? "border-accent bg-accent-light"
+                                : "border-border bg-surface-raised hover:border-border-hover hover:bg-surface-sunken",
+                            )}
+                          >
+                            <div
+                              className={cx(
+                                "text-xs font-semibold",
+                                active && "text-accent-dark",
+                              )}
+                            >
+                              {t.label}
+                            </div>
+                            <div className="mt-0.5 text-[11px] leading-snug text-muted">
+                              {t.bestFor}
+                            </div>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                  <p className="text-xs leading-relaxed text-muted">
+                    {RESUME_TEMPLATES.find((t) => t.id === templateId)?.blurb}{" "}
+                    Read-only — it rebuilds from your profile and the selection
+                    on the left. Switch to Custom document to edit the .tex
+                    directly.
+                  </p>
+                </>
               ) : (
                 <div className="flex flex-wrap gap-2">
                   <button
                     type="button"
                     onClick={() => setCustomLatexDraft(generatedLatex)}
-                    className="rounded-lg border border-border px-2 py-1 text-xs"
+                    className="rounded-lg border border-border px-2 py-1 text-xs transition-colors hover:bg-surface-sunken"
                   >
-                    Replace from generated
+                    Start from {RESUME_TEMPLATES.find((t) => t.id === templateId)?.label ?? "template"}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const hasWork = customLatexDraft.trim().length > 0;
+                      if (
+                        hasWork &&
+                        !window.confirm(
+                          "Replace the current custom LaTeX with a blank starter document?",
+                        )
+                      ) {
+                        return;
+                      }
+                      setCustomLatexDraft(BLANK_LATEX_STARTER);
+                    }}
+                    className="rounded-lg border border-border px-2 py-1 text-xs transition-colors hover:bg-surface-sunken"
+                  >
+                    Blank slate
                   </button>
                   <button
                     type="button"
@@ -708,18 +1028,6 @@ export default function ResumeDetailPage() {
                 </div>
               ) : null}
             </div>
-          ) : null}
-
-          {view === "markdown" ? (
-            <>
-              <div className="text-sm font-semibold">(Legacy) Markdown</div>
-              <textarea
-                value={doc.outputMarkdown ?? ""}
-                readOnly
-                rows={26}
-                className="rounded-lg border border-border bg-surface px-3 py-2 font-mono text-xs outline-none focus:border-accent"
-              />
-            </>
           ) : null}
         </div>
       </div>

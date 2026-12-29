@@ -8,7 +8,6 @@ import { formatListTimestamp } from "../lib/format-date";
 import {
   useHydratedApplicationAnswerDocs,
   useHydratedCoverLetters,
-  useHydratedResumes,
 } from "../lib/use-hydrated-storage";
 import { AiMagicIcon } from "../components/ai-magic-icon";
 import { PageHeader } from "../components/ui";
@@ -104,18 +103,16 @@ function DocumentColumn({
 }
 
 export default function DocumentsPage() {
-  const [resumes, , resumesReady] = useHydratedResumes();
   const [coverLetters, , lettersReady] = useHydratedCoverLetters();
   const [answerDocs, , answersReady] = useHydratedApplicationAnswerDocs();
 
   const byRecent = <T extends DocRow>(list: T[]) =>
     [...list].sort((a, b) => b.updatedAt - a.updatedAt);
 
-  const sortedResumes = useMemo(() => byRecent(resumes), [resumes]);
   const sortedCL = useMemo(() => byRecent(coverLetters), [coverLetters]);
   const sortedQA = useMemo(() => byRecent(answerDocs), [answerDocs]);
 
-  if (!resumesReady || !lettersReady || !answersReady) {
+  if (!lettersReady || !answersReady) {
     return (
       <div className="flex items-center gap-2 text-sm text-muted">
         <div className="h-4 w-4 animate-spin rounded-full border-2 border-accent border-t-transparent" />
@@ -131,7 +128,14 @@ export default function DocumentsPage() {
         title="Documents"
         description={
           <>
-            Base templates you reuse across applications. Tailoring in{" "}
+            Cover letters and application answers you reuse. Resumes live in the{" "}
+            <Link
+              href="/resume-builder"
+              className="font-medium text-accent underline underline-offset-2"
+            >
+              Resume builder
+            </Link>
+            . Tailoring in{" "}
             <Link
               href="/optimize"
               className="font-medium text-accent underline underline-offset-2"
@@ -143,26 +147,16 @@ export default function DocumentsPage() {
         }
         actions={
           <Link
-            href="/resumes/new"
-            className="inline-flex items-center gap-1.5 rounded-lg bg-accent px-3.5 py-2 text-sm font-medium text-on-accent transition-colors hover:bg-accent-hover"
+            href="/resume-builder"
+            className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-surface-raised px-3.5 py-2 text-sm font-medium transition-colors hover:border-border-hover hover:bg-surface-sunken"
           >
-            <Plus size={14} />
-            New resume
+            <FileText size={14} />
+            Resume builder
           </Link>
         }
       />
 
-      <div className="grid items-start gap-4 lg:grid-cols-3">
-        <DocumentColumn
-          icon={<FileText size={14} />}
-          label="Resumes"
-          docs={sortedResumes}
-          editHref={(id) => `/resumes/${id}`}
-          optimizeHref={(id) => `/optimize/resume?baseId=${encodeURIComponent(id)}`}
-          newHref="/resumes/new"
-          newLabel="New resume"
-          emptyHint="No resumes yet. Create a base resume to reuse across applications — you can pick which roles from your profile it includes."
-        />
+      <div className="grid items-start gap-4 lg:grid-cols-2">
         <DocumentColumn
           icon={<Mail size={14} />}
           label="Cover letters"

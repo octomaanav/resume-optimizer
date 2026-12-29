@@ -63,7 +63,6 @@ const WEB_PLATFORM = [
   "webpack",
   "vite",
   "rollup",
-  "parcel",
   "esbuild",
   "babel",
   "eslint",
@@ -82,10 +81,8 @@ const WEB_PLATFORM = [
   "zustand",
   "recoil",
   "apollo client",
-  "relay",
   "htmx",
   "hotwire",
-  "turbo",
   "storybook",
   "playwright",
   "cypress",
@@ -212,7 +209,6 @@ const DATA_ML = [
   "pose estimation",
   "slam",
   "sensor fusion",
-  "semantic fusion",
   "kalman filter",
   "particle filter",
   "localization",
@@ -231,7 +227,6 @@ const DATA_ML = [
   "lora",
   "peft",
   "rlhf",
-  "human feedback",
   "speech recognition",
   "tts",
   "text to speech",
@@ -244,12 +239,10 @@ const DATA_ENG = [
   "apache flink",
   "flink",
   "apache beam",
-  "beam",
   "apache kafka",
   "kafka",
   "kafka streams",
   "ksql",
-  "rabbit streams",
   "apache airflow",
   "airflow",
   "prefect",
@@ -330,8 +323,6 @@ const CLOUD_INFRA = [
   "ecs",
   "eks",
   "fargate",
-  "batch",
-  "glue",
   "emr",
   "athena",
   "redshift",
@@ -391,6 +382,7 @@ const CLOUD_INFRA = [
 ];
 
 const DATABASES = [
+  "nosql",
   "postgresql",
   "postgres",
   "mysql",
@@ -546,7 +538,6 @@ const MOBILE_EMBEDDED = [
   "hardware-in-the-loop",
   "hil",
   "sil",
-  "mil",
   "can bus",
   "ethercat",
   "modbus",
@@ -573,7 +564,6 @@ const MOBILE_EMBEDDED = [
   "imu",
   "gnss",
   "gps",
-  "ins",
   "v2x",
   "adas",
   "drive-by-wire",
@@ -583,7 +573,6 @@ const GRAPHICS_PERF = [
   "opengl",
   "directx",
   "vulkan",
-  "metal",
   "webgl",
   "webgpu",
   "shader",
@@ -654,7 +643,6 @@ const FINANCE_DOMAIN = [
   "oms",
   "ems",
   "fix protocol",
-  "fix",
   "kdb+",
   "q language",
 ];
@@ -712,7 +700,6 @@ const CLEARANCE_CRED = [
   "secret clearance",
   "security clearance",
   "dod",
-  "ic",
   "polygraph",
   "citizenship required",
   "phd",
@@ -720,8 +707,6 @@ const CLEARANCE_CRED = [
   "masters",
   "ms degree",
   "bs degree",
-  "b.s",
-  "m.s",
 ];
 
 const WEB_NET_LEGACY = ["html", "css", "sass", "scss", "less", "php", "wordpress", "drupal"];
@@ -801,15 +786,76 @@ const CORE_ENGINEERING = [
   "web development",
   "distributed systems",
   "scalability",
-  "production",
   "hackathon",
   "side projects",
   "system design",
   "performance optimization",
 ];
 
+const TOOLS_AND_ANALYTICS = [
+  "git",
+  "github",
+  "gitlab",
+  "bitbucket",
+  "jira",
+  "confluence",
+  "figma",
+  "tableau",
+  "power bi",
+  "looker",
+  "excel",
+  "salesforce",
+  "postman",
+  "selenium",
+  "a/b testing",
+  "data analysis",
+  "data visualization",
+  "data modeling",
+  "data engineering",
+  "data pipelines",
+  "data warehouse",
+  "feature engineering",
+  "hadoop",
+  "mlops",
+  "model deployment",
+  "artificial intelligence",
+  "generative ai",
+  "prompt engineering",
+  "ai agents",
+  "langchain",
+  "gpu",
+  "c",
+  "assembly language",
+  "prisma",
+  "electron",
+  "aws lambda",
+  "aws glue",
+  "aws batch",
+];
+
+const CS_PRACTICES = [
+  "object-oriented programming",
+  "functional programming",
+  "design patterns",
+  "fault tolerance",
+  "infrastructure as code",
+  "accessibility",
+  "automated testing",
+  "end-to-end testing",
+  "regression testing",
+  "cybersecurity",
+  "soc 2",
+  "gdpr",
+  "hipaa",
+  "caching",
+  "operating systems",
+  "computer networking",
+];
+
 const ALL = [
   ...LANGUAGES,
+  ...TOOLS_AND_ANALYTICS,
+  ...CS_PRACTICES,
   ...CRYPTO_WEB3,
   ...CORE_ENGINEERING,
   ...WEB_PLATFORM,
@@ -853,16 +899,18 @@ export const JD_KEYWORD_ALLOWLIST: readonly string[] = dedupeNormalized(ALL).sor
  * terms so they never crowd the top of the list.
  */
 export const JD_KEYWORD_SOFT_TERMS: ReadonlySet<string> = new Set(
-  SOFT_CONCRETE.map((t) => t.toLowerCase()),
-);
-
-/**
- * Short entries that are only meaningful as acronyms. Matched case-sensitively
- * so prose like "we go fast" or "an R&D team" cannot produce a false hit for
- * the Go language or the R language.
- */
-export const JD_KEYWORD_CASE_SENSITIVE: ReadonlySet<string> = new Set(
-  JD_KEYWORD_ALLOWLIST.filter((t) => t.length <= 3 && !/[+#.]/.test(t)).map((t) =>
-    t.toLowerCase(),
-  ),
+  [
+    ...SOFT_CONCRETE,
+    "testing",
+    "infrastructure",
+    "pricing",
+    "trading",
+    "optimization",
+    "mapping",
+    "streaming",
+    "debugging",
+    "api",
+    "backend",
+    "frontend",
+  ].map((t) => t.toLowerCase()),
 );

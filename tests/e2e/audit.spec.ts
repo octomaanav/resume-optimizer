@@ -53,7 +53,7 @@ test.beforeAll(async () => {
     req.on("data", (chunk) => { body += chunk; });
     req.on("end", () => {
       const input = JSON.parse(body);
-      const result = malformed ? {} : outputOverride ?? resultFor(input.messages?.[0]?.content ?? input.prompt ?? "");
+      const result = malformed ? {} : outputOverride ?? resultFor(input.messages?.find((m: { role: string }) => m.role === "user")?.content ?? input.prompt ?? "");
       res.setHeader("Content-Type", "application/json");
       res.end(JSON.stringify({ message: { content: `<think>Planning</think>\n\u0060\u0060\u0060json\n${JSON.stringify(result)}\n\u0060\u0060\u0060` } }));
     });
@@ -108,7 +108,7 @@ test("03 customize changes only this resume and its TeX", async ({ page }) => {
 test("04 custom LaTeX compiles and restores generated mode", async ({ page }) => {
   await page.goto(`/resumes/${resumeId}`);
   await page.getByRole("button", { name: "LaTeX", exact: true }).click();
-  await page.getByRole("button", { name: "Custom (full document)", exact: true }).click();
+  await page.getByRole("button", { name: "Custom document", exact: true }).click();
   const tex = String.raw`\documentclass{article}\begin{document}Audit custom document\end{document}`;
   await page.locator("textarea").fill(tex);
   await page.getByRole("button", { name: "Save custom LaTeX", exact: true }).click();

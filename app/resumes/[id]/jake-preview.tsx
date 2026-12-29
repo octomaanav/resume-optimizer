@@ -108,7 +108,7 @@ export function JakeResumePreview({
                     ) : null}
                   </div>
                   <div className="text-xs text-muted">
-                    {[e.start, e.end].filter(Boolean).join(" - ")}
+                    {e.end || e.start}
                   </div>
                 </div>
                 {e.degree ? (
@@ -117,11 +117,11 @@ export function JakeResumePreview({
                   </div>
                 ) : null}
                 {e.details?.length ? (
-                  <ul className="mt-1 list-disc pl-5 text-xs text-foreground">
+                  <div className="mt-1 text-xs text-foreground">
                     {e.details.map((d, idx) => (
-                      <li key={idx}>{d}</li>
+                      <div key={idx}>{inlineMarkup(d)}</div>
                     ))}
-                  </ul>
+                  </div>
                 ) : null}
               </div>
             ))}
@@ -148,7 +148,7 @@ export function JakeResumePreview({
                     ) : null}
                   </div>
                   <div className="text-xs text-muted">
-                    {[e.start, e.end].filter(Boolean).join(" - ")}
+                    {[e.start, e.end].filter(Boolean).join(" – ")}
                   </div>
                 </div>
                 <div className="text-xs italic text-muted">
@@ -192,13 +192,13 @@ export function JakeResumePreview({
                           rel="noopener noreferrer"
                           className="underline hover:text-accent"
                         >
-                          Link
+                          {linkLabel(p.link)}
                         </a>
                       </span>
                     ) : null}
                   </div>
                   <div className="shrink-0 text-xs text-muted">
-                    {[p.start, p.end].filter(Boolean).join(" - ")}
+                    {[p.start, p.end].filter(Boolean).join(" – ")}
                   </div>
                 </div>
                 {(projectBulletsById?.[p.id] ?? p.bullets).length ? (
@@ -217,7 +217,7 @@ export function JakeResumePreview({
       {profileSkillDisplayRows(profile).length > 0 ? (
         <section className="mt-6">
           <div className="border-b border-border pb-1 text-sm font-semibold uppercase tracking-wide ">
-            Skills
+            Technical Skills
           </div>
           <div className="mt-3 space-y-2 text-xs text-foreground">
             {profileSkillDisplayRows(profile).map((row, idx) => (
@@ -229,7 +229,45 @@ export function JakeResumePreview({
           </div>
         </section>
       ) : null}
+
+      {achievementRows(profile).length > 0 ? (
+        <section className="mt-6">
+          <div className="border-b border-border pb-1 text-sm font-semibold uppercase tracking-wide ">
+            Achievements
+          </div>
+          <div className="mt-3 space-y-1 text-xs text-foreground">
+            {achievementRows(profile).map((line, idx) => (
+              <div key={idx}>
+                {inlineMarkup(line)}
+              </div>
+            ))}
+          </div>
+        </section>
+      ) : null}
     </div>
   );
 }
 
+/** Non-blank lines of the Achievements box (see achievementLines() for the LaTeX side). */
+function achievementRows(profile: Profile): string[] {
+  return (profile.achievements ?? "").split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+}
+
+
+/** "**bold**" bolded and " | " kept as a separator, as the PDF prints a line of free text. */
+function inlineMarkup(line: string): React.ReactNode {
+  return line.split(/\s+\|\s+/).map((item, i) => (
+    <span key={i}>
+      {i > 0 ? " | " : null}
+      {item.split(/\*\*(.+?)\*\*/).map((part, j) => (j % 2 ? <strong key={j} className="font-semibold">{part}</strong> : part))}
+    </span>
+  ));
+}
+
+/** A project link's name on the page, as in the PDF. */
+function linkLabel(url: string): string {
+  if (/github\.com/i.test(url)) return "GitHub";
+  if (/gitlab\.com/i.test(url)) return "GitLab";
+  if (/devpost\.com/i.test(url)) return "Devpost";
+  return "Link";
+}

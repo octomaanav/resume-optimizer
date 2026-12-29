@@ -1,6 +1,16 @@
+import { AI_PROVIDER_IDS, DEFAULT_OPENAI_COMPATIBLE_BASE_URL } from "./ai-providers";
 import { z } from "zod";
 import { DiscoverySchema } from "./job-discovery";
+import { MAX_PROMPT_CHARS, PROMPT_TASK_IDS } from "./ai-prompts";
+import { MAX_RESUME_UPLOAD_BYTES } from "./constants";
+
+import { RESUME_TEMPLATE_IDS } from "./resume-templates";
 import { ProfileSchema, SkillCategorySchema, type Profile } from "./profile-model";
+import {
+  DEFAULT_OLLAMA_BASE_URL,
+  DEFAULT_OLLAMA_MODEL,
+  DEFAULT_ANTHROPIC_MODEL,
+} from "./constants";
 
 export { ProfileSchema, type Profile };
 
@@ -15,6 +25,7 @@ export const ResumeProfileHeaderOverrideSchema = z.object({
   phone: z.string().optional(),
   location: z.string().optional(),
   summary: z.string().optional(),
+  achievements: z.string().optional(),
   skills: z.array(z.string()).optional(),
   skillCategories: z.array(SkillCategorySchema).optional(),
 });
@@ -87,14 +98,45 @@ export const ResumeDocSchema = z.object({
   title: z.string().trim().min(1),
   createdAt: z.number(),
   updatedAt: z.number(),
-  template: z.literal("jake").default("jake"),
+  /** Built-in template id (see app/lib/resume-templates). Unknown ids fall back to "jake". */
+  template: z
+    .enum(RESUME_TEMPLATE_IDS)
+    .catch("jake")
+    .default("jake"),
   /** When true, empty experience/project id lists mean “none”. When false, empty lists mean “all” (legacy). */
   subsetEnabled: z.boolean().default(false),
+  /**
+   * When true, experience/project rows follow the order of
+   * `defaults.experienceIds` / `defaults.projectIds` instead of being sorted
+   * by date. Off by default so existing resumes keep chronological output.
+   */
+  manualOrder: z.boolean().default(false),
   /** `generated`: Jake TeX from profile + defaults. `custom`: use customLatex as the full document source. */
   latexMode: z.enum(["generated", "custom"]).default("generated"),
   customLatex: z.string().default(""),
   /** Copy/edit fields for this resume only (merged on top of Profile when generating). */
   overrides: ResumeOverridesSchema.optional(),
+  /**
+   * A PDF the user uploaded instead of building one. While `active`, it IS this
+   * résumé: previews, Download PDF and the extension's autofill use it as-is.
+   */
+  uploadedPdf: z.object({
+    filename: z.string().trim().min(1).max(200),
+    /** The file, base64-encoded (no data: prefix). */
+    dataBase64: z.string().min(8).max(Math.ceil((MAX_RESUME_UPLOAD_BYTES * 4) / 3) + 4),
+    size: z.number().int().positive().max(MAX_RESUME_UPLOAD_BYTES),
+    uploadedAt: z.number(),
+    /** Off: the upload is kept but this résumé is built from the profile again. */
+    active: z.boolean().default(true),
+    /**
+     * The PDF's own wording for the profile entries it contains (read by
+     * `readUploadWording()`), so tailoring starts from the upload, not from
+     * older profile text. Applied only while the upload is active.
+     */
+    wording: ResumeOverridesSchema.optional(),
+    /** `profileEntryKey()` of the profile `wording` was read against; read again when it changes. */
+    wordingFor: z.string().max(40).optional(),
+  }).optional(),
   defaults: z
     .object({
       experienceIds: z.array(z.string()).default([]),
@@ -108,7 +150,6 @@ export const ResumeDocSchema = z.object({
       projectIds: z.array(z.string()).default([]),
     })
     .optional(),
-  outputMarkdown: z.string().optional(),
   outputLatex: z.string().optional(),
 });
 
@@ -159,18 +200,36 @@ export const CoverLetterOptimizationSchema = z.object({
 
 export type CoverLetterOptimization = z.infer<typeof CoverLetterOptimizationSchema>;
 
+/** A user's own prompt and skill for one AI task ("" = use the built-in). */
+export const PromptCustomizationSchema = z.object({
+  prompt: z.string().max(MAX_PROMPT_CHARS).default(""),
+  skill: z.string().max(MAX_PROMPT_CHARS).default(""),
+});
+export const AiPromptsSchema = z.partialRecord(z.enum(PROMPT_TASK_IDS), PromptCustomizationSchema);
+
 export const SettingsSchema = z.object({
   jobDiscovery: DiscoverySchema,
-  aiProvider: z.enum(["gemini", "ollama", "groq"]).default("gemini"),
+  aiProvider: z.enum(AI_PROVIDER_IDS).default("gemini"),
+  /** API keys for the registry providers without a field of their own, by provider id. Device-only. */
+  aiProviderKeys: z.record(z.string(), z.string()).default({}),
+  /** Chosen model per registry provider id ("" or missing = the provider's default). */
+  aiProviderModels: z.record(z.string(), z.string()).default({}),
+  openAiCompatibleBaseUrl: z.string().trim().default(DEFAULT_OPENAI_COMPATIBLE_BASE_URL),
   geminiApiKey: z.string().trim().optional().default(""),
   groqApiKey: z.string().trim().optional().default(""),
   groqModel: z.string().trim().default("openai/gpt-oss-120b"),
-  ollamaBaseUrl: z.string().trim().optional().default("http://127.0.0.1:11434"),
-  ollamaModel: z.string().trim().optional().default("llama3.2"),
+  anthropicApiKey: z.string().trim().optional().default(""),
+  anthropicModel: z.string().trim().default(DEFAULT_ANTHROPIC_MODEL),
+  ollamaBaseUrl: z.string().trim().optional().default(DEFAULT_OLLAMA_BASE_URL),
+  ollamaModel: z.string().trim().optional().default(DEFAULT_OLLAMA_MODEL),
   skillsMd: z.string().default(""),
   // Free-form "about me" context the résumé can't hold: interests, values,
   // goals, and richer project narratives. Fed to AI answer generation.
   personalContext: z.string().default(""),
+  /** The saved résumé the extension attaches when autofilling ("" = the most recently edited one). */
+  primaryResumeId: z.string().default(""),
+  /** Custom prompts and skills per AI task; a missing or blank one uses the built-in prompt. */
+  aiPrompts: AiPromptsSchema.default({}),
 });
 
 export type Settings = z.infer<typeof SettingsSchema>;
@@ -180,13 +239,20 @@ export type Settings = z.infer<typeof SettingsSchema>;
 const SettingsPatchSchema = z.object({
   jobDiscovery: DiscoverySchema.removeDefault().optional(),
   aiProvider: SettingsSchema.shape.aiProvider.removeDefault().optional(),
+  aiProviderKeys: SettingsSchema.shape.aiProviderKeys.removeDefault().optional(),
+  aiProviderModels: SettingsSchema.shape.aiProviderModels.removeDefault().optional(),
+  openAiCompatibleBaseUrl: SettingsSchema.shape.openAiCompatibleBaseUrl.removeDefault().optional(),
   geminiApiKey: SettingsSchema.shape.geminiApiKey.removeDefault().optional(),
   groqApiKey: SettingsSchema.shape.groqApiKey.removeDefault().optional(),
   groqModel: SettingsSchema.shape.groqModel.removeDefault().optional(),
+  anthropicApiKey: SettingsSchema.shape.anthropicApiKey.removeDefault().optional(),
+  anthropicModel: SettingsSchema.shape.anthropicModel.removeDefault().optional(),
   ollamaBaseUrl: SettingsSchema.shape.ollamaBaseUrl.removeDefault().optional(),
   ollamaModel: SettingsSchema.shape.ollamaModel.removeDefault().optional(),
   skillsMd: SettingsSchema.shape.skillsMd.removeDefault().optional(),
   personalContext: SettingsSchema.shape.personalContext.removeDefault().optional(),
+  primaryResumeId: SettingsSchema.shape.primaryResumeId.removeDefault().optional(),
+  aiPrompts: SettingsSchema.shape.aiPrompts.removeDefault().optional(),
 }).strict();
 
 export const ApplicationQuestionSchema = z.object({

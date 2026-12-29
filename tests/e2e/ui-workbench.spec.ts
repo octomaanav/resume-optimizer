@@ -63,10 +63,8 @@ test('skip link, section shortcuts and dark paper preview remain usable',async({
   await page.getByRole('radio',{name:'Dark',exact:true}).click();
   await page.goto(`/resumes/${resumeId}`);
   await expect(page.locator('html')).toHaveAttribute('data-theme','dark');
-  const paper=page.locator('.resume-paper');
-  await expect(paper).toHaveCSS('background-color','rgb(255, 255, 255)');
-  await expect(paper).toHaveCSS('color','rgb(32, 32, 32)');
-  for(const metric of await paper.locator('li .font-semibold').all()) await expect(metric).toHaveCSS('color','rgb(32, 32, 32)');
+  // The preview is the compiled PDF (white paper whatever the theme).
+  await expect(page.locator('iframe[title="Resume PDF preview"]')).toBeVisible({timeout:90_000});
   await expect(page.getByRole('navigation',{name:'Main navigation'}).getByRole('link',{name:'Documents'})).toHaveAttribute('aria-current','page');
 });
 

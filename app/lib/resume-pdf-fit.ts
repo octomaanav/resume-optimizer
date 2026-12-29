@@ -1,12 +1,16 @@
 import { PDFDocument } from "pdf-lib";
 
 import type { Profile } from "./profile-model";
-import { renderJakeResumeTex } from "./jake-latex";
+import { JAKE_ITEM_FONTS } from "./jake-latex";
+import { renderResumeTex } from "./resume-templates";
 import {
   resumeFilteredExperience,
   resumeFilteredProjects,
 } from "./resume-filter";
 import { experienceSortKey, projectSortKey } from "./sort-profile";
+import { extractJdKeywordsDeterministic } from "./jd-keyword-extract";
+import { findConcept } from "./jd-keyword-concepts";
+import { profileSkillsFlat } from "./profile-skills";
 
 export async function countPdfPages(bytes: Uint8Array | Buffer): Promise<number> {
   const doc = await PDFDocument.load(bytes, { updateMetadata: false });
@@ -22,12 +26,22 @@ export interface FitResumeParams {
   experienceBulletsById?: Record<string, string[]>;
   projectBulletsById?: Record<string, string[]>;
   highlightMetrics?: boolean;
+  /** When true, rows follow the id-list order instead of being sorted by date. */
+  manualOrder?: boolean;
+  /** Template id from the resume-templates registry. Default "jake". */
+  template?: string;
   /** Compiles LaTeX source to a PDF's raw bytes. Throws (or rejects) on failure. */
   compile: (tex: string) => Promise<Uint8Array>;
   /** Resumes stop shrinking once they're at or under this page count. Default 1. */
   maxPages?: number;
   /** Safety cap on compile round-trips. Default 12. */
   maxIterations?: number;
+  /**
+   * The job description, when tailoring. Trimming then drops the bullet in the
+   * chosen entry that shows the fewest of the job's keywords, instead of the
+   * last one, so the page keeps the evidence the job asks for.
+   */
+  jd?: string;
 }
 
 export interface FitResumeResult {
@@ -38,6 +52,8 @@ export interface FitResumeResult {
   bulletsDropped: number;
   /** True if maxPages was reached; false if we ran out of content/iterations first. */
   fits: boolean;
+  /** The bullets actually on the page, per entry id. */
+  keptBullets: { experience: Record<string, string[]>; projects: Record<string, string[]> };
 }
 
 /**
@@ -58,6 +74,8 @@ export async function fitResumeToPageLimit(
     experienceIds = [],
     projectIds = [],
     subsetEnabled = false,
+    manualOrder = false,
+    template = "jake",
     title,
     experienceBulletsById = {},
     projectBulletsById = {},
@@ -65,12 +83,25 @@ export async function fitResumeToPageLimit(
     compile,
     maxPages = 1,
     maxIterations = 12,
+    jd = "",
   } = params;
 
-  const exp = [...resumeFilteredExperience(profile, subsetEnabled, experienceIds)].sort(
+  const rawExp = resumeFilteredExperience(
+    profile,
+    subsetEnabled,
+    experienceIds,
+    manualOrder,
+  );
+  const rawProj = resumeFilteredProjects(
+    profile,
+    subsetEnabled,
+    projectIds,
+    manualOrder,
+  );
+  const exp = manualOrder ? rawExp : [...rawExp].sort(
     (a, b) => experienceSortKey(b) - experienceSortKey(a),
   );
-  const proj = [...resumeFilteredProjects(profile, subsetEnabled, projectIds)].sort(
+  const proj = manualOrder ? rawProj : [...rawProj].sort(
     (a, b) => projectSortKey(b) - projectSortKey(a),
   );
 
@@ -90,6 +121,36 @@ export async function fitResumeToPageLimit(
     ...proj.map((p, i) => ({ kind: "proj" as const, id: p.id, rank: i })),
   ];
 
+  // Job keywords as match patterns; empty when not tailoring.
+  const jdPatterns = jd.trim()
+    ? extractJdKeywordsDeterministic(jd).flatMap((label) => {
+        const concept = findConcept(label);
+        return concept ? [concept.patterns.map((re) => new RegExp(re.source, re.flags.replace("g", "")))] : [];
+      })
+    : [];
+  const staticText = [
+    ...profileSkillsFlat(profile),
+    ...proj.flatMap((p) => p.tech),
+    ...exp.map((e) => e.title),
+    ...profile.education.flatMap((e) => [e.degree ?? "", ...e.details]),
+  ].join("\n");
+  const shows = (text: string, patterns: RegExp[]) => patterns.some((re) => re.test(text));
+
+  /** Least useful bullet of an entry: covers no keyword found elsewhere, then fewest keywords, then latest. */
+  function weakestIndex(bullets: string[], others: string): number {
+    if (!jdPatterns.length) return bullets.length - 1;
+    let best = bullets.length - 1;
+    let bestScore = Number.POSITIVE_INFINITY;
+    bullets.forEach((bullet, i) => {
+      const hits = jdPatterns.filter((patterns) => shows(bullet, patterns));
+      const rest = [others, ...bullets.filter((_, j) => j !== i)].join("\n");
+      const unique = hits.filter((patterns) => !shows(rest, patterns)).length;
+      const score = unique * 10 + hits.length;
+      if (score <= bestScore) { bestScore = score; best = i; }
+    });
+    return best;
+  }
+
   function dropOneBullet(): boolean {
     let target: (typeof priority)[number] | null = null;
     let targetCount = 0;
@@ -107,9 +168,20 @@ export async function fitResumeToPageLimit(
     }
     if (!target) return false;
     const bucket = target.kind === "exp" ? workingExp : workingProj;
-    bucket[target.id]!.pop();
+    const bullets = bucket[target.id]!;
+    const others = [
+      staticText,
+      ...Object.entries(workingExp).filter(([id]) => id !== target.id).flatMap(([, b]) => b),
+      ...Object.entries(workingProj).filter(([id]) => id !== target.id).flatMap(([, b]) => b),
+    ].join("\n");
+    bullets.splice(weakestIndex(bullets, others), 1);
     return true;
   }
+
+  // Before cutting bullets, try slightly smaller bullet text (Jake only): a
+  // page that's a few lines over keeps every bullet.
+  const maxDensity = template === "jake" ? JAKE_ITEM_FONTS.length - 1 : 0;
+  let density = 0;
 
   let bulletsDropped = 0;
   let lastLatex = "";
@@ -117,15 +189,17 @@ export async function fitResumeToPageLimit(
   let lastPages = Number.POSITIVE_INFINITY;
 
   for (let attempt = 0; attempt < maxIterations; attempt++) {
-    const latex = renderJakeResumeTex({
+    const latex = renderResumeTex(template, {
       profile,
       experienceIds,
       projectIds,
       subsetEnabled,
+      manualOrder,
       title,
       experienceBulletsById: workingExp,
       projectBulletsById: workingProj,
       highlightMetrics,
+      density,
     });
 
     const pdfBytes = await compile(latex);
@@ -136,10 +210,15 @@ export async function fitResumeToPageLimit(
     lastPages = pages;
 
     if (pages <= maxPages) {
-      return { latex, pdfBytes, pages, bulletsDropped, fits: true };
+      return { latex, pdfBytes, pages, bulletsDropped, fits: true, keptBullets: { experience: workingExp, projects: workingProj } };
     }
 
-    if (attempt === maxIterations - 1 || !dropOneBullet()) {
+    if (attempt === maxIterations - 1) break;
+    if (density < maxDensity) {
+      density++;
+      continue;
+    }
+    if (!dropOneBullet()) {
       // Nothing left to trim — return the best (smallest) attempt we have.
       break;
     }
@@ -152,5 +231,6 @@ export async function fitResumeToPageLimit(
     pages: lastPages,
     bulletsDropped,
     fits: lastPages <= maxPages,
+    keptBullets: { experience: workingExp, projects: workingProj },
   };
 }
