@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { ArrowRight, ArrowUpRight, Check, FileText, Mail, MessageSquareText, Plus, Puzzle } from "lucide-react";
+import { ArrowRight, ArrowUpRight, Check, FileText, Mail, MessageSquareText, Plus, Puzzle, Sparkles } from "lucide-react";
 import { CHROME_EXTENSION_URL } from "./lib/constants";
 import { useWorkspace } from "./lib/workspace-context";
 import { buttonPrimary, buttonSecondary } from "./components/ui";
@@ -39,42 +39,33 @@ function Dashboard() {
   return <div>
     <div className="workbench-intro">
       <div>
-        <p className="eyebrow mb-3">Application workbench</p>
-        <h1 className="workbench-heading">Your next role starts here.</h1>
-        <p className="mt-3 max-w-xl text-sm leading-relaxed text-muted">Keep your experience in one place. Shape it for the opportunity ahead.</p>
+        <h1 className="workbench-heading">{profile.name ? `Welcome back, ${profile.name.split(" ")[0]}` : "Welcome to Tailr"}</h1>
+        <p className="mt-1.5 max-w-xl text-sm leading-relaxed text-muted">Paste a job posting to get a tailored résumé, cover letter or answer built from your profile.</p>
       </div>
-      <Link href="/optimize" className={buttonPrimary}>Tailor an application <ArrowUpRight size={15} /></Link>
+      <Link href="/optimize" className={buttonPrimary}><Sparkles size={15} />Tailor for a job</Link>
     </div>
-    <div className="workbench-stats" aria-label="Workspace summary" aria-busy={!ready}>
-      {[
-        ["Experiences", profile.experience.length], ["Projects", profile.projects.length],
-        ["Base documents", total], ["Education entries", profile.education.length],
-      ].map(([label, count]) => <div className="workbench-stat" key={label}><strong>{ready ? String(count).padStart(2, "0") : "—"}</strong><span>{label}</span></div>)}
-    </div>
-    <div className="workbench-columns">
+    <div className="workbench-columns" aria-busy={!ready}>
       <div>
         <div className="workbench-section-label"><h2>Recent documents</h2><Link href="/documents" className="text-xs font-normal text-muted hover:text-accent">View library <span aria-hidden>↗</span></Link></div>
-        {!ready ? <p className="py-8 text-sm text-muted" role="status">Loading your workspace…</p> : documents.length ? documents.map(doc => <Link href={doc.href} key={`${doc.kind}-${doc.id}`} className="workbench-row">
-          <span className="workbench-row-icon"><doc.icon size={18} /></span>
+        {!ready ? <p className="py-8 text-sm text-muted" role="status">Loading your workspace…</p> : documents.length ? <div className="workbench-list">{documents.map(doc => <Link href={doc.href} key={`${doc.kind}-${doc.id}`} className="workbench-row">
+          <span className="workbench-row-icon"><doc.icon size={15} /></span>
           <span className="min-w-0 flex-1"><span className="workbench-row-title block truncate text-sm font-medium">{doc.title}</span><span className="mt-1 block text-xs text-muted">{doc.kind} · Updated {formatListTimestamp(doc.updatedAt)}</span></span>
-          <ArrowUpRight size={15} className="shrink-0 text-muted" />
-        </Link>) : <div className="workbench-panel"><FileText size={24} className="text-muted mb-4" /><h3 className="text-sm">A home for your application documents.</h3><p className="mt-2 mb-5 text-sm text-muted leading-relaxed">Create your first base resume. Your tailored versions stay separate from the original.</p><Link href="/resumes/new" className={buttonSecondary}><Plus size={14} />Create a resume</Link></div>}
-        <div className="mt-8 workbench-section-label"><h2>Tailor for a role</h2><span className="eyebrow text-[9px]">One job description at a time</span></div>
-        {workflows.map(({ href, title, detail, icon: Icon }) => <Link href={href} key={href} className="workbench-row"><Icon size={17} className="shrink-0 text-muted" /><span className="flex-1 min-w-0"><span className="workbench-row-title text-sm font-medium">{title}</span><span className="block mt-1 text-xs text-muted">{detail}</span></span><ArrowRight size={15} className="text-muted shrink-0" /></Link>)}
+          <ArrowRight size={14} className="shrink-0 text-faint" />
+        </Link>)}</div> : <div className="workbench-panel"><h3 className="text-sm">No documents yet</h3><p className="mt-1 mb-4 text-sm text-muted leading-relaxed">Create a base résumé. Tailored versions are saved separately, so the original never changes.</p><Link href="/resumes/new" className={buttonSecondary}><Plus size={14} />Create a resume</Link></div>}
+        <div className="mt-8 workbench-section-label"><h2>Tailor for a job</h2></div>
+        <div className="workbench-list">{workflows.map(({ href, title, detail, icon: Icon }) => <Link href={href} key={href} className="workbench-row"><span className="workbench-row-icon"><Icon size={15} /></span><span className="flex-1 min-w-0"><span className="workbench-row-title text-sm font-medium">{title}</span><span className="block mt-0.5 text-xs text-muted">{detail}</span></span><ArrowRight size={14} className="text-faint shrink-0" /></Link>)}</div>
       </div>
       <div>
         <section className="workbench-panel" aria-labelledby="foundation-title">
-          <p className="eyebrow mb-3">The foundation</p><h2 id="foundation-title" className="text-lg font-medium">Good applications start<br className="hidden sm:block" /> with your actual work.</h2>
-          <p className="mt-3 text-xs leading-relaxed text-muted">Build a complete profile, then choose what each application needs.</p>
-          {tasks.map((task, index) => <Link href={task.href} key={task.href} className="workbench-task"><span className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-full border text-[10px] font-mono ${ready && task.complete ? "border-accent text-accent bg-accent-light" : "border-border text-muted"}`}>{ready && task.complete ? <Check size={12} /> : index + 1}</span><span><span className="block text-xs font-medium">{task.title}</span><span className="block mt-1 text-xs leading-relaxed text-muted">{task.detail}</span></span></Link>)}
+          <h2 id="foundation-title" className="text-sm font-semibold">Get set up</h2>
+          <p className="mt-1 text-xs leading-relaxed text-muted">{tasks.filter(t => t.complete).length} of {tasks.length} done</p>
+          {tasks.map((task, index) => <Link href={task.href} key={task.href} className="workbench-task"><span className={`mt-px flex h-[18px] w-[18px] shrink-0 items-center justify-center rounded-full border text-[10px] ${ready && task.complete ? "border-accent bg-accent text-on-accent" : "border-border-hover text-muted"}`}>{ready && task.complete ? <Check size={12} /> : index + 1}</span><span><span className={`block text-[13px] font-medium ${ready && task.complete ? "text-muted line-through decoration-border-hover" : ""}`}>{task.title}</span><span className="block mt-0.5 text-xs leading-relaxed text-muted">{task.detail}</span></span></Link>)}
         </section>
         <section className="workbench-panel mt-4" aria-labelledby="extension-title">
-          <p className="eyebrow mb-3">Chrome extension</p>
-          <h2 id="extension-title" className="text-sm font-medium">Apply from any job page.</h2>
-          <p className="mt-2 mb-4 text-xs leading-relaxed text-muted">Autofill applications from your profile, tailor your résumé to the posting and attach it, all from a sidebar next to the form.</p>
+          <h2 id="extension-title" className="text-sm font-semibold">Chrome extension</h2>
+          <p className="mt-1 mb-4 text-xs leading-relaxed text-muted">Autofill applications from your profile, tailor your résumé to the posting and attach it, all from a sidebar next to the form.</p>
           <a href={CHROME_EXTENSION_URL} target="_blank" rel="noopener noreferrer" className={buttonSecondary}><Puzzle size={14} />Add to Chrome <ArrowUpRight size={14} /></a>
         </section>
-        <p className="mt-4 px-1 text-xs leading-relaxed text-muted">Your profile is the source. Base documents are reusable. Every tailored application is its own draft.</p>
       </div>
     </div>
   </div>;

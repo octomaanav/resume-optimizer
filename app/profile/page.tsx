@@ -1,6 +1,5 @@
 "use client";
 
-import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { BriefcaseBusiness, FolderCode, Link2, WandSparkles } from 'lucide-react';
 import { buildAiHeaders } from "../lib/ai-client";
@@ -407,22 +406,14 @@ export default function ProfilePage() {
     <div className="flex flex-col gap-6">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="max-w-2xl">
-          <div className="eyebrow mb-2">Your source of truth</div>
           <h1 className="text-2xl font-semibold tracking-tight">Profile</h1>
           <p className="mt-1 text-sm text-muted">
-            Your full experience, ready to draw from for every application.
-            Use{" "}
-            <span className="inline-flex items-center gap-1.5 font-medium">
-              <WandSparkles size={14} className="shrink-0" />
+            Everything Tailr writes from. Use{" "}
+            <span className="inline-flex items-center gap-1 font-medium text-foreground">
+              <WandSparkles size={13} className="shrink-0" />
               XYZ optimize
             </span>{" "}
-            on a bullet to
-            rewrite it in Google-style “Accomplished X as measured by Y by doing
-            Z” form (no JD—uses your{" "}
-            <Link href="/settings" className="underline">
-              Settings
-            </Link>{" "}
-            AI provider).
+            on a bullet to rewrite it as an achievement.
           </p>
         </div>
         <button

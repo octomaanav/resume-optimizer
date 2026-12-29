@@ -1,19 +1,17 @@
 import type { Metadata } from "next";
-import { DM_Sans, Instrument_Serif, JetBrains_Mono } from "next/font/google";
+import { Inter, Instrument_Serif, JetBrains_Mono } from "next/font/google";
 
 import "./globals.css";
 import { AppShell } from "./app-shell";
 import { themeInitScript } from "./components/theme-provider";
 import { Providers } from "./providers";
 
-const dmSans = DM_Sans({
-  variable: "--font-dm-sans",
+const inter = Inter({
+  variable: "--font-inter",
   subsets: ["latin"],
-  weight: "variable",
-  style: ["normal", "italic"],
 });
 
-// Headline emphasis only — see the `em` treatment in app/globals.css.
+// The landing page's headline emphasis only.
 const instrumentSerif = Instrument_Serif({
   variable: "--font-instrument-serif",
   subsets: ["latin"],
@@ -41,7 +39,7 @@ export default function RootLayout({
       lang="en"
       // data-theme is stamped by themeInitScript before paint.
       suppressHydrationWarning
-      className={`${dmSans.variable} ${instrumentSerif.variable} ${jetbrainsMono.variable} h-full antialiased`}
+      className={`${inter.variable} ${instrumentSerif.variable} ${jetbrainsMono.variable} h-full antialiased`}
     >
       <head>
         <script

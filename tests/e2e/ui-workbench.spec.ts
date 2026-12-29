@@ -24,11 +24,8 @@ test.afterAll(async () => {await api?.dispose();});
 
 test('overview reflects saved profile and documents and opens its recent document',async ({page})=>{
   await page.goto('/');
-  const summary=page.getByLabel('Workspace summary');
-  await expect(summary).toHaveAttribute('aria-busy','false');
-  await expect(summary).toContainText('13Experiences');
-  await expect(summary).toContainText('13Projects');
-  await expect(summary).toContainText('02Base documents');
+  await expect(page.getByRole('heading',{level:1})).toContainText('Welcome back');
+  await expect(page.getByText('1 of 3 done').or(page.getByText('2 of 3 done')).or(page.getByText('3 of 3 done'))).toBeVisible();
   await page.locator('main').getByRole('link').filter({hasText:title}).filter({hasText:'Resume'}).click();
   await expect(page).toHaveURL(new RegExp(`/resumes/${resumeId}$`));
   await expect(page.getByLabel('Title',{exact:true})).toHaveValue(title);
@@ -44,7 +41,7 @@ test('long content stays within phone, tablet and desktop layouts',async({page})
       await page.waitForLoadState('networkidle');
       const overflow=await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth);
       expect(overflow,`${width}px ${path} horizontal overflow`).toBeLessThanOrEqual(1);
-      await expect(page.getByRole('navigation',{name:'Main navigation'}).getByRole('link')).toHaveCount(8);
+      await expect(page.getByRole('navigation',{name:'Main navigation'}).getByRole('link')).toHaveCount(width<768?9:8); // Settings joins the bottom bar on phones
     }
   }
 });

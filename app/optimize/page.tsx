@@ -35,37 +35,33 @@ export default function OptimizeHubPage() {
     <div className="flex flex-col gap-6">
       <PageHeader
         eyebrow="When you apply"
-        title="Optimize for a job"
+        title="Tailor for a job"
         description={
           <>
-            Nothing here replaces your base files — run it once per application.
-            Templates live in{" "}
+            Paste a job posting and pick what to write. Your originals in{" "}
             <Link
               href="/documents"
               className="font-medium text-accent underline underline-offset-2"
             >
               Documents
-            </Link>
-            .
+            </Link>{" "}
+            never change.
           </>
         }
       />
 
       <div className="grid gap-4 lg:grid-cols-3">
-        {targets.map(({ href, icon: Icon, kicker, title, body, steps }) => (
+        {targets.map(({ href, icon: Icon, title, body, steps }) => (
           <Link
             key={href}
             href={href}
-            className="group flex flex-col rounded-md border border-border bg-surface p-5 transition-colors hover:border-accent hover:bg-surface-raised"
+            className="group flex flex-col rounded-lg border border-border bg-surface p-5 transition-colors hover:border-border-hover hover:bg-surface-raised"
           >
-            <div className="flex items-center gap-2">
-              <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-accent-light text-accent-dark">
-                <Icon size={15} />
-              </span>
-              <span className="eyebrow">{kicker}</span>
-            </div>
+            <span className="flex h-8 w-8 items-center justify-center rounded-md border border-border bg-surface-sunken text-muted transition-colors group-hover:text-accent">
+              <Icon size={15} />
+            </span>
 
-            <div className="mt-4 flex items-center gap-1.5 text-base font-semibold transition-colors group-hover:text-accent">
+            <div className="mt-4 flex items-center gap-1.5 text-[15px] font-semibold">
               {title}
               <ArrowRight
                 size={14}

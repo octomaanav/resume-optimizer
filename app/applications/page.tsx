@@ -7,7 +7,7 @@ import { Briefcase, Plus } from "lucide-react";
 import { formatListTimestamp } from "../lib/format-date";
 import type { ApplicationDoc, ApplicationStatus } from "../lib/document-schemas";
 import { useHydratedApplications } from "../lib/use-hydrated-storage";
-import { Badge, EmptyState, PageHeader, SegmentedControl, buttonPrimary } from "../components/ui";
+import { Badge, EmptyState, PageHeader, SegmentedControl, buttonPrimary, buttonSecondary } from "../components/ui";
 
 const STATUS_LABELS: Record<ApplicationStatus, string> = {
   saved: "Saved",
@@ -105,7 +105,7 @@ export default function ApplicationsPage() {
         description="Every job you're tracking, from saved to offer. The Chrome extension logs entries here automatically when it autofills a real application."
         actions={
           <>
-          <Link href="/jobs" className={buttonPrimary}>Find jobs</Link>
+          <Link href="/jobs" className={buttonSecondary}>Find jobs</Link>
           <Link href="/applications/new" className={buttonPrimary}>
             <Plus size={14} />
             New application

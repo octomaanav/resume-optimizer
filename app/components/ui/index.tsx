@@ -12,21 +12,20 @@ import { handleRadioKeyDown } from "../../lib/radio-keyboard";
 /* ── Page header ───────────────────────────────────────────────────────── */
 
 export function PageHeader({
-  eyebrow,
   title,
   description,
   actions,
 }: {
+  /** Ignored: the sidebar already says where you are. */
   eyebrow?: string;
   title: React.ReactNode;
   description?: React.ReactNode;
   actions?: React.ReactNode;
 }) {
   return (
-    <div className="flex flex-wrap items-end justify-between gap-4 border-b border-border pb-6">
+    <div className="flex flex-wrap items-end justify-between gap-4 pb-6">
       <div className="min-w-0 max-w-2xl">
-        {eyebrow && <div className="eyebrow mb-2">{eyebrow}</div>}
-        <h1 className="text-2xl sm:text-[1.75rem]">{title}</h1>
+        <h1 className="text-2xl">{title}</h1>
         {description && (
           <p className="mt-2 text-sm leading-relaxed text-muted">
             {description}
@@ -74,7 +73,7 @@ export function Tile({
 
   return (
     <section
-      className={`col-span-6 flex flex-col overflow-hidden rounded-md border border-border bg-surface transition-colors ${spanClass} ${className}`}
+      className={`col-span-6 flex flex-col overflow-hidden rounded-lg border border-border bg-surface transition-colors ${spanClass} ${className}`}
     >
       {(title || description) && (
         <div className={padded ? "p-5 pb-0" : "px-5 pt-5"}>
@@ -140,8 +139,8 @@ export function ChoiceCard({
       className={[
         "flex w-full items-start gap-3 rounded-md border p-3 text-left transition-colors",
         selected
-          ? "border-accent bg-accent-light"
-          : "border-border bg-surface-raised hover:border-border-hover hover:bg-surface-sunken",
+          ? "border-accent bg-accent-light ring-1 ring-accent/40"
+          : "border-border bg-surface hover:border-border-hover hover:bg-surface-raised",
       ].join(" ")}
     >
       {icon && (
@@ -209,13 +208,13 @@ export const inputMonoClass =
 /* ── Buttons ───────────────────────────────────────────────────────────── */
 
 export const buttonPrimary =
-  "inline-flex shrink-0 items-center justify-center gap-1.5 rounded-md bg-accent px-3.5 py-2 text-sm font-medium text-on-accent transition-colors hover:bg-accent-hover disabled:opacity-60";
+  "inline-flex h-8 shrink-0 items-center justify-center gap-1.5 rounded-md bg-accent px-3 text-[13px] font-medium text-on-accent shadow-[inset_0_1px_0_rgb(255_255_255/0.12),0_1px_2px_rgb(0_0_0/0.2)] transition-colors hover:bg-accent-hover disabled:opacity-60";
 
 export const buttonSecondary =
-  "inline-flex shrink-0 items-center justify-center gap-1.5 rounded-md border border-border bg-surface-raised px-3.5 py-2 text-sm font-medium text-foreground transition-colors hover:border-border-hover hover:bg-surface-sunken disabled:opacity-60";
+  "inline-flex h-8 shrink-0 items-center justify-center gap-1.5 rounded-md border border-border bg-surface-raised px-3 text-[13px] font-medium text-foreground shadow-[0_1px_2px_rgb(0_0_0/0.05)] transition-colors hover:border-border-hover hover:bg-surface-sunken disabled:opacity-60";
 
 export const buttonGhost =
-  "inline-flex shrink-0 items-center justify-center gap-1.5 rounded-md border border-border bg-surface-raised px-3.5 py-2 text-sm font-medium transition-colors hover:border-border-hover hover:bg-surface-sunken";
+  "inline-flex h-8 shrink-0 items-center justify-center gap-1.5 rounded-md border border-border bg-surface-raised px-3 text-[13px] font-medium transition-colors hover:border-border-hover hover:bg-surface-sunken";
 
 export const buttonSubtle =
   "inline-flex shrink-0 items-center justify-center gap-1.5 rounded-md px-2.5 py-1.5 text-xs font-medium text-muted transition-colors hover:bg-surface-sunken hover:text-foreground";
