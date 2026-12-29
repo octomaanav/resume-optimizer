@@ -62,6 +62,12 @@ export const ProfileSchema = z.object({
     )
     .default([]),
   summary: z.string().trim().optional().default(""),
+  /**
+   * Optional Achievements section (awards, hackathon wins). One line per
+   * printed line; "**bold**" prints bold and " | " separates items on a line.
+   * Blank: no section.
+   */
+  achievements: z.string().trim().max(2000).optional().default(""),
   /** Legacy flat list; ignored for display/LaTeX when skillCategories is non-empty. */
   skills: z.array(z.string().trim()).default([]),
   /** Labeled groups (e.g. Technical skills, Soft skills). */

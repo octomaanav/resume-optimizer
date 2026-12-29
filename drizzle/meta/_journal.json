@@ -15,6 +15,13 @@
       "when": 1798412992668,
       "tag": "0001_noisy_kree",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1798511328056,
+      "tag": "0002_awesome_justin_hammer",
+      "breakpoints": true
     }
   ]
 }

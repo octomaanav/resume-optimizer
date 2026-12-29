@@ -227,10 +227,12 @@ async function saveDeviceWrites(owner, writes) {
               if (!snapshot) { tx.abort(); return; }
               if (changes.profile) snapshot.profile = changes.profile;
               for (const key of ["resumes", "coverLetters", "applicationAnswerDocs"]) if (Array.isArray(changes[key])) snapshot.workspace[key] = changes[key];
-              // The two notes are the only settings a tool may change.
+              // The two notes and the writing prompts are the only settings a tool may change.
               for (const key of ["skillsMd", "personalContext"]) {
                 if (typeof changes.notes?.[key] === "string") snapshot.workspace.settings = { ...snapshot.workspace.settings, [key]: changes.notes[key] };
               }
+              const prompts = changes.notes?.aiPrompts;
+              if (prompts && typeof prompts === "object" && !Array.isArray(prompts)) snapshot.workspace.settings = { ...snapshot.workspace.settings, aiPrompts: prompts };
               store.put(snapshot, expectedOwner);
             };
             tx.oncomplete = resolve;

@@ -35,6 +35,8 @@ export function renderSelectedResumeMarkdown(
   }
   const skills = profileSkillDisplayRows(profile);
   if (skills.length) lines.push("", "## Skills", ...skills.map(row => `${row.label ? `${row.label}: ` : ""}${row.line}`));
+  const achievements = (profile.achievements ?? "").split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+  if (achievements.length) lines.push("", "## Achievements", ...achievements);
   if (profile.education.length) {
     lines.push("", "## Education");
     for (const entry of profile.education) {

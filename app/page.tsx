@@ -1,7 +1,8 @@
 "use client";
 
 import Link from "next/link";
-import { ArrowRight, ArrowUpRight, Check, FileText, Mail, MessageSquareText, Plus } from "lucide-react";
+import { ArrowRight, ArrowUpRight, Check, FileText, Mail, MessageSquareText, Plus, Puzzle } from "lucide-react";
+import { CHROME_EXTENSION_URL } from "./lib/constants";
 import { useWorkspace } from "./lib/workspace-context";
 import { buttonPrimary, buttonSecondary } from "./components/ui";
 import { formatListTimestamp } from "./lib/format-date";
@@ -56,6 +57,12 @@ export default function Home() {
           <p className="eyebrow mb-3">The foundation</p><h2 id="foundation-title" className="text-lg font-medium">Good applications start<br className="hidden sm:block" /> with your actual work.</h2>
           <p className="mt-3 text-xs leading-relaxed text-muted">Build a complete profile, then choose what each application needs.</p>
           {tasks.map((task, index) => <Link href={task.href} key={task.href} className="workbench-task"><span className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-full border text-[10px] font-mono ${ready && task.complete ? "border-accent text-accent bg-accent-light" : "border-border text-muted"}`}>{ready && task.complete ? <Check size={12} /> : index + 1}</span><span><span className="block text-xs font-medium">{task.title}</span><span className="block mt-1 text-xs leading-relaxed text-muted">{task.detail}</span></span></Link>)}
+        </section>
+        <section className="workbench-panel mt-4" aria-labelledby="extension-title">
+          <p className="eyebrow mb-3">Chrome extension</p>
+          <h2 id="extension-title" className="text-sm font-medium">Apply from any job page.</h2>
+          <p className="mt-2 mb-4 text-xs leading-relaxed text-muted">Autofill applications from your profile, tailor your résumé to the posting and attach it, all from a sidebar next to the form.</p>
+          <a href={CHROME_EXTENSION_URL} target="_blank" rel="noopener noreferrer" className={buttonSecondary}><Puzzle size={14} />Add to Chrome <ArrowUpRight size={14} /></a>
         </section>
         <p className="mt-4 px-1 text-xs leading-relaxed text-muted">Your profile is the source. Base documents are reusable. Every tailored application is its own draft.</p>
       </div>

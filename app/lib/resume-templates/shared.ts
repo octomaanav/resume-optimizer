@@ -6,6 +6,7 @@
  * logic lives here rather than being re-derived per template.
  */
 import {
+  achievementLines,
   joinNonEmpty,
   latexBullet,
   latexEscape,
@@ -19,7 +20,7 @@ import {
 } from "../resume-filter";
 import { experienceSortKey, projectSortKey } from "../sort-profile";
 
-export { joinNonEmpty, latexBullet, latexEscape, normalizeUrl };
+export { achievementLines, joinNonEmpty, latexBullet, latexEscape, normalizeUrl };
 
 export type ResumeRenderArgs = {
   profile: Profile;

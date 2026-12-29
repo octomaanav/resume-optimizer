@@ -3,6 +3,7 @@
  * more content than fits a roomier layout. Still one column and ATS-parsable.
  */
 import {
+  achievementLines,
   ATS_UNICODE_PREAMBLE,
   hrefTex,
   joinNonEmpty,
@@ -125,6 +126,13 @@ export function renderCompactResumeTex(args: ResumeRenderArgs): string {
     for (const row of r.skillRows) {
       p(String.raw`\textbf{${latexEscape(row.label)}:} ${latexEscape(row.line)} \\`);
     }
+    p();
+  }
+
+  const achievements = achievementLines(r.profile);
+  if (achievements.length) {
+    p(String.raw`\section{Achievements}`);
+    p(String.raw`{\small ${achievements.join(String.raw` \\ `)}}`);
     p();
   }
 

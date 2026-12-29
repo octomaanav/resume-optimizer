@@ -128,7 +128,7 @@ test("OAuth: registration, consent, PKCE, single-use codes, rotation, disconnect
     expect(html).toContain("E2E Client");
     const consent = consentFrom(html);
     expect(consent).not.toBe("");
-    return api.post("/api/oauth/authorize", { headers: { origin }, form: { consent: tamper ? consent.replace(/.$/, "A") : consent, decision }, maxRedirects: 0 });
+    return api.post("/api/oauth/authorize", { headers: { origin }, form: { consent: tamper ? consent.slice(0, -1) + (consent.endsWith("A") ? "B" : "A") : consent, decision }, maxRedirects: 0 });
   };
 
   expect((await approve("allow", "https://evil.example")).status()).toBe(403);
@@ -194,4 +194,40 @@ test("notes and job search on the extension's endpoint", async () => {
   const bad = await post("find_jobs", { boards: ["not a board!", "ftp://x"] });
   expect(bad.result.isError).toBe(true);
   expect(bad.result.content[0].text).toContain("look like a job board");
+});
+
+test("an AI app can read and change the writing prompts and skills, and nothing else in Settings", async () => {
+  test.skip(!cloud, "needs cloud workspaces");
+  const before = data(await call("get_prompts", { task: "resume" }));
+  expect(before.tasks).toHaveLength(1);
+  expect(before.tasks[0]).toMatchObject({ task: "resume", usingBuiltIn: true, customPrompt: "", skill: "" });
+  expect(before.tasks[0].builtInInstructions.length).toBeGreaterThan(100);
+
+  const saved = data(await call("update_prompt", { task: "resume", field: "skill", text: "Lead with the result. No 'leveraged'." }));
+  expect(saved).toMatchObject({ ok: true, usingBuiltIn: true, hasSkill: true });
+  await call("update_prompt", { task: "answer", field: "prompt", text: "Write like a person, in first person." });
+  const all = data(await call("get_prompts"));
+  expect(all.tasks.map((t: { task: string }) => t.task)).toEqual(["resume", "coverLetter", "answer", "bullet"]);
+  expect(all.tasks.find((t: { task: string }) => t.task === "answer")).toMatchObject({ customPrompt: "Write like a person, in first person.", usingBuiltIn: false });
+
+  // Saved to the account's settings, which the app and extension use.
+  const settings = (await (await api.get("/api/database/workspace/me")).json()).workspace.settings;
+  expect(settings.aiPrompts.resume).toEqual({ prompt: "", skill: "Lead with the result. No 'leveraged'." });
+
+  // Empty text goes back to the built-in prompt; a task with nothing left is removed.
+  await call("update_prompt", { task: "answer", field: "prompt", text: "" });
+  expect((await (await api.get("/api/database/workspace/me")).json()).workspace.settings.aiPrompts.answer).toBeUndefined();
+
+  // Other settings and unknown tasks are refused by the input schema.
+  expect((await call("update_prompt", { task: "aiProvider", field: "prompt", text: "x" })).isError).toBe(true);
+});
+
+test("prompt changes from the browser workspace come back as writes", async () => {
+  const res = await (await api.post("/api/mcp/extension", {
+    headers: { "x-tailr-extension": "1" },
+    data: { name: "update_prompt", args: { task: "coverLetter", field: "skill", text: "Short paragraphs." },
+      snapshot: { profile: { name: "Device Person" }, workspace: { settings: { groqApiKey: "secret", aiPrompts: { resume: { prompt: "", skill: "Kept." } } } } } },
+  })).json();
+  expect(res.result.isError).toBeFalsy();
+  expect(res.writes).toEqual({ notes: { aiPrompts: { resume: { prompt: "", skill: "Kept." }, coverLetter: { prompt: "", skill: "Short paragraphs." } } } });
 });

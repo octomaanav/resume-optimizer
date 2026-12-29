@@ -177,7 +177,13 @@ Next.js 16 App Router application (React 19, Tailwind CSS v4) for creating and A
   and the "Upload PDF" tab beside Preview/Customize/LaTeX in the editor
   (`uploaded-resume.tsx`). While `active` (`activeUpload()`), Preview, Download
   and `/api/extension/resume-pdf` use the file as-is; switching to "built"
-  keeps the upload but builds from the profile again.
+  keeps the upload but builds from the profile again. A file can't be
+  rewritten, so `WorkspaceProvider` reads each active upload once
+  (`readUploadWording()`, pdf.js via `unpdf`) and `wordingFromResumeText()` in
+  `resume-text-import.ts` stores the PDF's wording per profile entry in
+  `uploadedPdf.wording`; `resumeOverridesFor()` puts it on top of the résumé's
+  overrides, so tailoring (app, sidebar `tailoringBase()`, MCP) starts from the
+  upload's text, not older profile bullets.
 - Per-resume overrides (`ResumeOverrides` in `document-schemas.ts`) allow customizing text for a specific resume without editing the global profile.
 - Subset selection: resumes can include only specific experience/project entries from the profile (`subsetEnabled` + ID lists).
 - PDF compilation via `node-latex-compiler` at `/api/latex/pdf`.
@@ -252,8 +258,11 @@ Next.js 16 App Router application (React 19, Tailwind CSS v4) for creating and A
   `read`/`write`/`ai`, zod input, `run`). Add a tool there and both entry
   points get it. Tools read and write through a `DataSource`
   (`app/lib/mcp/data-source.ts`): the cloud rows, or a browser snapshot whose
-  changes come back as `writes`. Settings (and API keys) are never changed or
-  returned over MCP.
+  changes come back as `writes`. API keys and provider settings are never
+  changed or returned over MCP; the only settings tools touch are the notes
+  (`get_notes` / `update_notes`) and the per-task prompts and skills
+  (`get_prompts` / `update_prompt`, `settings.aiPrompts`), all through
+  `DataSource.writeNotes`.
 - Remote server: `app/api/mcp/route.ts` (stateless Streamable HTTP, bearer
   auth). Tokens: `app/lib/mcp/tokens.ts`, `api_tokens` table, SHA-256 hashes
   only. OAuth 2.1 for MCP clients: `app/lib/mcp/oauth.ts` (discovery via

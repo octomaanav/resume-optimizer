@@ -821,6 +821,16 @@ async function generateText(req: Request, input: GenerateInput, prompt: string):
  * (x-ai-provider, x-ai-api-key, …) and the JSON body. Used by the generate
  * route and by the MCP tools.
  */
+/** The profile with "**" emphasis markers removed from bullets, details and achievements. */
+function withoutBoldMarkers<T>(profile: T): T {
+  const strip = (v: unknown): unknown =>
+    typeof v === "string" ? v.replace(/\*\*(.+?)\*\*/g, "$1")
+      : Array.isArray(v) ? v.map(strip)
+      : v && typeof v === "object" ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, strip(x)]))
+      : v;
+  return strip(profile) as T;
+}
+
 export async function generateForUser(req: Request, userId: string) {
   // Server-side provider keys are shared by every account; cap how fast one account spends them.
   const wait = rateLimit(`ai:${userId}`, AI_GENERATE_RATE_LIMIT);
@@ -844,6 +854,9 @@ export async function generateForUser(req: Request, userId: string) {
     const merged = mergeProfileForResume(ProfileSchema.parse(input.profile), { overrides: input.baseResumeOverrides } as ResumeDoc);
     input.profile = merged as unknown as typeof input.profile;
   }
+  // "**bold**" is résumé formatting; résumé rewrites keep it (the PDF prints it
+  // bold), but letters and answers are plain text, so the model never sees it.
+  if (input.kind !== "resume") input.profile = withoutBoldMarkers(input.profile);
 
   // Choosing entries is ranking, which code does reliably; the model only
   // rewrites what was chosen. Asking a small model to do both in one call made

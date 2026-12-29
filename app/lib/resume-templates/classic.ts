@@ -3,6 +3,7 @@
  * traditional look that reads well for academic, research and finance roles.
  */
 import {
+  achievementLines,
   ATS_UNICODE_PREAMBLE,
   hrefTex,
   joinNonEmpty,
@@ -126,6 +127,13 @@ export function renderClassicResumeTex(args: ResumeRenderArgs): string {
     for (const row of r.skillRows) {
       p(String.raw`\textbf{${latexEscape(row.label)}:} ${latexEscape(row.line)} \\[2pt]`);
     }
+    p();
+  }
+
+  const achievements = achievementLines(r.profile);
+  if (achievements.length) {
+    p(String.raw`\section{Achievements}`);
+    p(String.raw`${achievements.join(String.raw` \\[2pt] `)}`);
     p();
   }
 

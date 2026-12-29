@@ -7,21 +7,29 @@
  *   extension, which saves them to the browser (see chrome-extension/mcp-bridge.js).
  */
 import { cloudWorkspacesEnabled, loadCloudProfile, loadCloudWorkspace, patchCloudWorkspace, saveCloudProfile } from "@/app/lib/database/cloud-workspace";
-import { defaultWorkspacePayload, WorkspacePayloadSchema, type WorkspacePatch, type WorkspacePayload } from "@/app/lib/document-schemas";
+import { AiPromptsSchema, defaultWorkspacePayload, WorkspacePayloadSchema, type WorkspacePatch, type WorkspacePayload } from "@/app/lib/document-schemas";
+import type { AiPrompts } from "@/app/lib/ai-prompts";
 import { ProfileSchema, type Profile } from "@/app/lib/profile-model";
 import { withoutApiKeys } from "@/app/lib/storage-policy";
 
 export type Snapshot = { profile: Profile; workspace: WorkspacePayload };
-/** The document lists a tool may change. Settings are never changed over MCP, except the two notes below. */
+/** The document lists a tool may change. Settings are never changed over MCP, except the notes below. */
 export type DocsPatch = Pick<WorkspacePatch, "resumes" | "coverLetters" | "applicationAnswerDocs">;
-/** The user's free-text notes (Settings → Skills notes / Personal context). The only settings MCP may change. */
-export type Notes = { skillsMd: string; personalContext: string };
+/**
+ * The settings MCP may change: the two free-text notes (Settings → Skills notes /
+ * Personal context) and the writing prompts and skills (Settings → Prompts &
+ * skills). Never provider choice or API keys.
+ */
+export type Notes = { skillsMd: string; personalContext: string; aiPrompts: AiPrompts };
 export type DeviceWrites = DocsPatch & { profile?: Profile; notes?: Partial<Notes> };
 
-const notesOf = (ws: WorkspacePayload): Notes => ({ skillsMd: ws.settings.skillsMd ?? "", personalContext: ws.settings.personalContext ?? "" });
+const notesOf = (ws: WorkspacePayload): Notes => ({
+  skillsMd: ws.settings.skillsMd ?? "", personalContext: ws.settings.personalContext ?? "", aiPrompts: ws.settings.aiPrompts ?? {},
+});
 const onlyNotes = (patch: Partial<Notes>): Partial<Notes> => ({
   ...(typeof patch.skillsMd === "string" ? { skillsMd: patch.skillsMd } : {}),
   ...(typeof patch.personalContext === "string" ? { personalContext: patch.personalContext } : {}),
+  ...(patch.aiPrompts && typeof patch.aiPrompts === "object" ? { aiPrompts: AiPromptsSchema.parse(patch.aiPrompts) } : {}),
 });
 
 export interface DataSource {

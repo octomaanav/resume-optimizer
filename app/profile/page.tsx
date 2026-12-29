@@ -504,6 +504,19 @@ export default function ProfilePage() {
                 placeholder="2-3 lines on what you do best…"
               />
             </Field>
+            <Field label="Achievements (optional)">
+              <Textarea
+                value={profile.achievements ?? ""}
+                onChange={(e) =>
+                  setProfile({ ...profile, achievements: e.target.value })
+                }
+                rows={3}
+                placeholder={"**1st Place**, HackDuke | **Best Use of AI**, HackIllinois\nDean's List (7 semesters)"}
+              />
+              <p className="mt-1 text-xs text-muted">
+                Leave blank for no Achievements section. Each line prints as a line; wrap words in **double asterisks** to bold them, and put &quot; | &quot; between items.
+              </p>
+            </Field>
           </div>
         </div>
       </div>

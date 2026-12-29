@@ -24,6 +24,7 @@ export const ResumeProfileHeaderOverrideSchema = z.object({
   phone: z.string().optional(),
   location: z.string().optional(),
   summary: z.string().optional(),
+  achievements: z.string().optional(),
   skills: z.array(z.string()).optional(),
   skillCategories: z.array(SkillCategorySchema).optional(),
 });
@@ -126,6 +127,14 @@ export const ResumeDocSchema = z.object({
     uploadedAt: z.number(),
     /** Off: the upload is kept but this résumé is built from the profile again. */
     active: z.boolean().default(true),
+    /**
+     * The PDF's own wording for the profile entries it contains (read by
+     * `readUploadWording()`), so tailoring starts from the upload, not from
+     * older profile text. Applied only while the upload is active.
+     */
+    wording: ResumeOverridesSchema.optional(),
+    /** `profileEntryKey()` of the profile `wording` was read against; read again when it changes. */
+    wordingFor: z.string().max(40).optional(),
   }).optional(),
   defaults: z
     .object({

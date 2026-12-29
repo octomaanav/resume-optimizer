@@ -1579,13 +1579,32 @@ const tailorLabel = () => (state.lastResumeOptimize ? "Tailor again" : "Tailor r
 
 /**
  * What tailoring starts from: the primary résumé's template and its own edits
- * (Customize tab). Its uploaded PDF, if any, isn't sent: a file can't be
- * rewritten, so tailoring builds from the profile in that résumé's style.
+ * (Customize tab). A file can't be rewritten, so an uploaded PDF isn't sent;
+ * the app reads the PDF's wording for each profile entry when it's uploaded
+ * (`uploadedPdf.wording`) and that goes on top, so tailoring starts from what
+ * the PDF says. Mirrors resumeOverridesFor() in app/lib/resume-upload.ts.
  */
 function tailoringBase() {
   const doc = primaryResume();
   if (!doc) return null;
-  return { template: doc.template || "jake", overrides: doc.overrides || undefined };
+  const upload = doc.uploadedPdf && doc.uploadedPdf.active !== false ? doc.uploadedPdf : null;
+  const wording = upload?.wording;
+  if (!wording) return { template: doc.template || "jake", overrides: doc.overrides || undefined };
+  const own = doc.overrides || {};
+  const merge = (a = {}, b = {}) => {
+    const out = { ...a };
+    for (const [id, entry] of Object.entries(b)) out[id] = { ...(a[id] || {}), ...entry };
+    return out;
+  };
+  return {
+    template: doc.template || "jake",
+    overrides: {
+      profileHeader: wording.profileHeader ? { ...own.profileHeader, ...wording.profileHeader } : own.profileHeader,
+      experience: merge(own.experience, wording.experience),
+      projects: merge(own.projects, wording.projects),
+      education: merge(own.education, wording.education),
+    },
+  };
 }
 
 async function handleTailorResume() {

@@ -3,6 +3,7 @@
  * headings underlined in the accent colour. Single column and ATS-parsable.
  */
 import {
+  achievementLines,
   ATS_UNICODE_PREAMBLE,
   hrefTex,
   joinNonEmpty,
@@ -140,6 +141,13 @@ export function renderModernResumeTex(args: ResumeRenderArgs): string {
         )} \\[2pt]`,
       );
     }
+    p();
+  }
+
+  const achievements = achievementLines(r.profile);
+  if (achievements.length) {
+    p(String.raw`\section{Achievements}`);
+    p(String.raw`${achievements.join(String.raw` \\[2pt] `)}`);
     p();
   }
 

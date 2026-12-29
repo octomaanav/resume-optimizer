@@ -100,6 +100,7 @@ export const profiles = pgTable("profiles", {
   phone: text("phone").notNull().default(""),
   location: text("location").notNull().default(""),
   summary: text("summary").notNull().default(""),
+  achievements: text("achievements").notNull().default(""),
   links: jsonb("links").notNull().default([]),
   skills: jsonb("skills").notNull().default([]),
   skillCategories: jsonb("skill_categories").notNull().default([]),

@@ -4,7 +4,9 @@
  * to hand the stored bytes back.
  */
 import { MAX_RESUME_UPLOAD_BYTES } from "./constants";
-import type { ResumeDoc } from "./document-schemas";
+import { emptyResumeOverrides, type ResumeDoc, type ResumeOverrides } from "./document-schemas";
+import type { Profile } from "./profile-model";
+import { profileEntryKey, wordingFromResumeText } from "./resume-text-import";
 
 export type UploadedResumePdf = NonNullable<ResumeDoc["uploadedPdf"]>;
 
@@ -44,4 +46,59 @@ export function titleFromFilename(filename: string): string {
 /** The uploaded PDF this résumé currently uses, if any (an inactive upload is only kept). */
 export function activeUpload(doc: Pick<ResumeDoc, "uploadedPdf"> | null | undefined): UploadedResumePdf | null {
   return doc?.uploadedPdf && doc.uploadedPdf.active !== false ? doc.uploadedPdf : null;
+}
+
+/** The PDF's text, line by line (pdf.js, loaded only when needed). */
+export async function uploadedPdfText(upload: UploadedResumePdf): Promise<string> {
+  const { getDocumentProxy } = await import("unpdf");
+  const pdf = await getDocumentProxy(uploadedPdfBytes(upload));
+  let text = "";
+  for (let n = 1; n <= pdf.numPages; n++) {
+    const { items } = await (await pdf.getPage(n)).getTextContent();
+    for (const item of items) if ("str" in item) text += item.str + (item.hasEOL ? "\n" : "");
+    text += "\n";
+  }
+  return text;
+}
+
+/**
+ * Reads what an uploaded PDF says about each profile entry, for tailoring.
+ * A PDF with no readable text (a scan) gives empty wording, so tailoring falls
+ * back to the profile as before.
+ */
+export async function readUploadWording(upload: UploadedResumePdf, profile: Profile): Promise<UploadedResumePdf> {
+  let wording = emptyResumeOverrides();
+  try {
+    wording = wordingFromResumeText(profile, await uploadedPdfText(upload)).overrides;
+  } catch {
+    // Unreadable PDF: keep the profile's wording.
+  }
+  return { ...upload, wording, wordingFor: profileEntryKey(profile) };
+}
+
+/** True when this résumé's active upload hasn't been read against the current profile. */
+export function uploadNeedsReading(doc: ResumeDoc, profile: Profile): boolean {
+  const upload = activeUpload(doc);
+  return Boolean(upload && (profile.experience.length || profile.projects.length) && upload.wordingFor !== profileEntryKey(profile));
+}
+
+/**
+ * This résumé's own edits with its active upload's wording on top: what
+ * tailoring and its PDF start from. Mirrored in the extension's tailoringBase().
+ */
+export function resumeOverridesFor(doc: Pick<ResumeDoc, "overrides" | "uploadedPdf">): ResumeOverrides | undefined {
+  const wording = activeUpload(doc)?.wording;
+  if (!wording) return doc.overrides;
+  const own = doc.overrides ?? emptyResumeOverrides();
+  const merge = <T extends Record<string, object>>(a: T, b: T) => {
+    const out: Record<string, object> = { ...a };
+    for (const [id, entry] of Object.entries(b)) out[id] = { ...(a[id] ?? {}), ...entry };
+    return out as T;
+  };
+  return {
+    profileHeader: wording.profileHeader ? { ...own.profileHeader, ...wording.profileHeader } : own.profileHeader,
+    experience: merge(own.experience, wording.experience),
+    projects: merge(own.projects, wording.projects),
+    education: merge(own.education, wording.education),
+  };
 }

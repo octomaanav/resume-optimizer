@@ -6,14 +6,17 @@
  * env overrides on top of them — see app/lib/ai-config.ts.
  */
 
+/** The TailR extension's Chrome Web Store listing. */
+export const CHROME_EXTENSION_URL = "https://chromewebstore.google.com/detail/cloemoflhjpenfolneikiaifnoemjjgb";
+
 /** Where a local Ollama daemon listens unless configured otherwise. */
 export const DEFAULT_OLLAMA_BASE_URL = "http://127.0.0.1:11434";
 
 /** Model used when the user has not chosen one. */
 export const DEFAULT_OLLAMA_MODEL = "llama3.2";
 
-/** Bullets a tailored resume asks for per entry; the one-page fit trims from there. */
-export const TAILORED_BULLETS_PER_ENTRY = 3;
+/** Bullets a tailored resume asks for per entry (most people write 2-4); the one-page fit trims from there. */
+export const TAILORED_BULLETS_PER_ENTRY = 4;
 
 /** How many experiences and projects a tailored resume picks for a job. */
 export const TAILORED_EXPERIENCE_COUNT = 4;

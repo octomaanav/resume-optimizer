@@ -2812,7 +2812,9 @@ function findWorkExperienceSection() {
       }
     }
   }
-  console.warn("[RO] no Work Experience section found");
+  // Many forms (most Greenhouse and Lever pages) have no work history section,
+  // only a résumé upload, and autofill checks every page. Not an error.
+  console.log("[RO] no Work Experience section on this page");
   return null;
 }
 

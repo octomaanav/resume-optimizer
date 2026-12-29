@@ -33,6 +33,27 @@ const stem = (word: string) => word.length > 4 ? word.replace(/(?:ing|ed|es|s)$/
 const words = (text: string) => (text.normalize('NFKC').toLowerCase().match(/[a-z][a-z+#]{2,}/g) ?? [])
   .filter(word => !GENERIC.has(word)).map(stem);
 
+/** Headings of the part of a posting that lists what the candidate must have. */
+const REQUIRED_HEADING = new RegExp('^(?:(?:required|minimum|basic)\\s+)?(?:qualifications|requirements|skills)\\b|' +
+  "^(?:what you(?:'ll| will)? bring|what you(?:'ll| will)? need|what we(?:'re| are)? looking for|who you are|about you|you have|you bring|you are|must[- ]haves?|your background|your experience)\\b");
+
+/**
+ * Postings that ask for products shipped to real users ("ship", "launched",
+ * "user-facing", "real customers") value an entry that shows it: deployed,
+ * launched or in production, or used by a stated number of people.
+ */
+const ASKS_FOR_SHIPPING = /\b(?:ship(?:ped|ping)?|launch(?:ed|ing)?|user[- ]facing|real (?:users|customers)|in production|production[- ]grade|end[- ]to[- ]end)\b/i;
+const SHIPPED_EVIDENCE = [
+  /\b(?:deployed|launched|shipped|released|in production|production)\b/i,
+  /\b(?:serv(?:ing|ed|es)|used by|adopted by)\s+[\d,]+\+?\s*(?:k\s+)?(?:\w+\s+)?(?:users|students|customers|clients|participants|people|businesses|members|teams|merchants|developers)\b/i,
+  // "for 1,000+ users": only people who use a product, not "uptime for 300 students".
+  /\bfor\s+[\d,]+\+?\s*(?:k\s+)?(?:active\s+)?(?:users|customers|merchants|businesses)\b/i,
+];
+/** "Strong CS fundamentals" is shown by the subjects themselves, not the phrase. */
+const ASKS_FOR_FUNDAMENTALS = /\b(?:cs|computer science) fundamentals\b|\bdata structures\b|\balgorithms\b/i;
+const FUNDAMENTALS_EVIDENCE = /\b(?:data structures|algorithms?|operating systems|computer architecture|compilers|distributed systems|concurrency)\b/i;
+const shipsToUsers = (text: string) => SHIPPED_EVIDENCE.filter((re) => re.test(text)).length;
+
 type Entry = { id: string; bullets: string[]; tech?: string[]; title?: string; company?: string; name?: string };
 
 export type JdRanking = {
@@ -55,9 +76,8 @@ export type JdRanking = {
 export function rankEntriesForJd(profile: Pick<Profile, 'experience' | 'projects'>, jd: string,
   modelExperienceIds: string[] = [], modelProjectIds: string[] = [],
   counts = { experience: TAILORED_EXPERIENCE_COUNT, projects: TAILORED_PROJECT_COUNT }): JdRanking {
-  const requiredText = segmentJd(jd).filter(section =>
-    /^(?:(?:required|minimum|basic)\s+)?(?:qualifications|requirements|skills)\b/.test(section.heading)
-  ).map(section => section.body).join('\n');
+  const requiredText = segmentJd(jd).filter(section => REQUIRED_HEADING.test(section.heading))
+    .map(section => section.body).join('\n');
   const conciseTerms = requiredText.split('\n').flatMap(line => {
     const match = line.match(/^\s*[-*•]\s+(.+?)\s*$/);
     return match && match[1].length <= 40 && match[1].split(/\s+/).length <= 4 ? [match[1]] : [];
@@ -70,6 +90,8 @@ export function rankEntriesForJd(profile: Pick<Profile, 'experience' | 'projects
   const primary = extractJdKeywordsDeterministic(title).map(canonical);
 
   const jdText = relevantJdText(jd);
+  const wantsShipped = ASKS_FOR_SHIPPING.test(jdText);
+  const wantsFundamentals = ASKS_FOR_FUNDAMENTALS.test(jdText);
   const jdWords = new Map<string, number>();
   for (const word of words(jdText)) jdWords.set(word, (jdWords.get(word) ?? 0) + 1);
 
@@ -89,6 +111,8 @@ export function rankEntriesForJd(profile: Pick<Profile, 'experience' | 'projects
       .reduce((sum, word) => sum + idf.get(word)! * Math.min(jdWords.get(word)!, 3), 0);
     supportedTerms[entry.id] = [...new Set([...primary.filter(term => contains(evidence, term)), ...requiredHits, ...otherHits])];
     return { id: entry.id, order, requiredHits, otherHits, lexical,
+      shipped: wantsShipped ? shipsToUsers(evidence) : 0,
+      fundamentals: wantsFundamentals && FUNDAMENTALS_EVIDENCE.test(evidence) ? 1 : 0,
       primary: primary.filter(term => contains(evidence, term)).length };
   });
 
@@ -97,7 +121,7 @@ export function rankEntriesForJd(profile: Pick<Profile, 'experience' | 'projects
     const rank = (id: string, order: number) => modelIds.includes(id) ? modelIds.indexOf(id) : modelIds.length + order;
     const score = (entry: typeof candidates[number]) => entry.primary * 6 +
       entry.requiredHits.length * 4 + entry.requiredHits.filter(term => !covered.has(term)).length * 3 +
-      entry.otherHits.length * 1.5 + entry.lexical * 0.15;
+      entry.otherHits.length * 1.5 + entry.shipped * 2 + entry.fundamentals * 2 + entry.lexical * 0.15;
     // Nothing in the job matched anything: keep the model's (or recency) order.
     if (candidates.every(entry => score(entry) === 0)) {
       return [...candidates].sort((a, b) => rank(a.id, a.order) - rank(b.id, b.order)).slice(0, count).map(entry => entry.id);

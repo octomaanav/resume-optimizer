@@ -19,6 +19,7 @@ import { saveDatabaseProfile } from "@/app/lib/database-profiles-api";
 import { fetchDatabaseProfile } from "@/app/lib/database-profiles-api";
 import {
   defaultWorkspacePayload,
+  type ResumeDoc,
   type WorkspacePatch,
   type WorkspacePayload,
 } from "@/app/lib/document-schemas";
@@ -28,6 +29,8 @@ import {
   type Profile,
 } from "@/app/lib/profile-model";
 import { reconcileWorkspace, sameSnapshot } from "./workspace-reconcile";
+import { readUploadWording, uploadNeedsReading } from "./resume-upload";
+import { profileEntryKey } from "./resume-text-import";
 import { fetchWorkspaceMe, patchWorkspaceMe } from "@/app/lib/workspace-api";
 
 type WorkspaceContextValue = {
@@ -163,6 +166,29 @@ function OwnedWorkspace({ children, owner }: { children: ReactNode; owner: strin
     saveQueue.current = task;
     return task;
   }, [owner, storageMode]);
+
+  // An uploaded résumé PDF is read once against the profile, so tailoring (here,
+  // in the extension and over MCP) starts from what the PDF says. Read again
+  // after a new upload or when the profile's entries change.
+  const readingUploads = useRef(new Set<string>());
+  useEffect(() => {
+    if (!ready) return;
+    const pending = workspace.resumes.filter((d) => uploadNeedsReading(d, profile) &&
+      !readingUploads.current.has(`${d.id}:${d.uploadedPdf?.uploadedAt}:${profileEntryKey(profile)}`));
+    if (!pending.length) return;
+    for (const d of pending) readingUploads.current.add(`${d.id}:${d.uploadedPdf?.uploadedAt}:${profileEntryKey(profile)}`);
+    void (async () => {
+      const read = new Map<string, NonNullable<ResumeDoc["uploadedPdf"]>>();
+      for (const d of pending) if (d.uploadedPdf) read.set(d.id, await readUploadWording(d.uploadedPdf, profile));
+      // Apply to the latest saved list: the user may have edited résumés meanwhile.
+      const current = workspaceBaseline.current.resumes;
+      const resumes = current.map((d) => {
+        const upload = read.get(d.id);
+        return upload && d.uploadedPdf?.uploadedAt === upload.uploadedAt ? { ...d, uploadedPdf: { ...d.uploadedPdf, wording: upload.wording, wordingFor: upload.wordingFor } } : d;
+      });
+      if (resumes.some((d, i) => d !== current[i])) await patchWorkspace({ resumes }).catch(() => {});
+    })();
+  }, [ready, workspace.resumes, profile, patchWorkspace]);
 
   const saveProfileToCloud = useCallback(async (p: Profile) => {
     const parsed = migrateLegacyProfileSkills(ProfileSchema.parse(p));

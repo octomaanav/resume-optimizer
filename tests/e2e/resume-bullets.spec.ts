@@ -13,13 +13,13 @@ const entries = [
 test("a model that returns too few bullets doesn't delete the rest", () => {
   const out = { a: ["A1 rewritten"], b: ["B1", "extra"], c: [], unknown: ["x"] };
   restoreMissingBullets(entries, out);
-  expect(out).toEqual({ a: ["A1 rewritten", "a2", "a3"], b: ["B1"], c: ["c1", "c2", "c3"], unknown: [] });
+  expect(out).toEqual({ a: ["A1 rewritten", "a2", "a3"], b: ["B1"], c: ["c1", "c2", "c3", "c4"], unknown: [] });
 });
 
 test("the output format fixes the bullet count for each entry", () => {
   const schema = aiOutputJsonSchema({ kind: "resume", mode: "bullets", selectBest: true, profile: { experience: entries, projects: [] } });
   expect(schema).toMatchObject({ properties: { experienceBulletsById: { properties: {
-    a: { minItems: 3, maxItems: 3 }, b: { minItems: 1, maxItems: 1 }, c: { minItems: 3, maxItems: 3 },
+    a: { minItems: 3, maxItems: 3 }, b: { minItems: 1, maxItems: 1 }, c: { minItems: 4, maxItems: 4 },
   } } } });
 });
 
@@ -62,6 +62,36 @@ test("ranking prefers entries whose own text shows the job's skills", () => {
 test("ranking uses plain word overlap when the job lists no skills", () => {
   const jd = "Program Coordinator\n\nResponsibilities\n- Mentor students every week and run weekly sessions for students";
   expect(rankEntriesForJd(profile, jd, [], [], { experience: 1, projects: 1 }).experienceIds).toEqual(["ta"]);
+});
+
+test("a product posting with no tool list picks shipped work and CS fundamentals over support work", () => {
+  // Requirements under "What You Bring", no tools named: the signals are
+  // shipping to real users and CS fundamentals.
+  const jd = [
+    "Software Engineer", "", "What You'll Do:",
+    "Build and ship the user-facing product that businesses use to manage payments.",
+    "Own features end to end, from design conversations through shipping and iterating with real customers.",
+    "", "What You Bring:",
+    "Strong CS fundamentals plus a track record of building and shipping user-facing products end to end.",
+    "Strong problem-solving skills and the ability to communicate technical solutions clearly.",
+  ].join("\n");
+  const shipped = ProfileSchema.parse({
+    experience: [
+      { id: "ta", company: "University", title: "Teaching Assistant", start: "Jan 2024", end: "Present", bullets: [
+        "Mentored 50+ students weekly in data structures, algorithms, and Java." ] },
+      { id: "it", company: "University", title: "IT Consultant", start: "Jan 2024", end: "Present", bullets: [
+        "Improved system uptime for 300+ students by mitigating network threats on shared systems." ] },
+    ],
+    projects: [
+      { id: "queue", name: "Queue", tech: ["Next.js"], start: "2024", end: "Present", bullets: [
+        "Built and deployed an office-hours queue serving 200+ students weekly, cutting wait handling time by 50%." ] },
+      { id: "proxy", name: "Proxy", tech: ["Python"], start: "2025", bullets: [
+        "Reduced token usage by 86% with a memory system that scores context per request and routes it to smaller models." ] },
+    ],
+  });
+  const ranked = rankEntriesForJd(shipped, jd, [], [], { experience: 1, projects: 1 });
+  expect(ranked.experienceIds).toEqual(["ta"]);
+  expect(ranked.projectIds).toEqual(["queue"]);
 });
 
 test("honest rewrites toward the job survive the fact check", () => {
