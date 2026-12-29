@@ -7,7 +7,7 @@ export const metadata: Metadata = {
   description: "What the Tailr web app and Chrome extension store, where it lives, and who it is sent to.",
 };
 
-const UPDATED = "December 25, 2026";
+const UPDATED = "December 28, 2026";
 const REPO_ISSUES = "https://github.com/octomaanav/resume-optimizer/issues";
 
 function Section({ title, children }: { title: string; children: React.ReactNode }) {
@@ -37,9 +37,9 @@ export default function PrivacyPage() {
 
       <Section title="The short version">
         <ul>
-          <li>Your profile, résumés, cover letters and saved answers are stored in your own browser, not on our server.</li>
-          <li>Our server keeps only what your account needs: your name, email, and a password hash or the Google/GitHub account you sign in with.</li>
-          <li>AI features use your own API key for the provider you pick. Your key stays on your device and is sent only with the request it is needed for.</li>
+          <li>Your profile, résumés, cover letters and saved answers are saved to your account on our server, so they&apos;re the same on every device. They&apos;re used only to run Tailr for you.</li>
+          <li>To sign you in, it also keeps your name, email, and a password hash or the Google/GitHub account you sign in with.</li>
+          <li>AI features use your own API key for the provider you pick. Your key stays on your device, is never saved on our server, and is sent only with the request it is needed for.</li>
           <li>No ads, no analytics, no tracking, and nothing is sold or shared for marketing.</li>
         </ul>
       </Section>
@@ -57,9 +57,10 @@ export default function PrivacyPage() {
           last used, so it can check the token and you can revoke it. The token itself is never stored.
         </p>
         <p>
-          <strong>Nothing else, by default.</strong> On the hosted app your workspace (profile, documents,
-          settings and AI results) lives in your browser&apos;s storage on your device. Clearing site data or
-          switching browsers removes it, so export an encrypted backup from Settings if you want a copy.
+          <strong>Your workspace.</strong> Your profile, résumés, cover letters, saved answers, notes, settings
+          (other than API keys) and saved AI results are stored with your account, so the web app, the extension
+          and AI apps you connect all see the same data. Nobody else can read it, and it isn&apos;t used for
+          anything but running Tailr for you. You can download an encrypted backup from Settings → Your data.
         </p>
       </Section>
 
@@ -107,7 +108,7 @@ export default function PrivacyPage() {
           page in a tab, open job postings, fill a form and move through its steps, attach your PDFs, and read or
           change your profile, notes and saved answers. They can press an application&apos;s Submit button only if
           you turn on &quot;Let AI apps submit applications&quot; in the sidebar, up to the daily limit you set; each
-          application sent this way is listed there and kept only in this browser. Only
+          application sent this way is listed there, and that list is kept only in this browser. Only
           job pages (job boards, application forms, pages with a jobs or apply address) and sites you allow in the
           sidebar&apos;s Settings → AI apps are reachable this way; other tabs aren&apos;t shown to the AI app. The
           bridge talks to the extension through Chrome&apos;s native messaging, only on your computer; the
@@ -123,7 +124,7 @@ export default function PrivacyPage() {
 
       <Section title="Your choices">
         <ul>
-          <li>Delete documents and answers in the web app at any time, or clear the site&apos;s storage in your browser to remove everything stored there.</li>
+          <li>Delete documents and answers in the web app at any time. API keys are kept only in your browser; clearing the site&apos;s storage removes them.</li>
           <li>Remove the extension to delete everything it stored.</li>
           <li>Remove or change your AI key in Settings whenever you like.</li>
           <li>

@@ -120,7 +120,7 @@ export function McpSettings() {
           <div className="min-w-0 flex-1 basis-80">
             <p className="text-sm font-medium">Local bridge (desktop apps + your browser)</p>
             <p className="mt-1 text-xs leading-relaxed text-muted">
-              For Claude Desktop, Claude Code, Cursor and other apps on this computer. It works through the TailR Chrome extension, so it can use the data and API keys stored in this browser, read job pages and fill application forms (it never submits them). It needs Node.js 20 or newer. Run this in Terminal:
+              For Claude Desktop, Claude Code, Cursor and other apps on this computer. It works through the TailR Chrome extension, so it can use your TailR data and the API keys stored in this browser, find jobs, read job pages and fill application forms. It submits only if you turn that on in the extension. It needs Node.js 20 or newer. Run this in Terminal:
             </p>
             <div className="mt-3">
               {url ? (

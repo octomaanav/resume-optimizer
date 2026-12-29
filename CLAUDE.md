@@ -81,6 +81,15 @@ Next.js 16 App Router application (React 19, Tailwind CSS v4) for creating and A
 - Data persists to local Postgres through `/api/database/workspace/me` (the
   whole `WorkspacePayload` as JSONB columns) and `/api/database/profiles/me`,
   both using Drizzle.
+- Users don't pick where data lives: `storageModeFor()` in `storage-policy.ts`
+  puts signed-in users in the cloud workspace whenever the deployment allows it
+  (`NEXT_PUBLIC_CLOUD_WORKSPACES_ENABLED`, on unless `"false"`), else in
+  browser IndexedDB (`local-workspace.ts`). API keys always stay in IndexedDB.
+  A browser that still holds an old workspace has it moved into an empty
+  account once (`uploadSnapshot()` in `workspace-context.tsx`); if the account
+  already has data, Settings → Your data offers that copy (`browserCopy`).
+  The app writes `resume-storage-mode:<owner>` to localStorage only so the
+  extension knows where to read.
 - Guests (no session) get defaults — `WorkspaceProvider` falls back gracefully.
 - `app/lib/use-hydrated-storage.ts` provides React hooks
   (`useHydratedResumes`, `useHydratedCoverLetters`, `useWorkspaceOptimizations`,
@@ -250,8 +259,8 @@ Next.js 16 App Router application (React 19, Tailwind CSS v4) for creating and A
   only. OAuth 2.1 for MCP clients: `app/lib/mcp/oauth.ts` (discovery via
   `next.config.ts` rewrites, `/api/oauth/{register,token,revoke,authorize}`,
   `/oauth/authorize` sends real redirects (`app/oauth/authorize/route.ts`), consent page `app/oauth/consent/page.tsx`). Settings UI:
-  `app/components/mcp-settings.tsx`. With cloud workspaces off, data tools
-  return an explanation instead of data.
+  `app/components/mcp-settings.tsx`. With cloud workspaces turned off for the
+  deployment, data tools return an explanation instead of data.
 - Local bridge: `mcp-bridge/tailr-mcp.mjs` (MCP over stdio, a Native
   Messaging host, and `install`/`status`). It only carries messages to
   `chrome-extension/mcp-bridge.js`, which runs the browser tools (read page,

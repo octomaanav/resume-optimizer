@@ -9,6 +9,18 @@ export function emptyLocalSnapshot(): LocalSnapshot {
   return { version: 1, profile: ProfileSchema.parse({}), workspace: defaultWorkspacePayload() };
 }
 export function parseLocalSnapshot(value: unknown): LocalSnapshot { return SnapshotSchema.parse(value); }
+/** Anything the user saved: a profile or a document. Settings alone don't count. */
+export function hasSavedContent({ profile, workspace }: LocalSnapshot): boolean {
+  return Boolean(
+    profile.name.trim() || profile.experience.length || profile.projects.length || profile.education.length ||
+    workspace.resumes.length || workspace.coverLetters.length || workspace.applicationAnswerDocs.length,
+  );
+}
+/** An empty snapshot that keeps only this device's API keys. */
+export function keysOnlySnapshot(snapshot: LocalSnapshot): LocalSnapshot {
+  const empty = emptyLocalSnapshot();
+  return { ...empty, workspace: { ...empty.workspace, settings: { ...empty.workspace.settings, ...deviceKeySettings(snapshot.workspace.settings) } } };
+}
 
 function openDatabase(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {

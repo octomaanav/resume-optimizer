@@ -1,4 +1,4 @@
-import { test, expect, chromium, request, type BrowserContext, type Page, type Worker } from "@playwright/test";
+import { test, expect, chromium, request, type APIRequestContext, type BrowserContext, type Page, type Worker } from "@playwright/test";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { createHash } from "node:crypto";
@@ -6,14 +6,15 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-import { createCoverLetterDraft, createResumeDraft, defaultWorkspacePayload } from "../../app/lib/document-schemas";
+import { createCoverLetterDraft, createResumeDraft } from "../../app/lib/document-schemas";
 
 /*
  * The whole local path with nothing faked but the job site: an MCP client runs
  * mcp-bridge/tailr-mcp.mjs, which reaches the unpacked extension through a real
  * Native Messaging host; the extension reads a real browser workspace from the
  * running app (E2E_BASE_URL, default localhost:3000) and runs every app tool
- * at its /api/mcp/extension with a real session. Needs the app running.
+ * at its /api/mcp/extension with a real session, on the account's workspace
+ * (API keys from the browser). Needs the app running.
  */
 const baseURL = process.env.E2E_BASE_URL || "http://localhost:3000";
 const SITE = "http://localhost:3998";
@@ -52,9 +53,9 @@ const json = (r: unknown) => JSON.parse(text(r));
 let context: BrowserContext;
 let client: Client;
 let work: string;
-let owner = "";
 let appPage: Page;
 let worker: Worker;
+let api: APIRequestContext;
 const resumeDoc = createResumeDraft("Backend résumé");
 const letterDoc = { ...createCoverLetterDraft("Base letter"), templateMarkdown: "Dear Hiring Manager,\n\nI build backend services.\n\nSincerely,\nJordan Patel" };
 
@@ -64,16 +65,10 @@ async function call(name: string, args: Record<string, unknown> = {}) {
   return r;
 }
 
-async function browserWorkspace(page: Page) {
-  return page.evaluate(async (id) => {
-    const db: IDBDatabase = await new Promise((resolve, reject) => { const r = indexedDB.open("resume-optimizer-private", 1); r.onsuccess = () => resolve(r.result); r.onerror = () => reject(r.error); });
-    const snap = await new Promise<{ profile: { summary?: string }; workspace: { applicationAnswerDocs: { id: string; question: string; templateAnswer: string }[]; settings: Record<string, unknown> } }>((resolve) => {
-      const g = db.transaction("workspaces").objectStore("workspaces").get(id);
-      g.onsuccess = () => resolve(g.result);
-    });
-    db.close();
-    return snap;
-  }, owner);
+/** The account's saved workspace, as the server has it. */
+async function accountWorkspace() {
+  const [p, w] = await Promise.all([api.get("/api/database/profiles/me"), api.get("/api/database/workspace/me")]);
+  return { profile: (await p.json()).profile as { summary?: string }, workspace: (await w.json()).workspace as { applicationAnswerDocs: { id: string; question: string; templateAnswer: string }[]; settings: Record<string, unknown> } };
 }
 
 test.describe.configure({ mode: "serial" });
@@ -81,14 +76,12 @@ test.describe.configure({ mode: "serial" });
 test.beforeAll(async () => {
   test.setTimeout(120_000);
   // A real account on the running app.
-  const api = await request.newContext({ baseURL });
+  api = await request.newContext({ baseURL });
   const email = `mcp-full-${Date.now()}@example.com`;
   expect((await api.post("/api/auth/register", { data: { email, password: "AuditPassword123!", name: "Jordan Patel" } })).status()).toBe(201);
   const { csrfToken } = await (await api.get("/api/auth/csrf")).json();
   await api.post("/api/auth/callback/credentials", { form: { csrfToken, email, password: "AuditPassword123!" }, headers: { "X-Auth-Return-Redirect": "1" } });
-  owner = (await (await api.get("/api/auth/session")).json()).user.id;
   const cookies = (await api.storageState()).cookies;
-  await api.dispose();
 
   const extension = path.resolve("chrome-extension");
   const script = path.resolve("mcp-bridge/tailr-mcp.mjs");
@@ -116,26 +109,22 @@ test.beforeAll(async () => {
   worker = context.serviceWorkers()[0] || (await context.waitForEvent("serviceworker"));
   await worker.evaluate((appUrl) => (globalThis as any).chrome.storage.local.set({ appUrl }), baseURL); // eslint-disable-line @typescript-eslint/no-explicit-any
 
-  // The account keeps its data in this browser, as on the hosted app.
-  appPage = await context.newPage();
-  await appPage.addInitScript((id) => localStorage.setItem(`resume-storage-mode:${id}`, "local"), owner);
-  await appPage.goto(`${baseURL}/settings`);
+  // The account's workspace is on the server; the API key stays in this browser.
   const workspace = {
-    ...defaultWorkspacePayload(),
-    settings: { ...defaultWorkspacePayload().settings, primaryResumeId: resumeDoc.id, groqApiKey: "gsk_never_leaves_the_device" },
+    settings: { primaryResumeId: resumeDoc.id },
     resumes: [resumeDoc],
     coverLetters: [letterDoc],
     applicationAnswerDocs: [{ id: "aa_notice", title: "Notice", question: "What is your notice period?", templateAnswer: "Two weeks", source: "", createdAt: 1, updatedAt: 1 }],
   };
-  await appPage.evaluate(async ({ id, snapshot }) => {
-    const db: IDBDatabase = await new Promise((resolve) => {
-      const open = indexedDB.open("resume-optimizer-private", 1);
-      open.onupgradeneeded = () => open.result.createObjectStore("workspaces");
-      open.onsuccess = () => resolve(open.result);
-    });
-    await new Promise((resolve) => { const tx = db.transaction("workspaces", "readwrite"); tx.objectStore("workspaces").put(snapshot, id); tx.oncomplete = resolve; });
-    db.close();
-  }, { id: owner, snapshot: { version: 1, profile, workspace } });
+  expect((await api.put("/api/database/profiles/me", { data: { profile } })).status()).toBe(200);
+  expect((await api.put("/api/database/workspace/me", { data: workspace })).status()).toBe(200);
+  appPage = await context.newPage();
+  await appPage.goto(`${baseURL}/settings`);
+  await appPage.getByRole("radio", { name: /Groq/ }).click();
+  await appPage.getByLabel("Groq API key", { exact: true }).fill("gsk_never_leaves_the_device");
+  await appPage.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(appPage.getByText(/^Saved /)).toBeVisible();
+  expect(JSON.stringify(await accountWorkspace())).not.toContain("gsk_");
 
   await expect.poll(() => fs.existsSync(path.join(work, "b.sock")), { timeout: 15_000 }).toBe(true);
   client = new Client({ name: "mcp-fullstack-spec", version: "1" });
@@ -146,6 +135,7 @@ test.beforeAll(async () => {
 });
 
 test.afterAll(async () => {
+  await api?.dispose().catch(() => {});
   await client?.close().catch(() => {});
   await context?.close().catch(() => {});
   if (work) fs.rmSync(work, { recursive: true, force: true });
@@ -162,7 +152,7 @@ test("status and the full tool list come from the real app", async () => {
   }
 });
 
-test("read tools see the browser workspace, never the device keys", async () => {
+test("read tools see the account workspace, never the device keys", async () => {
   expect(json(await call("get_profile")).name).toBe("Jordan Patel");
   const docs = json(await call("list_documents"));
   expect(docs.resumes).toEqual([expect.objectContaining({ id: resumeDoc.id, title: "Backend résumé", isPrimary: true })]);
@@ -218,13 +208,13 @@ test("PDFs build with real LaTeX", async () => {
   expect(cl.isError, text(cl)).toBeFalsy();
 });
 
-test("writes go back to the browser workspace, with an app tab open or not", async () => {
+test("writes go back to the account workspace, with an app tab open or not", async () => {
   test.setTimeout(150_000);
   expect(json(await call("save_answer", { question: "Are you legally authorized to work in the United States?", answer: "Yes" })).ok).toBe(true);
-  expect((await browserWorkspace(appPage)).workspace.applicationAnswerDocs.map((d) => d.templateAnswer)).toEqual(["Two weeks", "Yes"]);
+  expect((await accountWorkspace()).workspace.applicationAnswerDocs.map((d) => d.templateAnswer)).toEqual(["Two weeks", "Yes"]);
 
   expect(json(await call("update_profile", { changes: { summary: "Backend engineer who likes observability." } })).ok).toBe(true);
-  expect((await browserWorkspace(appPage)).profile.summary).toBe("Backend engineer who likes observability.");
+  expect((await accountWorkspace()).profile.summary).toBe("Backend engineer who likes observability.");
   expect((await call("update_profile", { changes: { passwordHash: "x" } })).isError).toBe(true);
   expect((await call("update_profile", { changes: { experience: "not a list" } })).isError).toBe(true);
 
@@ -234,10 +224,10 @@ test("writes go back to the browser workspace, with an app tab open or not", asy
   const notes = json(await call("get_notes"));
   expect(notes.skillsMd).toContain("Kafka: ran a 3-broker cluster at Acme.");
   expect(notes.personalContext).toBe("I want to work on developer tools.");
-  const stored = (await browserWorkspace(appPage)).workspace.settings;
+  const stored = (await accountWorkspace()).workspace.settings;
   expect(stored.personalContext).toBe("I want to work on developer tools.");
   expect(String(stored.skillsMd)).toContain("Kafka");
-  expect(JSON.stringify(stored)).toContain("gsk_");
+  expect(JSON.stringify(stored)).not.toContain("gsk_");
   expect((await call("update_notes", { note: "aiProvider", text: "x" })).isError).toBe(true);
 
   // No TailR tab: the extension opens one in the background, uses it for the
@@ -254,10 +244,12 @@ test("writes go back to the browser workspace, with an app tab open or not", asy
   await expect.poll(() => context.pages().filter((p) => p.url().startsWith(baseURL)).length, { timeout: 45_000 }).toBe(0);
   appPage = await context.newPage();
   await appPage.goto(`${baseURL}/settings`);
-  expect((await browserWorkspace(appPage)).workspace.applicationAnswerDocs.map((d) => d.templateAnswer)).toEqual(["Two weeks", "Yes, a U.S. citizen"]);
+  expect((await accountWorkspace()).workspace.applicationAnswerDocs.map((d) => d.templateAnswer)).toEqual(["Two weeks", "Yes, a U.S. citizen"]);
 });
 
 test("TailR's AI tools explain a missing key instead of failing silently", async () => {
+  // A provider this browser has no key for.
+  expect((await api.put("/api/database/workspace/me", { data: { settings: { aiProvider: "gemini" } } })).status()).toBe(200);
   const out = await call("rewrite_bullet", { bullet: "Built APIs" });
   expect(out.isError).toBe(true);
   expect(text(out)).not.toMatch(/gsk_never_leaves_the_device/);

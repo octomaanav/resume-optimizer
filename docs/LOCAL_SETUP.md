@@ -90,57 +90,27 @@ account exists only in your local database.
 
 That's it: fill in your profile and start using the app.
 
-## Choose where your workspace is saved
+## Where your workspace is saved
 
-There are two ways to keep your workspace local. Both stay on your machine;
-pick one.
+Signed-in workspaces are saved in the local Postgres database (the Docker
+container on your machine), so every browser on this computer and the
+extension see the same data. API keys stay in the browser. There's nothing to
+choose in the app.
 
-### Option A: in your browser (the default)
-
-With the defaults in `.env.local`, your workspace is saved in the browser's
-IndexedDB, separately for each account. The database only holds your login.
+A private server can keep each workspace in the browser's IndexedDB instead
+(the database then only holds logins):
 
 ```sh
 NEXT_PUBLIC_CLOUD_WORKSPACES_ENABLED=false
-NEXT_PUBLIC_DEFAULT_STORAGE=local
 ```
 
-Things to know:
+This is built into the browser code, so **restart `npm run dev`** after
+changing it (for `npm run build`, rebuild). Clearing the browser's site data
+then deletes the workspace, so keep an encrypted backup.
 
-- Clearing your browser's site data for `localhost:3000` deletes your workspace.
-  In **Settings → Your data & backups**, click **Protect device storage** to
-  ask the browser not to evict it, and keep an encrypted backup (below).
-- The workspace belongs to that browser profile. Another browser, or another
-  computer, won't see it unless you restore a backup there.
-- IndexedDB isn't encrypted. Anyone who can use your browser profile can read it.
-
-### Option B: in the local Postgres database
-
-If you'd rather keep everything in the database (easier to back up, shared by
-every browser on this computer), set:
-
-```sh
-NEXT_PUBLIC_CLOUD_WORKSPACES_ENABLED=true
-NEXT_PUBLIC_DEFAULT_STORAGE=cloud
-```
-
-"Cloud" here only means "the server's database". With the default
-`DATABASE_URL`, that database is the Docker container on your machine.
-
-These two settings are built into the browser code, so **restart
-`npm run dev`** after changing them (for `npm run build`, rebuild).
-
-Once database storage is enabled, **Settings → Your data & backups** has
-**Open cloud workspace** and **Use device storage** buttons. Your choice is
-remembered per account in this browser, and it overrides the default above.
-
-The two workspaces are separate. Switching never copies, merges or uploads
-anything, so a newly opened database workspace starts empty. Encrypted backups
-can only be restored into device storage, so there's no one-click way to move
-browser data into the database: decide on Option B before you fill in your
-profile, or re-enter it. Moving the other way (database to browser) works:
-open the database workspace, export a backup, switch to device storage, and
-restore it.
+If a browser still holds a workspace from before, signing in moves it into the
+database when your account there is empty. If the account already has data,
+**Settings → Your data** lets you use the browser's copy instead or delete it.
 
 ## AI: hosted provider or fully local
 
@@ -208,19 +178,18 @@ on its card in `chrome://extensions`.
 
 ## Backups
 
-### Encrypted backup from the app (works in both storage modes)
+### Encrypted backup from the app
 
-**Settings → Your data & backups → Export encrypted backup** downloads one file
+**Settings → Your data → Download backup** downloads one file
 with your profile and workspace, encrypted with a passphrase you choose
 (AES-256-GCM, key derived with PBKDF2-SHA-256, 600,000 iterations). The
 passphrase isn't saved anywhere; if you lose it, the backup can't be opened.
 API keys are never included.
 
-To restore, use **Open backup**, enter the passphrase, then **Restore to this
-device**. Restoring replaces the current device workspace for that account, and
-only works while device storage is selected.
+To restore, use **Open backup**, enter the passphrase, then **Restore backup**.
+Restoring replaces that account's workspace. API keys on this device stay.
 
-### Database backup (accounts, and workspaces in Option B)
+### Database backup (accounts and workspaces)
 
 This is the only way to back up a database workspace as a whole.
 
@@ -275,7 +244,7 @@ for a local server, and run `npm run db:migrate`.
 | PDF export fails with "requires an OS sandbox" | On Linux, install bubblewrap. On Windows, run inside WSL2. |
 | First PDF export is slow or fails offline | The one-time LaTeX package download needs internet. Connect once, export, and it's cached. |
 | "Ollama is not running" | Start it with `ollama serve`, and check that the model in Settings has been pulled (`ollama list`). |
-| Workspace is empty after switching browsers | In Option A, data lives in the browser you used. Restore an encrypted backup there. |
+| Workspace is empty after switching browsers | Only with `NEXT_PUBLIC_CLOUD_WORKSPACES_ENABLED=false`, where data lives in the browser you used. Restore an encrypted backup there. |
 | Workspace is empty after switching storage mode | Device and database workspaces are separate; switching back shows your data again. |
 | Extension says it can't connect | Open <http://localhost:3000> in a tab, sign in, and check the extension's **Web app address** is exactly `http://localhost:3000`. |
 

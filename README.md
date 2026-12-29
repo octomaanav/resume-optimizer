@@ -38,7 +38,7 @@ npm run typecheck
 npm run test:e2e
 ```
 
-The legacy cloud regressions require a compatibility build with `NEXT_PUBLIC_CLOUD_WORKSPACES_ENABLED=true` and `NEXT_PUBLIC_DEFAULT_STORAGE=cloud`. The private deployment defaults to device storage; test it with `tests/e2e/local-first.spec.ts`. Live-provider checks are opt-in. See [test instructions](tests/e2e/README.md) and the [privacy/deployment audit](tests/PRIVACY-DEPLOYMENT-AUDIT.md).
+Signed-in workspaces are saved with the account (`NEXT_PUBLIC_CLOUD_WORKSPACES_ENABLED`, on by default); `tests/e2e/local-first.spec.ts` covers moving a browser's old workspace into the account, backups, and keys staying on the device. Live-provider checks are opt-in. See [test instructions](tests/e2e/README.md) and the [privacy/deployment audit](tests/PRIVACY-DEPLOYMENT-AUDIT.md).
 
 ## Free deployment
 

@@ -13,7 +13,7 @@ import type { WorkspacePatch, WorkspacePayload } from "@/app/lib/document-schema
 import type { Profile } from "@/app/lib/profile-model";
 import { withoutApiKeys } from "@/app/lib/storage-policy";
 
-export const cloudWorkspacesEnabled = () => process.env.NEXT_PUBLIC_CLOUD_WORKSPACES_ENABLED === "true";
+export const cloudWorkspacesEnabled = () => process.env.NEXT_PUBLIC_CLOUD_WORKSPACES_ENABLED !== "false";
 
 /** Reads the user's workspace row, creating an empty one on first access. */
 export async function loadOrCreateWorkspaceRow(client: DbOrTx, userId: string) {

@@ -43,7 +43,7 @@ Render and Neon must be connected before provisioning a live deployment. Choose 
 2. Put its connection string into Render's secret `DATABASE_URL` field. Use certificate-verified TLS (`DATABASE_REQUIRE_TLS=true` is in the blueprint). Do not commit it or paste it into chat.
 3. Connect the reviewed repository to Render and apply `render.yaml`. It creates only a `plan: free` web service. The Docker image targets Linux amd64.
 4. Set `AUTH_URL` to the exact assigned `https://…onrender.com` origin. The blueprint generates `AUTH_SECRET`.
-5. Keep `NEXT_PUBLIC_CLOUD_WORKSPACES_ENABLED=false`. This setting is compiled into the browser bundle; changing it requires rebuilding the image. Do not just change the running environment.
+5. Keep `NEXT_PUBLIC_CLOUD_WORKSPACES_ENABLED=true` (the blueprint's value): each signed-in user's workspace is saved with their account. `false` keeps workspaces in each browser instead. This setting is compiled into the browser bundle; changing it requires rebuilding the image. Do not just change the running environment.
 6. The container runs versioned Drizzle migrations before starting Next.js. A migration failure stops startup; it does not launch against an unknown schema. Do not use `db:push` for a live deployment.
 7. Verify the deployment using the checklist below before treating it as ready.
 
@@ -87,17 +87,9 @@ RESUME_RUNTIME_ENV_FILE=/absolute/path/to/test-runtime.env docker compose -f dep
 
 The container builds JavaScript on the builder’s native architecture, checks TypeScript in a separate process, and uses a single-worker webpack build with a bounded Node heap. Runtime dependencies and Tectonic are installed separately for Linux amd64; build-machine native modules are removed from standalone output. Fully emulated builds exceeded the local 2 GB VM limit. Ordinary `npm run build` still checks TypeScript normally. Render’s free/Hobby Starter pipeline currently has 8 GB build memory and included minutes, separately from runtime RAM: [build pipeline](https://render.com/docs/build-pipeline). Keep its spend limit at zero and do not add a payment method for this no-budget setup.
 
-## Moving earlier cloud workspaces
+## Workspaces saved in a browser
 
-Before disabling cloud access on an existing installation:
-
-1. Temporarily build that installation with `NEXT_PUBLIC_CLOUD_WORKSPACES_ENABLED=true`.
-2. In Settings, explicitly open the separate cloud workspace and export an encrypted backup.
-3. Switch to device storage and restore the backup after reviewing its preview. This replaces that device workspace, so export it first if it already has data.
-4. Reenter personal API keys on the device. Existing server-stored keys are not exposed by the new cloud API. Rotate keys if they were previously saved on a server you do not control.
-5. Disable cloud access and rebuild. Cloud rows are deliberately not deleted automatically.
-
-Device and cloud workspaces are separate: switching does not upload the local profile or merge documents. Each deployment origin/browser has its own IndexedDB; a backup is needed when changing domains, devices, or browsers.
+Users don't choose where their data lives. With cloud workspaces on, the first time someone signs in on a browser that still holds a workspace from before (IndexedDB), it is moved into their account if the account is empty, and the browser keeps only its API keys. If the account already has data, nothing is overwritten: Settings → Your data offers to use the browser's copy instead or delete it. Encrypted backups (Settings → Your data) restore into the account.
 
 ## Deployment checks
 

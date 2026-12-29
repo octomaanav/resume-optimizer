@@ -12,10 +12,12 @@ and the full release checklist, see [DEPLOYMENT.md](../DEPLOYMENT.md).
 | Render Postgres | Free database is deleted 30 days after creation | Don't: you'd lose every account. |
 | Supabase | 500 MB, project pauses after a week without activity | Works, but a paused project takes the app down until you unpause it by hand. |
 
-What goes in the database on the hosted app: by default only **accounts**
-(email, password hash, OAuth links). Profiles, résumés, cover letters and
-answers stay in each user's browser (`NEXT_PUBLIC_CLOUD_WORKSPACES_ENABLED=false`),
-so 0.5 GB covers a very large number of accounts.
+What goes in the database on the hosted app: **accounts** (email, password
+hash, OAuth links) and each account's workspace (profile, résumés, cover
+letters, answers; `NEXT_PUBLIC_CLOUD_WORKSPACES_ENABLED=true` in
+`render.yaml`). API keys stay in each user's browser. A workspace is mostly
+text, though uploaded résumé PDFs (up to 2 MB each) add up, so 0.5 GB still
+covers many accounts.
 
 ## Before you start
 
@@ -25,7 +27,7 @@ so 0.5 GB covers a very large number of accounts.
    by `.gitignore` and excluded from the Docker build by `.dockerignore`. Keep it
    that way: never commit a real key, even to a private repo.
 3. **Back up your local data** if you want it on the hosted app. In your local
-   app go to **Settings → Your data & backups → Export encrypted backup**. You'll
+   app go to **Settings → Your data → Download backup**. You'll
    restore it after deploying (step 5).
 
 ## Step 1: Create the Neon database
@@ -101,13 +103,13 @@ The full checklist (including backup restore and account isolation) is under
 
 ## Step 5: Bring over your data
 
-On the hosted app, sign up, then **Settings → Your data & backups → Open
-backup**, choose the file you exported, enter its passphrase and click
-**Restore to this device**. Re-enter your AI key in Settings (keys are never
-in backups).
+On the hosted app, sign up, then **Settings → Your data → Open backup**,
+choose the file you exported, enter its passphrase and click **Restore
+backup**. It goes into your account. Re-enter your AI key in Settings (keys are
+never in backups).
 
-You don't need to copy your local Postgres into Neon: on the hosted app the
-database only holds accounts, and you've just created yours. If you do want to
+You don't need to copy your local Postgres into Neon: restoring the backup
+puts your workspace in your new account. If you do want to
 copy local accounts across:
 
 ```sh
