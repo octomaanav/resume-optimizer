@@ -20,7 +20,7 @@ ENV NEXT_TELEMETRY_DISABLED=1 XDG_CACHE_HOME=/opt/tex-cache
 COPY package.json package-lock.json ./
 RUN npm ci --omit=dev
 COPY scripts/warm-latex.mjs ./scripts/warm-latex.mjs
-COPY --from=build /app/deploy/warm-template.tex ./deploy/warm-template.tex
+COPY --from=build /app/deploy/warm-template.tex /app/deploy/warm-template-basic.tex ./deploy/
 RUN node scripts/warm-latex.mjs
 
 FROM runtime-dependencies AS runner
