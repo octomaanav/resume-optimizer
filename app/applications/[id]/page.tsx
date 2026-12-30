@@ -2,16 +2,16 @@
 
 import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Trash2 } from "lucide-react";
 
-import { formatListTimestamp } from "../../lib/format-date";
+import { formatDay, formatListTimestamp } from "../../lib/format-date";
 import type {
   ApplicationDoc,
   ApplicationEvent,
   ApplicationStatus,
 } from "../../lib/document-schemas";
-import { appendApplicationEvent, removeApplicationEvent } from "../../lib/document-schemas";
+import { appendApplicationEvent, removeApplicationEvent, webUrl } from "../../lib/document-schemas";
 import {
   useHydratedApplications,
   useHydratedCoverLetters,
@@ -24,6 +24,7 @@ import {
   buttonDanger,
   buttonGhost,
   buttonPrimary,
+  buttonSecondary,
   inputClass,
 } from "../../components/ui";
 
@@ -41,6 +42,14 @@ const EVENT_TYPE_OPTIONS: Array<{ value: ApplicationEvent["type"]; label: string
   { value: "interview", label: "Interview" },
   { value: "offer", label: "Offer" },
 ];
+
+const EVENT_LABELS: Record<string, string> = {
+  status_change: "Status",
+  note: "Note",
+  interview: "Interview",
+  offer: "Offer",
+  autofill: "Autofilled",
+};
 
 function toDateInputValue(ms?: number): string {
   if (!ms) return "";
@@ -69,15 +78,51 @@ export default function ApplicationDetailPage() {
   const [newOfferAmount, setNewOfferAmount] = useState("");
   const [newOfferDeadline, setNewOfferDeadline] = useState("");
 
-  function persist(nextDoc: ApplicationDoc) {
+  const [saveError, setSaveError] = useState<string | null>(null);
+  // Typing in a field saves once the user pauses, not on every key press.
+  const pendingSave = useRef<{ timer: ReturnType<typeof setTimeout>; next: ApplicationDoc[] } | null>(null);
+
+  function save(next: ApplicationDoc[]) {
+    persistApplications(next).then(
+      () => setSaveError(null),
+      (e) => setSaveError(e instanceof Error ? e.message : "Couldn't save your changes. Check your connection and try again."),
+    );
+  }
+
+  function flushPendingSave() {
+    const pending = pendingSave.current;
+    if (!pending) return;
+    clearTimeout(pending.timer);
+    pendingSave.current = null;
+    save(pending.next);
+  }
+
+  // Leaving the page saves whatever was still waiting.
+  useEffect(() => () => {
+    const pending = pendingSave.current;
+    if (!pending) return;
+    clearTimeout(pending.timer);
+    pendingSave.current = null;
+    void persistApplications(pending.next);
+  }, [persistApplications]);
+
+  function persist(nextDoc: ApplicationDoc, { debounce = false } = {}) {
     const next = docs.map((d) => (d.id === nextDoc.id ? nextDoc : d));
     setDocs(next);
-    void persistApplications(next);
+    if (pendingSave.current) clearTimeout(pendingSave.current.timer);
+    pendingSave.current = null;
+    if (debounce) {
+      pendingSave.current = { next, timer: setTimeout(flushPendingSave, 700) };
+      return;
+    }
+    save(next);
   }
 
   function updateField<K extends keyof ApplicationDoc>(key: K, value: ApplicationDoc[K]) {
     if (!doc) return;
-    persist({ ...doc, [key]: value, updatedAt: Date.now() });
+    // Runs from an input's change event, never during render.
+    // eslint-disable-next-line react-hooks/purity
+    persist({ ...doc, [key]: value, updatedAt: Date.now() }, { debounce: typeof value === "string" || value === undefined });
   }
 
   function changeStatus(status: ApplicationStatus) {
@@ -91,6 +136,8 @@ export default function ApplicationDetailPage() {
       },
     );
     if (wasSaved && !next.appliedDate) {
+      // Runs from a click, never during render.
+      // eslint-disable-next-line react-hooks/purity
       next = { ...next, appliedDate: Date.now() };
     }
     persist(next);
@@ -100,7 +147,11 @@ export default function ApplicationDetailPage() {
     if (!doc) return;
     const note = newEventNote.trim();
     if (!note) return;
-    const next = appendApplicationEvent(doc, {
+    // An interview or offer moves the application forward, never back.
+    const order: ApplicationStatus[] = ["saved", "applied", "interviewing", "offer"];
+    const implied: ApplicationStatus | null = newEventType === "offer" ? "offer" : newEventType === "interview" ? "interviewing" : null;
+    const advance = implied && order.includes(doc.status) && order.indexOf(implied) > order.indexOf(doc.status);
+    const next = appendApplicationEvent(advance ? { ...doc, status: implied } : doc, {
       type: newEventType,
       note,
       offerAmount: newEventType === "offer" ? newOfferAmount.trim() || undefined : undefined,
@@ -115,11 +166,15 @@ export default function ApplicationDetailPage() {
 
   function deleteEvent(eventId: string) {
     if (!doc) return;
+    if (!window.confirm("Delete this update? This cannot be undone.")) return;
     persist(removeApplicationEvent(doc, eventId));
   }
 
   function deleteApplication() {
     if (!doc) return;
+    if (!window.confirm(`Delete this application and its timeline? This cannot be undone.`)) return;
+    if (pendingSave.current) clearTimeout(pendingSave.current.timer);
+    pendingSave.current = null;
     const next = docs.filter((d) => d.id !== doc.id);
     setDocs(next);
     void persistApplications(next);
@@ -162,6 +217,11 @@ export default function ApplicationDetailPage() {
           Delete application
         </button>
       </div>
+      {saveError ? (
+        <p role="alert" className="rounded-md border border-red-300 bg-red-50 px-3 py-2 text-sm text-red-700 dark:border-red-900 dark:bg-red-950/30 dark:text-red-300">
+          {saveError}
+        </p>
+      ) : null}
 
       <div>
         <span className="mb-1.5 block text-xs font-medium text-muted">Status</span>
@@ -188,12 +248,23 @@ export default function ApplicationDetailPage() {
           />
         </Field>
         <Field label="Job URL">
-          <input
-            value={doc.jobUrl ?? ""}
-            onChange={(e) => updateField("jobUrl", e.target.value || undefined)}
-            className={inputClass}
-            placeholder="https://…"
-          />
+          <div className="flex items-center gap-2">
+            <input
+              value={doc.jobUrl ?? ""}
+              onChange={(e) => updateField("jobUrl", e.target.value || undefined)}
+              className={`${inputClass} min-w-0 flex-1`}
+              placeholder="https://…"
+              aria-invalid={Boolean(doc.jobUrl?.trim()) && !webUrl(doc.jobUrl)}
+            />
+            {webUrl(doc.jobUrl) ? (
+              <a href={webUrl(doc.jobUrl)!} target="_blank" rel="noopener noreferrer" className={`${buttonSecondary} shrink-0`}>
+                Open posting
+              </a>
+            ) : null}
+          </div>
+          {doc.jobUrl?.trim() && !webUrl(doc.jobUrl) ? (
+            <span className="text-xs text-danger">This doesn&apos;t look like a web address.</span>
+          ) : null}
         </Field>
         <Field label="Applied on">
           <input
@@ -315,7 +386,7 @@ export default function ApplicationDetailPage() {
                   }
                   className="mt-0.5 shrink-0"
                 >
-                  {event.type.replace("_", " ")}
+                  {EVENT_LABELS[event.type] ?? event.type}
                 </Badge>
                 <div className="min-w-0 flex-1">
                   <p className="text-sm">{event.note}</p>
@@ -323,7 +394,7 @@ export default function ApplicationDetailPage() {
                     <div className="mt-1 flex flex-wrap gap-1.5">
                       {event.offerAmount ? <Badge size="xs">{event.offerAmount}</Badge> : null}
                       {event.offerDeadline ? (
-                        <Badge size="xs">Decide by {formatListTimestamp(event.offerDeadline)}</Badge>
+                        <Badge size="xs">Decide by {formatDay(event.offerDeadline)}</Badge>
                       ) : null}
                     </div>
                   ) : null}

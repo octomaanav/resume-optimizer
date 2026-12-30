@@ -75,10 +75,21 @@ async function getJson(url: string): Promise<unknown | null> {
   const timer = setTimeout(() => controller.abort(), MCP_JOB_SEARCH.fetchTimeoutMs);
   try {
     const res = await fetch(url, { signal: controller.signal, headers: { accept: "application/json" }, redirect: "error", cache: "no-store" });
-    if (!res.ok) return null;
-    const text = await res.text();
-    if (text.length > MCP_JOB_SEARCH.maxBoardBytes) return null;
-    return JSON.parse(text);
+    if (!res.ok || !res.body) return null;
+    const declared = Number(res.headers.get("content-length"));
+    if (declared > MCP_JOB_SEARCH.maxBoardBytes) { void res.body.cancel(); return null; }
+    // Read with a byte cap, so a huge board is dropped before it fills memory.
+    const reader = res.body.getReader();
+    const chunks: Uint8Array[] = [];
+    let size = 0;
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      size += value.byteLength;
+      if (size > MCP_JOB_SEARCH.maxBoardBytes) { void reader.cancel(); return null; }
+      chunks.push(value);
+    }
+    return JSON.parse(Buffer.concat(chunks).toString("utf8"));
   } catch {
     return null;
   } finally {

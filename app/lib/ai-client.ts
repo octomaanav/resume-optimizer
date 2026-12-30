@@ -38,3 +38,13 @@ export function buildAiHeaders(settings: Settings): Record<string, string> {
   }
   return headers;
 }
+
+/** True once the chosen provider can be called: it has a key, or needs none (Ollama, a self-hosted server). */
+export function hasAiKey(settings: Settings): boolean {
+  const provider = settings.aiProvider ?? "gemini";
+  if (provider === "ollama" || provider === "openai-compatible") return true;
+  if (provider === "anthropic") return Boolean(settings.anthropicApiKey?.trim());
+  if (provider === "groq") return Boolean(settings.groqApiKey?.trim() || settings.aiProviderKeys?.groq?.trim());
+  if (provider === "gemini") return Boolean(settings.geminiApiKey?.trim());
+  return Boolean(settings.aiProviderKeys?.[provider]?.trim());
+}

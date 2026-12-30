@@ -63,7 +63,10 @@ sessions in Auth.js v5. Route handlers get the current user via
 `currentUserId()` from `auth.ts`. Middleware redirects unauthenticated users to
 `/login`; public paths are `/`, `/login`, `/signup`, `/privacy`, `/api/*`, `/_next/*`,
 `/.well-known/*` (OAuth discovery) and `/oauth/*` (the MCP consent page signs
-users in itself, keeping the request).
+users in itself, keeping the request). Signed-in visitors to `/login` or
+`/signup` go on to `?next=` (or `/`). Per-address rate limits read the address
+with `clientIp()` (`app/lib/rate-limit.ts`): CF-Connecting-IP on Render, or
+`CLIENT_IP_HEADER`.
 
 ## Architecture
 
@@ -90,6 +93,15 @@ Next.js 16 App Router application (React 19, Tailwind CSS v4) for creating and A
   already has data, Settings → Your data offers that copy (`browserCopy`).
   The app writes `resume-storage-mode:<owner>` to localStorage only so the
   extension knows where to read.
+- Document lists (résumés, cover letters, saved answers, applications) are
+  saved as item-level `changes` (upsert / remove / order), not whole lists:
+  `patchWorkspace()` turns a list into changes against the copy it last
+  loaded (`asListChanges()`), and `applyListChanges()` in
+  `app/lib/database/workspace-row.ts` applies them to what the server holds, so
+  a tab or the extension working from an older copy can't erase newer items.
+  A full list in a patch still replaces (backup restore, older extensions).
+- Pages with edits held outside the workspace use `useUnsavedWarning()`
+  (`app/lib/use-unsaved-warning.ts`) to ask before leaving.
 - Guests (no session) get defaults — `WorkspaceProvider` falls back gracefully.
 - `app/lib/use-hydrated-storage.ts` provides React hooks
   (`useHydratedResumes`, `useHydratedCoverLetters`, `useWorkspaceOptimizations`,
@@ -330,7 +342,8 @@ Next.js 16 App Router application (React 19, Tailwind CSS v4) for creating and A
 - Look: zinc neutrals with one indigo accent (`--accent` #5e6ad2) in
   `app/globals.css`; keep colour for the primary action, the current page and
   focus. Inter is the UI font. The Chrome Web Store link is
-  `CHROME_EXTENSION_URL` in `app/lib/constants.ts`.
+  `CHROME_EXTENSION_URL` in `app/lib/constants.ts`; "Send feedback" (top bar,
+  landing footer) mails `FEEDBACK_EMAIL` there via `feedbackMailto()`.
 
 ### Key conventions
 

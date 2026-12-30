@@ -80,7 +80,7 @@ export async function generateOpenAiCompatibleJson(req: Request, provider: AiPro
       headers: {
         "Content-Type": "application/json",
         ...(key ? { Authorization: `Bearer ${key}` } : {}),
-        ...(provider === "openrouter" ? { "X-Title": "TailR" } : {}),
+        ...(provider === "openrouter" ? { "X-Title": "Tailr" } : {}),
       },
       body: body(jsonMode),
       signal: AbortSignal.timeout(180_000),

@@ -16,11 +16,12 @@ export function emptyLocalSnapshot(): LocalSnapshot {
   return { version: 1, profile: ProfileSchema.parse({}), workspace: defaultWorkspacePayload() };
 }
 export function parseLocalSnapshot(value: unknown): LocalSnapshot { return SnapshotSchema.parse(value); }
-/** Anything the user saved: a profile or a document. Settings alone don't count. */
+/** Anything the user saved: a profile, a document or a tracked application. Settings alone don't count. */
 export function hasSavedContent({ profile, workspace }: LocalSnapshot): boolean {
   return Boolean(
     profile.name.trim() || profile.experience.length || profile.projects.length || profile.education.length ||
-    workspace.resumes.length || workspace.coverLetters.length || workspace.applicationAnswerDocs.length,
+    workspace.resumes.length || workspace.coverLetters.length || workspace.applicationAnswerDocs.length ||
+    workspace.applications.length,
   );
 }
 /** An empty snapshot that keeps only this device's API keys. */

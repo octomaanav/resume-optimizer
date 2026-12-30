@@ -443,7 +443,7 @@ export const TOOLS: ToolDef[] = [
       const body = tailored
         ? { profile, ...tailored, subsetEnabled: true, jd, ...(doc ? { base: { template: doc.template, overrides: resumeOverridesFor(doc) } } : {}) }
         : doc ? { profile, resumeDoc: doc } : { profile };
-      return pdfResult(await resumePdfResponse(body), "Resume");
+      return pdfResult(await resumePdfResponse(body, ctx.userId), "Resume");
     },
   }),
 

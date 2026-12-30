@@ -75,9 +75,14 @@ export function matchJob(job: DiscoveredJob, profile: Profile) {
     const matched = skills.filter(s => new RegExp(`(^|[^a-z0-9])${s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}($|[^a-z0-9])`, 'i').test(text));
     return { score: skills.length ? Math.round(matched.length / skills.length * 100) : 0, matched };
 }
+/** Query parameters that name the posting on boards that don't put it in the path. Keep in step with the extension's copies. */
+const JOB_KEY_PARAMS = ['gh_jid', 'jk', 'vjk', 'currentJobId', 'jobId', 'job_id', 'jobid', 'reqId'];
 export function canonicalJobKey(url: string) { try {
     const u = new URL(url);
-    return u.host.toLowerCase() + u.pathname.replace(/\/(?:application|apply|thanks)\b/i, '').replace(/\/+$/, '');
+    const host = u.hostname.toLowerCase();
+    const names = /greenhouse\.io$/.test(host) ? [...JOB_KEY_PARAMS, 'token'] : JOB_KEY_PARAMS;
+    const ids = names.filter(n => u.searchParams.get(n)).map(n => `${n}=${u.searchParams.get(n)}`);
+    return host + u.pathname.replace(/\/(?:application|apply|thanks)\b/i, '').replace(/\/+$/, '') + (ids.length ? `?${ids.join('&')}` : '');
 }
 catch {
     return '';

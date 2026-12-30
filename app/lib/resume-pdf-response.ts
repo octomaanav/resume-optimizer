@@ -45,7 +45,8 @@ export function resumeFilename(profile: Pick<Profile, "name">) {
  * bullets, or a saved résumé exactly as Download PDF makes it. Used by
  * /api/extension/resume-pdf and the MCP tools.
  */
-export async function resumePdfResponse(json: unknown): Promise<NextResponse> {
+/** `owner` is the signed-in account; it limits hand-written LaTeX to one compile at a time per account. */
+export async function resumePdfResponse(json: unknown, owner?: string): Promise<NextResponse> {
   const parsed = ResumePdfBodySchema.safeParse(json);
   if (!parsed.success) {
     return NextResponse.json(
@@ -84,7 +85,7 @@ export async function resumePdfResponse(json: unknown): Promise<NextResponse> {
   try {
     // Hand-written LaTeX is compiled as written, like the app's Download PDF.
     if (resumeDoc?.latexMode === "custom" && resumeDoc.customLatex.trim()) {
-      const bytes = await compileIsolatedLatex(resumeDoc.customLatex);
+      const bytes = await compileIsolatedLatex(resumeDoc.customLatex, owner);
       return new NextResponse(new Uint8Array(bytes), {
         status: 200,
         headers: { "Content-Type": "application/pdf", "Content-Disposition": `attachment; filename="${filename}"`, "X-Resume-Filename": filename },

@@ -16,6 +16,7 @@ export default function NewResumePage() {
   const [docs, , ready, persistResumes] = useHydratedResumes();
   const [title, setTitle] = useState("");
   const [error, setError] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
   const [pickNow, setPickNow] = useState(false);
   const [selExp, setSelExp] = useState<string[]>([]);
   const [selProj, setSelProj] = useState<string[]>([]);
@@ -34,6 +35,7 @@ export default function NewResumePage() {
   }
 
   async function onCreate() {
+    if (saving) return;
     setError(null);
     const name = title.trim();
     if (!name) {
@@ -54,8 +56,14 @@ export default function NewResumePage() {
       projectIds: pickNow ? selProj : [],
     });
     const next = [draft, ...docs];
-    await persistResumes(next);
-    router.push(`/resumes/${draft.id}`);
+    setSaving(true);
+    try {
+      await persistResumes(next);
+      router.push(`/resumes/${draft.id}`);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Couldn't save. Check your connection and try again.");
+      setSaving(false);
+    }
   }
 
   if (!ready) {
@@ -208,6 +216,7 @@ export default function NewResumePage() {
         <button
           type="button"
           onClick={() => void onCreate()}
+          disabled={saving}
           className="rounded-md bg-accent px-4 py-2 text-sm font-medium text-on-accent shadow-sm disabled:opacity-60 hover:bg-accent-dark"
         >
           Create resume

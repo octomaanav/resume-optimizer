@@ -69,7 +69,8 @@ export async function PUT(request: Request) {
 
   try {
     return NextResponse.json({ workspace: await patchCloudWorkspace(userId, parsed.data) });
-  } catch {
-    return NextResponse.json({ error: "Workspace read failed" }, { status: 500 });
+  } catch (error) {
+    console.error("[workspace] save failed:", error);
+    return NextResponse.json({ error: "Your changes couldn't be saved. Try again in a moment." }, { status: 500 });
   }
 }

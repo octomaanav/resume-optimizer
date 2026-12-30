@@ -6,12 +6,12 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
 
-import { MCP_AUTH_FAILURE_RATE_LIMIT, MCP_RATE_LIMIT } from "@/app/lib/constants";
+import { MCP_RATE_LIMIT } from "@/app/lib/constants";
 import { remoteSource } from "@/app/lib/mcp/data-source";
 import { PUBLIC_CORS, publicOrigin } from "@/app/lib/mcp/oauth";
 import { authenticateBearer, type McpAuth } from "@/app/lib/mcp/tokens";
 import { runTool, SERVER_INSTRUCTIONS, toolAnnotations, toolsFor, type ToolContext } from "@/app/lib/mcp/tools";
-import { clientIp, rateLimit } from "@/app/lib/rate-limit";
+import { rateLimit } from "@/app/lib/rate-limit";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -59,11 +59,10 @@ function buildServer(auth: McpAuth, ctx: ToolContext) {
 async function handle(req: Request) {
   const header = req.headers.get("authorization");
   const auth = await authenticateBearer(header);
-  if (!auth) {
-    const wait = rateLimit(`mcp-auth-fail:${clientIp(req)}`, MCP_AUTH_FAILURE_RATE_LIMIT);
-    if (wait && header) return withCors(Response.json({ error: "too_many_requests" }, { status: 429, headers: { "Retry-After": String(wait) } }));
-    return unauthorized(req, Boolean(header));
-  }
+  // Always 401, never 429: hosted AI apps share a few addresses, and a client
+  // holding an expired token refreshes only when it sees 401. Tokens are 256
+  // random bits, stored as hashes, so they can't be guessed anyway.
+  if (!auth) return unauthorized(req, Boolean(header));
   const wait = rateLimit(`mcp:${auth.userId}`, MCP_RATE_LIMIT);
   if (wait) return withCors(Response.json({ error: "too_many_requests", error_description: `Try again in ${wait}s.` }, { status: 429, headers: { "Retry-After": String(wait) } }));
 

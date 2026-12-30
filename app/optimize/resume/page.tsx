@@ -18,6 +18,7 @@ import {
 } from "../../lib/use-hydrated-storage";
 import { AiMagicIcon } from "../../components/ai-magic-icon";
 import { OptimizationModal } from "../../components/optimization-modal";
+import { AiErrorMessage } from "@/app/components/ai-error-message";
 
 function downloadText(filename: string, text: string) {
   const blob = new Blob([text], { type: "text/plain;charset=utf-8" });
@@ -876,7 +877,7 @@ function OptimizeResumeInner() {
       </header>
 
       {error ? (
-        <p className="text-sm text-red-700 dark:text-red-300">{error}</p>
+        <p className="text-sm text-red-700 dark:text-red-300"><AiErrorMessage message={error} /></p>
       ) : null}
       {toast ? (
         <p className="text-sm text-emerald-800 dark:text-emerald-200">{toast}</p>

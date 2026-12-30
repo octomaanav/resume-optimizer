@@ -70,7 +70,7 @@ test('extension content and background job keys agree, including trailing slashe
     const bg = fs.readFileSync('chrome-extension/background.js', 'utf8');
     const content = fs.readFileSync('chrome-extension/content.js', 'utf8');
     const extract = (code: string, name: string) => { const start = code.indexOf(`function ${name}(`); return code.slice(start, code.indexOf('\n}\n', start) + 3); };
-    const ctx = vm.createContext({ URL, location: null as URL | null });
+    const ctx = vm.createContext({ URL, URLSearchParams, location: null as URL | null });
     vm.runInContext(extract(bg, 'normalizeJobKey') + extract(content, 'getJobKey'), ctx);
     for (const url of ['https://jobs.lever.co/demo/123', 'https://jobs.lever.co/demo/123/', 'https://jobs.lever.co/demo/123/apply/', 'https://job-boards.greenhouse.io/test/jobs/1/application?gh_jid=1']) {
         ctx.location = new URL(url);

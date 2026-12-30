@@ -2,12 +2,14 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
+import { useSession } from "next-auth/react";
 import {
   ArrowUpRight,
   FileText,
   FolderOpen,
   Home,
   KanbanSquare,
+  MessageSquare,
   MessageSquareText,
   Puzzle,
   Search,
@@ -22,7 +24,7 @@ import { ThemeToggle } from "./components/theme-toggle";
 import { Mark } from "./components/brand";
 import { WorkspaceProvider, useWorkspace } from "./lib/workspace-context";
 import { isWorkspaceEmpty } from "./lib/workspace-empty";
-import { CHROME_EXTENSION_URL } from "./lib/constants";
+import { CHROME_EXTENSION_URL, feedbackMailto } from "./lib/constants";
 
 type NavItem = {
   href: string;
@@ -82,7 +84,9 @@ function NavLink({ item, pathname }: { item: NavItem; pathname: string }) {
 
 function isActive(pathname: string, href: string) {
   if (href === "/") return pathname === "/";
-  if (href === "/documents" && /^\/(resumes|cover-letters)(\/|$)/.test(pathname)) return true;
+  // A résumé's pages belong to Resume; a cover letter's to Documents.
+  if (href === "/resume-builder" && /^\/resumes(\/|$)/.test(pathname)) return true;
+  if (href === "/documents" && /^\/cover-letters(\/|$)/.test(pathname)) return true;
   return pathname === href || pathname.startsWith(href + "/");
 }
 
@@ -103,7 +107,9 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 function ShellBody({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
   const { ready, profile, workspace, loadError } = useWorkspace();
-  const bare = pathname === "/" && ready && !loadError && isWorkspaceEmpty(profile, workspace);
+  const { status } = useSession();
+  // Signed-in users always get the app, even with nothing saved yet (fresh signup).
+  const bare = pathname === "/" && status === "unauthenticated" && ready && !loadError && isWorkspaceEmpty(profile, workspace);
 
   if (bare) {
     return <>{children}</>;
@@ -139,7 +145,20 @@ function ShellBody({ children }: { children: React.ReactNode }) {
       </aside>
       <div className="workspace-body">
         <header className="workspace-topbar">
-          <span className="truncate text-sm font-medium">{titleFor(pathname)}</span>
+          <span className="min-w-0 flex-1 truncate text-sm font-medium">{titleFor(pathname)}</span>
+          <a
+            href={feedbackMailto(pathname)}
+            aria-label="Send feedback"
+            title="Send feedback by email"
+            className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-md border border-border px-2.5 text-[13px] text-muted transition-colors hover:bg-surface-sunken hover:text-foreground"
+          >
+            <MessageSquare size={14} className="shrink-0" />
+            <span className="hidden sm:inline">Send feedback</span>
+          </a>
+          {/* The rail's footer (account, sign out) is hidden on phones; keep it reachable. */}
+          <div className="flex shrink-0 items-center md:hidden">
+            <AuthHeader compact />
+          </div>
         </header>
         <main id="main-content" tabIndex={-1} className="workspace-main">
           <div key={pathname} className="reveal">

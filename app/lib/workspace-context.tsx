@@ -32,6 +32,7 @@ import { reconcileWorkspace, sameSnapshot } from "./workspace-reconcile";
 import { readUploadWording, uploadNeedsReading } from "./resume-upload";
 import { profileEntryKey } from "./resume-text-import";
 import { fetchWorkspaceMe, patchWorkspaceMe } from "@/app/lib/workspace-api";
+import { asListChanges } from "@/app/lib/database/workspace-row";
 
 type WorkspaceContextValue = {
   storageMode: StorageMode;
@@ -49,6 +50,8 @@ type WorkspaceContextValue = {
   profile: Profile;
   setProfile: Dispatch<SetStateAction<Profile>>;
   saveProfileToCloud: (p: Profile) => Promise<void>;
+  /** The profile has edits that aren't saved yet. */
+  profileDirty: boolean;
   refresh: () => Promise<void>;
 };
 
@@ -75,6 +78,8 @@ function OwnedWorkspace({ children, owner }: { children: ReactNode; owner: strin
   );
 
   const profileBaseline = useRef(ProfileSchema.parse({}));
+  // The same baseline as state, so pages can tell when the profile has unsaved edits.
+  const [savedProfile, setSavedProfile] = useState<Profile>(() => ProfileSchema.parse({}));
   const workspaceBaseline = useRef(defaultWorkspacePayload());
   const refreshVersion = useRef(0);
   const saveQueue = useRef<Promise<void>>(Promise.resolve());
@@ -121,6 +126,7 @@ function OwnedWorkspace({ children, owner }: { children: ReactNode; owner: strin
       setProfile(current => sameSnapshot(current, oldProfile) ? nextProfile : current);
       workspaceBaseline.current = ws;
       profileBaseline.current = nextProfile;
+      setSavedProfile(nextProfile);
     } catch (e) {
       if (version === refreshVersion.current) setLoadError(e instanceof Error ? e.message : "Failed to load workspace");
     } finally {
@@ -149,12 +155,15 @@ function OwnedWorkspace({ children, owner }: { children: ReactNode; owner: strin
   const patchWorkspace = useCallback((p: WorkspacePatch) => {
     const task = saveQueue.current.catch(() => {}).then(async () => {
       const previous = workspaceBaseline.current;
+      // Send only the list items this tab changed, so another tab's or the
+      // extension's newer items survive a save from this older copy.
+      const sent = asListChanges(p, previous);
       let next: WorkspacePayload;
       if (storageMode === "local") {
-        next = (await patchLocalWorkspace(owner, p)).workspace;
+        next = (await patchLocalWorkspace(owner, sent)).workspace;
       } else {
         if (p.settings) await saveDeviceSettings(owner, { ...workspaceBaseline.current.settings, ...p.settings });
-        const cloudPatch = p.settings ? { ...p, settings: withoutApiKeys(p.settings) } : p;
+        const cloudPatch = sent.settings ? { ...sent, settings: withoutApiKeys(sent.settings) } : sent;
         next = await patchWorkspaceMe(cloudPatch);
         const device = await readLocalWorkspace(owner);
         next.settings = { ...next.settings, ...deviceKeySettings(device.workspace.settings) };
@@ -195,6 +204,7 @@ function OwnedWorkspace({ children, owner }: { children: ReactNode; owner: strin
     const saved = storageMode === "local" ? (await saveLocalProfile(owner, parsed)).profile : await saveDatabaseProfile(parsed);
     ++refreshVersion.current;
     profileBaseline.current = saved;
+    setSavedProfile(saved);
     setProfile(current => sameSnapshot(current, p) ? saved : current);
   }, [owner, storageMode]);
 
@@ -215,6 +225,7 @@ function OwnedWorkspace({ children, owner }: { children: ReactNode; owner: strin
     }
     ++refreshVersion.current;
     profileBaseline.current = profile; workspaceBaseline.current = ws;
+    setSavedProfile(profile);
     setProfile(profile); setWorkspace(ws);
   }, [owner, storageMode]);
   const discardBrowserCopy = useCallback(async () => {
@@ -228,6 +239,8 @@ function OwnedWorkspace({ children, owner }: { children: ReactNode; owner: strin
     await discardBrowserCopy();
   }, [browserCopy, restoreSnapshot, discardBrowserCopy]);
 
+  const profileDirty = ready && !sameSnapshot(profile, savedProfile);
+
   const value = useMemo(
     (): WorkspaceContextValue => ({
       storageMode, browserCopy, adoptBrowserCopy, discardBrowserCopy, exportSnapshot, restoreSnapshot,
@@ -239,6 +252,7 @@ function OwnedWorkspace({ children, owner }: { children: ReactNode; owner: strin
       profile,
       setProfile,
       saveProfileToCloud,
+      profileDirty,
       refresh,
     }),
     [
@@ -249,6 +263,7 @@ function OwnedWorkspace({ children, owner }: { children: ReactNode; owner: strin
       patchWorkspace,
       profile,
       saveProfileToCloud,
+      profileDirty,
       refresh,
     ],
   );
@@ -262,9 +277,9 @@ function OwnedWorkspace({ children, owner }: { children: ReactNode; owner: strin
 
 /** Writes a whole snapshot to the account (never its API keys) and returns what the server saved. */
 async function uploadSnapshot(snapshot: LocalSnapshot): Promise<[Profile, WorkspacePayload]> {
-  const { settings, resumes, coverLetters, applicationAnswerDocs, resumeOptimizations, coverLetterOptimizations, applicationAnswerOptimizations } = snapshot.workspace;
+  const { settings, resumes, coverLetters, applicationAnswerDocs, resumeOptimizations, coverLetterOptimizations, applicationAnswerOptimizations, applications } = snapshot.workspace;
   const profile = await saveDatabaseProfile(migrateLegacyProfileSkills(snapshot.profile));
-  const ws = await patchWorkspaceMe({ settings: withoutApiKeys(settings), resumes, coverLetters, applicationAnswerDocs, resumeOptimizations, coverLetterOptimizations, applicationAnswerOptimizations });
+  const ws = await patchWorkspaceMe({ settings: withoutApiKeys(settings), resumes, coverLetters, applicationAnswerDocs, resumeOptimizations, coverLetterOptimizations, applicationAnswerOptimizations, applications });
   return [profile, ws];
 }
 

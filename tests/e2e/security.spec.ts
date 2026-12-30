@@ -37,6 +37,11 @@ test("client address is the proxy-appended one, not a forged first hop", () => {
   expect(clientIp(req)).toBe("203.0.113.9");
 });
 
+test("client address prefers the one Cloudflare sets in front of Render", () => {
+  const req = new Request("http://x", { headers: { "cf-connecting-ip": "198.51.100.7", "x-forwarded-for": "6.6.6.6, 10.0.0.1" } });
+  expect(clientIp(req)).toBe("198.51.100.7");
+});
+
 test("LaTeX escaping is a single pass", () => {
   expect(latexEscape("a\\b")).toBe("a\\textbackslash{}b");
   expect(latexEscape("{x}_1 & 50% #2 $3 ~^")).toBe("\\{x\\}\\_1 \\& 50\\% \\#2 \\$3 \\textasciitilde{}\\textasciicircum{}");

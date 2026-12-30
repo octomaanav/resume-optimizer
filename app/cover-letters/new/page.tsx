@@ -10,8 +10,10 @@ export default function NewCoverLetterPage() {
   const [docs, , ready, persistCoverLetters] = useHydratedCoverLetters();
   const [title, setTitle] = useState("");
   const [error, setError] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
 
   async function onCreate() {
+    if (saving) return;
     setError(null);
     const name = title.trim();
     if (!name) {
@@ -21,8 +23,14 @@ export default function NewCoverLetterPage() {
 
     const draft = createCoverLetterDraft(name);
     const next = [draft, ...docs];
-    await persistCoverLetters(next);
-    router.push(`/cover-letters/${draft.id}`);
+    setSaving(true);
+    try {
+      await persistCoverLetters(next);
+      router.push(`/cover-letters/${draft.id}`);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Couldn't save. Check your connection and try again.");
+      setSaving(false);
+    }
   }
 
   if (!ready) {
@@ -61,6 +69,7 @@ export default function NewCoverLetterPage() {
         <button
           type="button"
           onClick={() => void onCreate()}
+          disabled={saving}
           className="rounded-md bg-accent px-4 py-2 text-sm font-medium text-on-accent shadow-sm disabled:opacity-60 hover:bg-accent-dark"
         >
           Create cover letter

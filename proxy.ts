@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 
 import { auth } from "@/auth";
+import { safeNextPath } from "@/app/lib/safe-redirect";
 
 function isPublicPath(pathname: string) {
   if (pathname === "/") return true;
@@ -25,6 +26,11 @@ export default auth((request) => {
     url.pathname = "/login";
     url.searchParams.set("next", pathname);
     return NextResponse.redirect(url);
+  }
+
+  // Already signed in: the sign-in pages would only offer to sign in again.
+  if ((pathname === "/login" || pathname === "/signup") && request.auth) {
+    return NextResponse.redirect(new URL(safeNextPath(request.nextUrl.searchParams.get("next")), request.nextUrl.origin));
   }
 
   return NextResponse.next();

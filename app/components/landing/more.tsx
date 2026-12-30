@@ -7,22 +7,23 @@ import { CHROME_EXTENSION_URL } from "../../lib/constants";
 const questions = [
   [
     "Do I need an account?",
-    "No. You can try TailR without signing in and your work stays in this browser. Create a free account to keep your profile, documents and saved answers in sync across devices and in the Chrome extension.",
+    "Yes, a free one. Sign in with Google, GitHub or an email and password. Your account keeps your profile, documents and saved answers in sync across devices and in the Chrome extension.",
   ],
   [
     "Where does my information go?",
-    "With an account, your profile and documents are stored in your TailR account; without one, they stay in this browser. To write, TailR sends the parts of your profile a draft needs, plus the job posting, to the AI provider you pick (Gemini, Claude, OpenAI and others). Your API keys never leave your device.",
+    "Your profile and documents are stored in your Tailr account. To write, Tailr sends the parts of your profile a draft needs, plus the job posting, to the AI provider you pick (Gemini, Claude, OpenAI and others). Your API keys never leave your device.",
   ],
   [
-    "Can I edit what TailR writes?",
+    "Can I edit what Tailr writes?",
     "Yes. Compare a suggested change with your profile, edit the draft, and save a separate document for each role. Your original profile stays intact.",
   ],
   [
-    "Does TailR submit applications for me?",
+    "Does Tailr submit applications for me?",
     "You control submission. The Chrome extension helps fill the form and adds a record to Applications after you submit. You can also add a job manually.",
   ],
 ];
 import { jobs } from "./demo-data";
+import { feedbackMailto } from "@/app/lib/constants";
 export default function More({ systems }: { systems: boolean }) {
   const job = jobs[Number(systems)];
 
@@ -76,7 +77,7 @@ export default function More({ systems }: { systems: boolean }) {
             >
               {stage === 2 ? <RotateCcw size={16} /> : null}
               {
-                ["Autofill with TailR", "Simulate submission", "Try again"][
+                ["Autofill with Tailr", "Simulate submission", "Try again"][
                   stage
                 ]
               }
@@ -95,7 +96,7 @@ export default function More({ systems }: { systems: boolean }) {
           </h2>
           <p className="text-muted text-lg max-w-md mt-5">
             Try the sample form. One click fills your details. Once you submit,
-            TailR adds the job to your tracker so you can leave the tab behind.
+            Tailr adds the job to your tracker so you can leave the tab behind.
           </p>
           <a href={CHROME_EXTENSION_URL} target="_blank" rel="noopener noreferrer" className="land-btn land-primary mt-7 inline-flex">
             <Puzzle size={18} /> Add to Chrome <ArrowUpRight size={16} />
@@ -134,7 +135,8 @@ export default function More({ systems }: { systems: boolean }) {
         <nav aria-label="Footer" className="flex flex-wrap items-center gap-5 text-sm text-muted">
           <a href={CHROME_EXTENSION_URL} target="_blank" rel="noopener noreferrer" className="hover:text-foreground">Chrome extension</a>
           <Link href="/privacy" className="hover:text-foreground">Privacy</Link>
-          <Link href="/profile" className="hover:text-foreground">Continue without an account</Link>
+          <Link href="/signup" className="hover:text-foreground">Create an account</Link>
+          <a href={feedbackMailto("/")} className="hover:text-foreground">Send feedback</a>
         </nav>
       </footer>
     </>

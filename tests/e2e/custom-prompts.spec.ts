@@ -167,26 +167,26 @@ test("prompts and skills are edited per task in Settings and kept after saving",
   try {
     await context.addCookies((await api.storageState()).cookies);
     await page.goto("/settings");
-    await page.getByRole("tab", { name: /Cover letters/ }).click();
+    await page.getByRole("button", { name: /Cover letters/ }).click();
     const prompt = page.getByRole("textbox", { name: "Cover letters prompt" });
     await expect(prompt).toHaveValue("");
     await page.getByRole("button", { name: "Edit a copy of the built-in" }).click();
     await expect(prompt).toHaveValue(/^You write cover letters on behalf of a candidate/);
     await prompt.fill("Write a three-sentence cover letter.");
-    await page.getByRole("tab", { name: /Essays & questions/ }).click();
+    await page.getByRole("button", { name: /Essays & questions/ }).click();
     await page.getByRole("textbox", { name: "Essays & questions skill" }).fill("- Never mention my GPA");
     await page.getByRole("button", { name: "Save", exact: true }).click();
     await expect(page.getByText(/^Saved/)).toBeVisible();
 
     await page.reload();
-    await page.getByRole("tab", { name: /Cover letters/ }).click();
+    await page.getByRole("button", { name: /Cover letters/ }).click();
     await expect(page.getByRole("textbox", { name: "Cover letters prompt" })).toHaveValue("Write a three-sentence cover letter.");
-    await expect(page.getByRole("tab", { name: /Cover letters/ })).toContainText("Custom");
-    await page.getByRole("tab", { name: /Essays & questions/ }).click();
+    await expect(page.getByRole("button", { name: /Cover letters/ })).toContainText("Custom");
+    await page.getByRole("button", { name: /Essays & questions/ }).click();
     await expect(page.getByRole("textbox", { name: "Essays & questions skill" })).toHaveValue("- Never mention my GPA");
     await expect(page.getByRole("textbox", { name: "Essays & questions prompt" })).toHaveValue("");
     // Reset goes back to the built-in.
-    await page.getByRole("tab", { name: /Cover letters/ }).click();
+    await page.getByRole("button", { name: /Cover letters/ }).click();
     await page.getByRole("button", { name: "Reset to built-in" }).click();
     await expect(page.getByRole("textbox", { name: "Cover letters prompt" })).toHaveValue("");
   } finally {

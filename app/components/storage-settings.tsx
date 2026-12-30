@@ -7,7 +7,8 @@ import type { LocalSnapshot } from "../lib/local-workspace";
 import { Tile, buttonSecondary, inputClass } from "./ui";
 
 const summary = (s: LocalSnapshot) =>
-  `${s.profile.name || "Unnamed profile"}, ${s.workspace.resumes.length} résumés, ${s.workspace.coverLetters.length} cover letters, ${s.workspace.applicationAnswerDocs.length} answers`;
+  `${s.profile.name || "Unnamed profile"}, ${count(s.workspace.resumes.length, "résumé")}, ${count(s.workspace.coverLetters.length, "cover letter")}, ${count(s.workspace.applicationAnswerDocs.length, "answer")}`;
+const count = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
 
 export function StorageSettings() {
   const { storageMode, browserCopy, adoptBrowserCopy, discardBrowserCopy, exportSnapshot, restoreSnapshot, ready } = useWorkspace();
@@ -22,12 +23,12 @@ export function StorageSettings() {
     try { await action(); } catch (e) { setError(e instanceof Error ? e.message : "That didn't work. Nothing was changed."); } finally { setBusy(false); }
   }
   const description = inAccount
-    ? "Your profile and documents are saved to your TailR account, so they're the same on every computer and in the extension and AI apps. API keys stay on this device."
-    : "This TailR server keeps everything in this browser. Clearing site data erases it, so keep a backup.";
+    ? "Your profile and documents are saved to your Tailr account, so they're the same on every computer and in the extension and AI apps. API keys stay on this device."
+    : "This Tailr server keeps everything in this browser. Clearing site data erases it, so keep a backup.";
   return <Tile span={6} title="Your data" icon={<HardDrive size={16} />} description={description}>
     {browserCopy && <div className="mb-5 rounded-md border border-border p-3 text-xs">
       <p className="font-medium">This browser also has older data: {summary(browserCopy)}.</p>
-      <p className="mt-1 text-muted leading-relaxed">It was saved here before TailR kept your data in your account, and your account already has its own. Keep whichever you want.</p>
+      <p className="mt-1 text-muted leading-relaxed">It was saved here before Tailr kept your data in your account, and your account already has its own. Keep whichever you want.</p>
       <div className="mt-3 flex flex-wrap gap-2">
         <button type="button" className={buttonSecondary} disabled={busy} onClick={() => {
           if (window.confirm("Replace the data in your account with this browser's older copy? Download a backup first if you might want your account's current data back.")) void run(async () => { await adoptBrowserCopy(); setMessage("Your account now has this browser's data."); });

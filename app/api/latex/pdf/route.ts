@@ -51,7 +51,7 @@ export async function POST(req: Request) {
   }
 
   try {
-    const pdfBytes = await compileIsolatedLatex(latex);
+    const pdfBytes = await compileIsolatedLatex(latex, userId);
 
     return new NextResponse(new Uint8Array(pdfBytes), {
       status: 200,

@@ -25,8 +25,10 @@ export default function NewApplicationQuestionPage() {
   const [title, setTitle] = useState("why_this_company");
   const [source, setSource] = useState("");
   const [error, setError] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
 
   async function onCreate() {
+    if (saving) return;
     setError(null);
     const name = title.trim();
     if (!name) {
@@ -36,8 +38,14 @@ export default function NewApplicationQuestionPage() {
 
     const draft = { ...createApplicationAnswerDraft(name), source };
     const next = [draft, ...docs];
-    await persistApplicationAnswerDocs(next);
-    router.push(`/application-questions/${draft.id}`);
+    setSaving(true);
+    try {
+      await persistApplicationAnswerDocs(next);
+      router.push(`/application-questions/${draft.id}`);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Couldn't save. Check your connection and try again.");
+      setSaving(false);
+    }
   }
 
   if (!ready) {
@@ -96,6 +104,7 @@ export default function NewApplicationQuestionPage() {
         <button
           type="button"
           onClick={() => void onCreate()}
+          disabled={saving}
           className="rounded-md bg-accent px-4 py-2 text-sm font-medium text-on-accent hover:bg-accent-hover"
         >
           Create template

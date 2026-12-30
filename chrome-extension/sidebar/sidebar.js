@@ -834,7 +834,7 @@ const AI_PROVIDER_IDS = ["gemini", "anthropic", "openai", "xai", "mistral", "dee
 function aiSettings(from) {
   const record = (value) => (value && typeof value === "object" && !Array.isArray(value) ? value : {});
   return {
-    aiProvider: AI_PROVIDER_IDS.includes(from?.aiProvider) ? from.aiProvider : "ollama",
+    aiProvider: AI_PROVIDER_IDS.includes(from?.aiProvider) ? from.aiProvider : "gemini",
     aiProviderKeys: record(from?.aiProviderKeys),
     aiProviderModels: record(from?.aiProviderModels),
     openAiCompatibleBaseUrl: (from?.openAiCompatibleBaseUrl || "").trim(),
@@ -969,7 +969,10 @@ function parseAppUrl(raw) {
   const value = raw.trim() || DEFAULT_APP_URL;
   const withScheme = /^https?:\/\//i.test(value) ? value : `${/^(localhost|127\.)/i.test(value) ? "http" : "https"}://${value}`;
   try {
-    return new URL(withScheme).origin;
+    const url = new URL(withScheme);
+    // Your profile and session cookie would travel unencrypted over plain http.
+    if (url.protocol === "http:" && !["localhost", "127.0.0.1"].includes(url.hostname)) return null;
+    return url.origin;
   } catch {
     return null;
   }
@@ -978,7 +981,7 @@ function parseAppUrl(raw) {
 async function connectAndSync({ silent }) {
   const appUrl = silent ? state.settings.appUrl : parseAppUrl($("inp-app-url").value);
   if (!appUrl) {
-    setConnectStatus(`That isn't a valid address. Try ${DEFAULT_APP_URL}.`, "bad");
+    setConnectStatus(`Use the app's https:// address, for example ${DEFAULT_APP_URL}.`, "bad");
     return false;
   }
   state.lastSyncAt = Date.now();

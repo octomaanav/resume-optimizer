@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 
 import { currentUserId } from "@/auth";
-import { cloudWorkspacesEnabled, loadCloudProfile, saveCloudProfile } from "@/app/lib/database/cloud-workspace";
+import { cloudWorkspacesEnabled, loadCloudProfile, saveCloudProfile, withoutNulChars } from "@/app/lib/database/cloud-workspace";
 import { ProfileSchema } from "@/app/lib/profile-model";
 
 export const runtime = "nodejs";
@@ -55,6 +55,11 @@ export async function PUT(request: Request) {
     return NextResponse.json({ error: parsed.error.flatten() }, { status: 400 });
   }
 
-  await saveCloudProfile(userId, parsed.data);
-  return NextResponse.json({ profile: parsed.data });
+  try {
+    await saveCloudProfile(userId, parsed.data);
+  } catch (error) {
+    console.error("[profile] save failed:", error);
+    return NextResponse.json({ error: "Your profile couldn't be saved. Try again in a moment." }, { status: 500 });
+  }
+  return NextResponse.json({ profile: withoutNulChars(parsed.data) });
 }

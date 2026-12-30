@@ -62,12 +62,19 @@ test('skip link, section shortcuts and dark paper preview remain usable',async({
   await expect(page.locator('html')).toHaveAttribute('data-theme','dark');
   // The preview is the compiled PDF (white paper whatever the theme).
   await expect(page.locator('iframe[title="Resume PDF preview"]')).toBeVisible({timeout:90_000});
-  await expect(page.getByRole('navigation',{name:'Main navigation'}).getByRole('link',{name:'Documents'})).toHaveAttribute('aria-current','page');
+  await expect(page.getByRole('navigation',{name:'Main navigation'}).getByRole('link',{name:'Resume',exact:true})).toHaveAttribute('aria-current','page');
 });
 
- test('authentication screens have accurate workspace context',async({page})=>{
+ test('authentication screens have accurate workspace context',async({page,context})=>{
+  await context.clearCookies();
   for(const [route,label] of [['/login','Sign in'],['/signup','Create account']]) {
     await page.goto(route);
-    await expect(page.locator('.workspace-topbar').getByText(label,{exact:true})).toBeVisible();
+    await expect(page.locator('.workspace-topbar > span').first()).toHaveText(label);
   }
+  // Signed in, the sign-in screens only pass you on.
+  await context.addCookies(cookies);
+  await page.goto('/login?next=/settings');
+  await expect(page).toHaveURL(/\/settings$/);
+  await page.goto('/signup');
+  await expect(page).toHaveURL(/\/$/);
 });

@@ -2,7 +2,8 @@
 
 import { useRouter } from "next/navigation";
 import { useState } from "react";
-import { createApplicationDraft } from "../../lib/document-schemas";
+import { createApplicationDraft, webUrl } from "../../lib/document-schemas";
+import { canonicalJobKey } from "../../lib/job-discovery";
 import { useHydratedApplications } from "../../lib/use-hydrated-storage";
 import { Field, buttonPrimary, buttonSecondary, inputClass } from "../../components/ui";
 
@@ -14,22 +15,37 @@ export default function NewApplicationPage() {
   const [jobUrl, setJobUrl] = useState("");
   const [jd, setJd] = useState("");
   const [error, setError] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
 
   async function onCreate() {
+    if (saving) return;
     setError(null);
     if (!company.trim() && !role.trim()) {
       setError("Give this application a company or a role — at least one.");
       return;
     }
+    const url = jobUrl.trim() ? webUrl(jobUrl) : undefined;
+    if (url === null) {
+      setError("That job URL doesn't look like a web address. Paste the posting's link, starting with https://.");
+      return;
+    }
     const draft = createApplicationDraft({
       company: company.trim(),
       role: role.trim(),
-      jobUrl: jobUrl.trim() || undefined,
+      jobUrl: url,
+      // The extension finds this entry by the same key when you autofill the posting.
+      jobKey: url ? canonicalJobKey(url) : undefined,
       jd: jd.trim() || undefined,
     });
     const next = [draft, ...docs];
-    await persistApplications(next);
-    router.push(`/applications/${draft.id}`);
+    setSaving(true);
+    try {
+      await persistApplications(next);
+      router.push(`/applications/${draft.id}`);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Couldn't save. Check your connection and try again.");
+      setSaving(false);
+    }
   }
 
   if (!ready) {
@@ -94,7 +110,8 @@ export default function NewApplicationPage() {
         <button type="button" onClick={() => router.push("/applications")} className={buttonSecondary}>
           Cancel
         </button>
-        <button type="button" onClick={() => void onCreate()} className={buttonPrimary}>
+        <button type="button" onClick={() => void onCreate()}
+          disabled={saving} className={buttonPrimary}>
           Create application
         </button>
       </div>

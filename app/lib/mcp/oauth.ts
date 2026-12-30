@@ -14,7 +14,7 @@
  * them. Issued tokens live in api_tokens (app/lib/mcp/tokens.ts).
  */
 import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
-import { and, eq, isNull } from "drizzle-orm";
+import { and, eq, isNull, lt } from "drizzle-orm";
 
 import { db } from "@/app/lib/db";
 import { apiTokens, oauthClients, oauthCodes } from "@/app/lib/db/schema";
@@ -213,6 +213,8 @@ export function verifyConsent(token: string, userId: string): AuthorizeRequest |
 
 export async function createAuthorizationCode(userId: string, request: AuthorizeRequest) {
   const code = randomBytes(32).toString("base64url");
+  // Codes that were never exchanged would otherwise stay forever.
+  await db.delete(oauthCodes).where(lt(oauthCodes.expiresAt, new Date()));
   await db.insert(oauthCodes).values({
     codeHash: hashToken(code),
     clientId: request.clientId,

@@ -212,7 +212,7 @@ export default function ApplicationQuestionDetailPage() {
 
       <p className="text-sm text-muted">
         <Link href="/application-questions" className="underline">
-          ← All Q&A templates
+          ← All saved answers
         </Link>
       </p>
     </div>

@@ -95,7 +95,7 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
       return true;
 
     case "LOG_APPLICATION_AUTOFILL":
-      logApplicationEvent({ ...message.payload, kind: "autofill" })
+      logAutofillOnce(message.payload)
         .then(sendResponse)
         .catch((e) => sendResponse({ error: e.message }));
       return true;
@@ -168,7 +168,14 @@ async function relayToOriginTab(payload, tabId) {
       .catch(() => []);
     frameIds = [...new Set([0, ...injected.map((r) => r.frameId)])];
   }
-  const send = (frameId, message) => withTimeout(chrome.tabs.sendMessage(tabId, message, { frameId }), RELAY_TIMEOUT_MS);
+  const send = (frameId, message) => withTimeout(chrome.tabs.sendMessage(tabId, message, { frameId }), RELAY_TIMEOUT_MS)
+    .catch((error) => {
+      // Given up on: tell the page to stop filling, so it doesn't keep typing unseen.
+      if (FILL_TYPES.has(message?.type) && error?.timedOut) {
+        chrome.tabs.sendMessage(tabId, { type: "CANCEL_FILL" }, { frameId }).catch(() => {});
+      }
+      throw error;
+    });
 
   switch (payload?.type) {
     case "SCRAPE":
@@ -201,6 +208,7 @@ async function relayToOriginTab(payload, tabId) {
         total.skipped += result.skipped;
         total.filledSelectors.push(...result.filledSelectors.map((s) => joinFrame(frameId, s)));
         for (const [s, reason] of Object.entries(result.reasons || {})) total.reasons[joinFrame(frameId, s)] = reason;
+        if (result.tracker?.applicationId) total.tracker = result.tracker;
       }
       return total;
     }
@@ -238,12 +246,22 @@ async function relayToOriginTab(payload, tabId) {
       return last;
     }
 
+    case "FILL_PROFILE_SECTIONS": {
+      // The form may live in an iframe (iCIMS, Greenhouse embeds); stop at the frame that filled something.
+      let last;
+      for (const id of frameIds) {
+        last = await send(id, payload).catch((e) => ({ error: friendlyRelayError(e).message }));
+        if (last?.education || last?.websites || last?.skills) return last;
+      }
+      return last;
+    }
+
     default:
       return send(0, payload);
   }
 }
 
-const FRAME_MESSAGES = new Set(["SCRAPE", "GET_LAST_SCRAPE", "AUTOFILL", "FILL_WORK_EXPERIENCE", "PAGE_ACTIONS", "PAGE_STATUS"]);
+const FRAME_MESSAGES = new Set(["SCRAPE", "GET_LAST_SCRAPE", "AUTOFILL", "FILL_WORK_EXPERIENCE", "FILL_PROFILE_SECTIONS", "PAGE_ACTIONS", "PAGE_STATUS"]);
 const RELAY_TIMEOUT_MS = 60_000; // a form that never answers must not hang the sidebar
 
 const joinFrame = (frameId, selector) => (frameId ? `${frameId}::${selector}` : selector);
@@ -259,9 +277,13 @@ function tagFrame(scrape, frameId) {
   return { ...scrape, fields: (scrape.fields || []).map(tag), resumeFileInputs: (scrape.resumeFileInputs || []).map(tag), coverLetterFileInputs: (scrape.coverLetterFileInputs || []).map(tag) };
 }
 
+const FILL_TYPES = new Set(["AUTOFILL", "FILL_WORK_EXPERIENCE", "FILL_PROFILE_SECTIONS"]);
+
 function withTimeout(promise, ms) {
   let timer;
-  const timeout = new Promise((_, reject) => { timer = setTimeout(() => reject(new Error("The page stopped responding. Refresh it and try again.")), ms); });
+  const timeout = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(Object.assign(new Error("The page stopped responding. Refresh it and try again."), { timedOut: true })), ms);
+  });
   return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
 }
 
@@ -365,10 +387,15 @@ async function appSession(appUrl) {
   return { status: "signed-in", user: { id: String(user.id), name: String(user.name || ""), email: String(user.email || "") } };
 }
 
+/** The API-key settings the app keeps only on this device. */
+const DEVICE_KEY_FIELDS = ["geminiApiKey", "groqApiKey", "anthropicApiKey", "aiProviderKeys"];
+
 async function syncProfileFromApp(appUrl) {
   const base = (appUrl || DEFAULT_APP_URL).replace(/\/$/, "");
 
-  const device = await deviceWorkspaceFromApp(base);
+  // An app tab that is still loading or shows an error page can't be read;
+  // the cloud endpoints below still work without it.
+  const device = await deviceWorkspaceFromApp(base).catch(() => null);
   // Only when the app is set to keep data in this browser. An old browser copy
   // left from before switching to the cloud workspace has none of the résumés.
   if (device?.snapshot && device.mode === "local") {
@@ -406,11 +433,18 @@ async function syncProfileFromApp(appUrl) {
     coverLetterTemplate = latestTemplate(workspace?.coverLetters);
   }
 
-  if (device?.snapshot) {
-    const keys = device.snapshot.workspace.settings;
+  // API keys never leave the device, so the cloud copy has none. Take them
+  // from an open app tab; with no tab, keep the ones from the last sync, as
+  // long as the same account is still signed in.
+  const previous = await chrome.storage.local.get(["workspaceOwner", ...DEVICE_KEY_FIELDS]);
+  const owner = device?.owner ?? (await appSession(base)).user?.id ?? null;
+  const keys = device?.snapshot
+    ? device.snapshot.workspace.settings
+    : owner && owner === previous.workspaceOwner ? previous : null;
+  if (keys) {
     settings = { ...settings, geminiApiKey: keys.geminiApiKey, groqApiKey: keys.groqApiKey, anthropicApiKey: keys.anthropicApiKey, aiProviderKeys: keys.aiProviderKeys || {} };
   }
-  await chrome.storage.local.set({ workspaceStorageMode: "cloud", workspaceOwner: device?.owner ?? null });
+  await chrome.storage.local.set({ workspaceStorageMode: "cloud", workspaceOwner: owner });
   return { profile, settings, applicationAnswerDocs, resumes, coverLetterTemplate };
 }
 
@@ -422,7 +456,7 @@ function latestTemplate(coverLetters) {
 
 /** Use the provider selected in the synced app settings. */
 function buildAiHeaders(settings) {
-  const provider = settings?.aiProvider || "ollama";
+  const provider = settings?.aiProvider || "gemini";
   if (provider === "groq") return { "Content-Type": "application/json", "x-ai-provider": "groq",
     ...(settings?.groqApiKey ? { "x-groq-api-key": settings.groqApiKey.trim() } : {}),
     "x-groq-model": settings?.groqModel || "openai/gpt-oss-120b" };
@@ -453,7 +487,7 @@ function buildAiHeaders(settings) {
 }
 
 async function assertOllamaReachable(appUrl, settings) {
-  if (settings?.aiProvider && settings.aiProvider !== "ollama") return;
+  if ((settings?.aiProvider || "gemini") !== "ollama") return;
   const base = (appUrl || DEFAULT_APP_URL).replace(/\/$/, "");
   const headers = buildAiHeaders(settings);
   let res;
@@ -741,11 +775,15 @@ async function saveQaTemplates({ appUrl, applicationAnswerDocs }) {
 }
 
 /** host+path from a URL, with the usual application/apply/thanks suffixes stripped — same shape as content.js's getJobKey(), used as a fallback when the caller didn't scrape one. */
+/** Must match getJobKey() in content.js and canonicalJobKey() in app/lib/job-discovery.ts. */
 function normalizeJobKey(url) {
   try {
     const u = new URL(url);
+    const host = u.hostname.toLowerCase();
     const cleanPath = u.pathname.replace(/\/application\b|\/apply\b|\/thanks\b/i, "");
-    return `${u.hostname.toLowerCase()}${cleanPath.replace(/\/+$/, "")}`;
+    const names = ["gh_jid", "jk", "vjk", "currentJobId", "jobId", "job_id", "jobid", "reqId", ...(/greenhouse\.io$/.test(host) ? ["token"] : [])];
+    const ids = names.filter((n) => u.searchParams.get(n)).map((n) => `${n}=${u.searchParams.get(n)}`);
+    return `${host}${cleanPath.replace(/\/+$/, "")}${ids.length ? `?${ids.join("&")}` : ""}`;
   } catch {
     return url || "";
   }
@@ -803,6 +841,25 @@ function mergeApplicationEvent(applications, p) {
 }
 
 /**
+ * Autofill fills one field per message, and every frame reports its own fills,
+ * so a single run would log once per field. One log per job covers the run:
+ * later calls for the same job within a few minutes share the first result.
+ */
+const recentAutofillLogs = new Map();
+const AUTOFILL_LOG_WINDOW_MS = 10 * 60_000;
+function logAutofillOnce(payload) {
+  const key = payload?.jobKey || normalizeJobKey(payload?.url || "");
+  const now = Date.now();
+  for (const [k, v] of recentAutofillLogs) if (now - v.at > AUTOFILL_LOG_WINDOW_MS) recentAutofillLogs.delete(k);
+  const recent = recentAutofillLogs.get(key);
+  if (recent) return recent.promise;
+  const promise = logApplicationEvent({ ...payload, kind: "autofill" });
+  recentAutofillLogs.set(key, { at: now, promise });
+  promise.catch(() => recentAutofillLogs.delete(key));
+  return promise;
+}
+
+/**
  * Log an autofill run or a detected submit into the Applications tracker.
  * Respects the user's off-switch and goes through whichever storage mode the
  * signed-in app is actually using — same local/cloud branch saveQaTemplates()
@@ -834,7 +891,8 @@ async function logApplicationEvent(p) {
     method: "PUT",
     credentials: "include",
     headers: { "Content-Type": "application/json", ...ownerHeader },
-    body: JSON.stringify({ applications: merged.applications }),
+    // Only this job's entry, so applications saved elsewhere meanwhile stay.
+    body: JSON.stringify({ changes: { applications: { upsert: [merged.entry], remove: [], order: merged.applications.map((a) => a.id) } } }),
   });
   if (putRes.status === 409) throw new Error("The app account changed. Connect & Sync again.");
   if (!putRes.ok) throw new Error(`Save failed (${putRes.status}).`);
@@ -892,7 +950,7 @@ async function applyApplicationEventToDeviceWorkspace(appUrl, p) {
             // Keep in sync with mergeApplicationEvent() in background.js.
             const now = Date.now();
             const list = Array.isArray(snapshot.workspace.applications) ? [...snapshot.workspace.applications] : [];
-            const normalizeJobKey = (value) => { try { const u = new URL(value); return u.hostname.toLowerCase() + u.pathname.replace(/\/(?:application|apply|thanks)\b/i, "").replace(/\/+$/, ""); } catch { return ""; } };
+            const normalizeJobKey = (value) => { try { const u = new URL(value); const host = u.hostname.toLowerCase(); const names = ["gh_jid", "jk", "vjk", "currentJobId", "jobId", "job_id", "jobid", "reqId", ...(/greenhouse\.io$/.test(host) ? ["token"] : [])]; const ids = names.filter((n) => u.searchParams.get(n)).map((n) => `${n}=${u.searchParams.get(n)}`); return host + u.pathname.replace(/\/(?:application|apply|thanks)\b/i, "").replace(/\/+$/, "") + (ids.length ? `?${ids.join("&")}` : ""); } catch { return ""; } };
             const key = payload.jobKey || normalizeJobKey(payload.url);
             let entry = list.find((a) => (a.jobKey || normalizeJobKey(a.jobUrl || "")) === key);
             if (!entry) {
@@ -985,10 +1043,23 @@ async function editCloudAnswers(base, ops) {
     method: "PUT",
     credentials: "include",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ applicationAnswerDocs: next }),
+    // Only the answers this edit touched, so answers saved elsewhere meanwhile stay.
+    body: JSON.stringify({ changes: { applicationAnswerDocs: listChanges(workspace?.applicationAnswerDocs || [], next) } }),
   });
   if (!put.ok) throw new Error(`Save failed (${put.status}): ${(await put.text()).slice(0, 300)}`);
-  return { applicationAnswerDocs: next };
+  const saved = await put.json().catch(() => null);
+  return { applicationAnswerDocs: saved?.workspace?.applicationAnswerDocs || next };
+}
+
+/** Item-level changes from `before` to `after` (see WorkspacePatchSchema.changes in the app). */
+function listChanges(before, after) {
+  const old = new Map(before.map((item) => [item.id, JSON.stringify(item)]));
+  const ids = new Set(after.map((item) => item.id));
+  return {
+    upsert: after.filter((item) => old.get(item.id) !== JSON.stringify(item)),
+    remove: [...old.keys()].filter((id) => !ids.has(id)),
+    order: after.map((item) => item.id),
+  };
 }
 
 const sameQuestion = (a, b) => String(a || "").toLowerCase().replace(/[^a-z0-9]+/g, " ").trim() === String(b || "").toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
@@ -1020,7 +1091,7 @@ let lastWarmAt = 0;
 async function warmAiModel() {
   if (Date.now() - lastWarmAt < 5 * 60_000) return { ok: true, skipped: true };
   const stored = await chrome.storage.local.get(["appUrl", "aiProvider", "ollamaBaseUrl", "ollamaModel"]);
-  if ((stored.aiProvider || "ollama") !== "ollama") return { ok: true, skipped: true };
+  if ((stored.aiProvider || "gemini") !== "ollama") return { ok: true, skipped: true };
   lastWarmAt = Date.now();
   const appUrl = (stored.appUrl || DEFAULT_APP_URL).replace(/\/$/, "");
   const headers = buildAiHeaders({
@@ -1049,7 +1120,7 @@ async function handleGenerateFieldAnswer({ question, jd, customInstructions, max
 
   const settings = {
     appUrl: (stored.appUrl || DEFAULT_APP_URL).replace(/\/$/, ""),
-    aiProvider: stored.aiProvider || "ollama",
+    aiProvider: stored.aiProvider || "gemini",
     geminiApiKey: stored.geminiApiKey || "",
     groqApiKey: stored.groqApiKey || "",
     groqModel: stored.groqModel || "openai/gpt-oss-120b",

@@ -12,8 +12,10 @@ import {
   useHydratedSettings,
 } from "../lib/use-hydrated-storage";
 import { useWorkspace } from "../lib/workspace-context";
+import { useUnsavedWarning } from "../lib/use-unsaved-warning";
 import { OptimizationModal } from "../components/optimization-modal";
 import { StoryMetaEditor } from "../components/story-meta-editor";
+import { AiErrorMessage } from "@/app/components/ai-error-message";
 
 function chipSplit(value: string): string[] {
   return value
@@ -166,7 +168,11 @@ function SectionHeader({
 export default function ProfilePage() {
   const [profile, setProfile, storageReady] = useHydratedProfile();
   const [settings] = useHydratedSettings();
-  const { saveProfileToCloud } = useWorkspace();
+  const { saveProfileToCloud, profileDirty } = useWorkspace();
+  // The AI rewrite resolves seconds later; applying it must start from the
+  // profile as it is then, not as it was when the request went out.
+  const latestProfile = useRef(profile);
+  useEffect(() => { latestProfile.current = profile; }, [profile]);
   const [savedAt, setSavedAt] = useState<number | null>(null);
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
   const [bulletBusyKey, setBulletBusyKey] = useState<string | null>(null);
@@ -179,6 +185,10 @@ export default function ProfilePage() {
     {},
   );
   const [cloudSyncError, setCloudSyncError] = useState<string | null>(null);
+  // Profile edits live in the workspace context and survive moving between
+  // pages; only closing or reloading the tab (or an unsaved tech list) loses them.
+  const techDrafts = Object.keys(techDraftByProjId).length > 0;
+  useUnsavedWarning(profileDirty || techDrafts, { guardLinks: techDrafts });
   const [optModal, setOptModal] = useState<{
     before: string;
     after: string;
@@ -307,6 +317,7 @@ export default function ProfilePage() {
       if (!nextText) throw new Error("Empty bullet from model.");
 
       function applyOptimized() {
+        const profile = latestProfile.current;
         const eIdx = profile.experience.findIndex((e) => e.id === expId);
         if (eIdx === -1) return;
         const nextExp = [...profile.experience];
@@ -366,6 +377,7 @@ export default function ProfilePage() {
       if (!nextText) throw new Error("Empty bullet from model.");
 
       function applyOptimized() {
+        const profile = latestProfile.current;
         const pIdx = profile.projects.findIndex((p) => p.id === projId);
         if (pIdx === -1) return;
         const nextProj = [...profile.projects];
@@ -437,7 +449,7 @@ export default function ProfilePage() {
 
       {bulletError ? (
         <div className="rounded-md border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-900 dark:border-red-900/50 dark:bg-red-900/20 dark:text-red-100">
-          {bulletError}
+          {<AiErrorMessage message={bulletError} />}
         </div>
       ) : null}
 

@@ -13,6 +13,7 @@ import {
 } from "../../lib/use-hydrated-storage";
 import { WandSparkles } from 'lucide-react';
 import { OptimizationModal } from "../../components/optimization-modal";
+import { AiErrorMessage } from "@/app/components/ai-error-message";
 
 function downloadText(filename: string, text: string) {
   const blob = new Blob([text], { type: "text/plain;charset=utf-8" });
@@ -277,7 +278,7 @@ function OptimizeApplicationQuestionInner() {
 
       {error ? (
         <div className="rounded-md border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-900 dark:border-red-900/50 dark:bg-red-900/20 dark:text-red-100">
-          {error}
+          {<AiErrorMessage message={error} />}
         </div>
       ) : null}
       {toast ? (
@@ -336,7 +337,7 @@ function OptimizeApplicationQuestionInner() {
 
       <p className="text-sm text-muted">
         <Link href="/optimize" className="underline">
-          ← Optimize hub
+          ← All tailoring tools
         </Link>
       </p>
 

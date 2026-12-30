@@ -1,6 +1,7 @@
 import { test, expect, chromium, type BrowserContext, type Page, type Worker } from "@playwright/test";
 import fs from "node:fs";
 import path from "node:path";
+import { applyListChanges } from "../../app/lib/database/workspace-row";
 
 /*
  * Runs the unpacked extension against routed pages. Nothing here needs the app,
@@ -32,7 +33,7 @@ const form = `<!doctype html><meta charset="utf-8"><title>Backend Engineer appli
 /** The user's own prompts, as the app's settings hold them. */
 const SYNCED_PROMPTS = { answer: { prompt: "", skill: "Write like I talk." } };
 
-type Session = { context: BrowserContext; worker: Worker; workspace: { docs: Record<string, unknown>[] }; aiCalls: () => number; auth: { signedIn: boolean } };
+type Session = { context: BrowserContext; worker: Worker; workspace: { docs: Record<string, unknown>[]; applications: Record<string, unknown>[] }; aiCalls: () => number; auth: { signedIn: boolean } };
 
 async function launch(opts: { appUp?: boolean; colorScheme?: "light" | "dark"; signedIn?: boolean } = {}): Promise<Session> {
   const extension = path.resolve("chrome-extension");
@@ -44,7 +45,7 @@ async function launch(opts: { appUp?: boolean; colorScheme?: "light" | "dark"; s
     args: [`--disable-extensions-except=${extension}`, `--load-extension=${extension}`],
   });
   const worker = context.serviceWorkers()[0] || (await context.waitForEvent("serviceworker"));
-  const workspace = { docs: [] as Record<string, unknown>[] };
+  const workspace = { docs: [] as Record<string, unknown>[], applications: [] as Record<string, unknown>[] };
   const auth = { signedIn: opts.signedIn ?? true };
   let aiCalls = 0;
   await context.route(`${APP}/**`, async (route) => {
@@ -54,8 +55,16 @@ async function launch(opts: { appUp?: boolean; colorScheme?: "light" | "dark"; s
     if (!auth.signedIn && url.includes("/api/database/")) return route.fulfill({ status: 401, json: { error: "Unauthorized" } });
     if (url.endsWith("/profiles/me")) return route.fulfill({ json: { profile } });
     if (url.endsWith("/workspace/me")) {
-      if (route.request().method() === "PUT") workspace.docs = route.request().postDataJSON().applicationAnswerDocs;
-      return route.fulfill({ json: { workspace: { settings: { aiProvider: "groq", aiPrompts: SYNCED_PROMPTS }, applicationAnswerDocs: workspace.docs } } });
+      // A PUT is a partial patch: saved answers from the sidebar, applications from the tracker.
+      if (route.request().method() === "PUT") {
+        const patch = route.request().postDataJSON();
+        if (patch.applicationAnswerDocs) workspace.docs = patch.applicationAnswerDocs;
+        if (patch.applications) workspace.applications = patch.applications;
+        // Item-level changes, applied the way the server does.
+        workspace.docs = applyListChanges(workspace.docs as { id: string }[], patch.changes?.applicationAnswerDocs);
+        workspace.applications = applyListChanges(workspace.applications as { id: string }[], patch.changes?.applications);
+      }
+      return route.fulfill({ json: { workspace: { settings: { aiProvider: "groq", aiPrompts: SYNCED_PROMPTS }, applicationAnswerDocs: workspace.docs, applications: workspace.applications } } });
     }
     // Generation only; the Ollama warm-up ping (ollama-health) writes nothing.
     if (url.includes("/api/ai/") && !url.includes("/ollama-health")) aiCalls++;
@@ -126,6 +135,27 @@ test("JSON-LD postings keep their line structure", async () => {
   } finally { await session.context.close(); }
 });
 
+test("syncing with no app tab keeps the device's AI keys, and one autofill run logs the job once", async () => {
+  const session = await launch();
+  try {
+    // Keys come only from an app tab's device storage; the cloud copy never has them.
+    await session.worker.evaluate(() => (globalThis as any).chrome.storage.local.set({ geminiApiKey: "device-key", aiProviderKeys: { openai: "sk-device" }, workspaceOwner: "u1" })); // eslint-disable-line @typescript-eslint/no-explicit-any
+    const { page, panel } = await openOn(session, `${SITE}/jobs/1/apply`, form);
+    await expectSoon(panel.locator("#af-autofill-status-title")).toHaveText("4 ready, 2 to answer");
+    const stored = () => session.worker.evaluate(() => (globalThis as any).chrome.storage.local.get(["aiProvider", "geminiApiKey", "aiProviderKeys", "workspaceOwner"])); // eslint-disable-line @typescript-eslint/no-explicit-any
+    await expect.poll(async () => (await stored()).aiProvider).toBe("groq"); // the sync ran
+    expect(await stored()).toMatchObject({ geminiApiKey: "device-key", aiProviderKeys: { openai: "sk-device" }, workspaceOwner: "u1" });
+
+    await panel.locator("#btn-hero-autofill").click();
+    await expectSoon(panel.locator("#autofill-result")).toContainText("Filled 4 fields");
+    await expect.poll(() => session.workspace.applications.length).toBe(1);
+    const events = (session.workspace.applications[0].events as { type: string }[]).filter((e) => e.type === "autofill");
+    expect(events).toHaveLength(1);
+    await expectSoon(panel.locator("#autofill-result")).toContainText("Logged to Applications");
+    await expectSoon(page.locator("#email")).toHaveValue(profile.email);
+  } finally { await session.context.close(); }
+});
+
 test("autofill fills stored answers, skips the rest without AI, and saves answers once", async () => {
   const session = await launch();
   try {
@@ -137,7 +167,7 @@ test("autofill fills stored answers, skips the rest without AI, and saves answer
     await panel.locator("#btn-hero-autofill").click();
     await expectSoon(page.locator("#first")).toHaveValue(profile.name.split(" ")[0]);
     await expectSoon(page.locator("#email")).toHaveValue(profile.email);
-    await expectSoon(panel.locator("#autofill-result")).toContainText("Filled 4 fields. Skipped 2");
+    await expectSoon(panel.locator("#autofill-result")).toContainText(/Filled 4 fields\..*Skipped 2/);
     await expectSoon(panel.locator("#af-error")).toBeHidden();
     await expectSoon(page.locator("#why")).toHaveValue("");
     expect(session.aiCalls()).toBe(0);
@@ -226,7 +256,7 @@ test("autofill handles every widget the big boards use, and never submits", asyn
   try {
     const { page, panel } = await openOn(session, `${SITE}/jobs/9/apply`, boardForm);
     await panel.locator("#btn-hero-autofill").click();
-    await expectSoon(panel.locator("#autofill-result")).toContainText("Filled 6 fields. Skipped 3");
+    await expectSoon(panel.locator("#autofill-result")).toContainText(/Filled 6 fields\..*Skipped 3/);
     await expect(page.locator(".select__single-value")).toHaveText("No");
     await expect(page.locator("#wd")).toHaveText("LinkedIn");
     await expect(page.locator("._yesno_1 button").first()).toHaveAttribute("aria-pressed", "true");
@@ -307,7 +337,7 @@ test("a form embedded in another site's frame fills too", async () => {
     await session.context.route("http://127.0.0.1:3997/embed/apply", (route) => route.fulfill({ contentType: "text/html", body: form }));
     const { page, panel } = await openOn(session, `${SITE}/careers/7`, `<!doctype html><title>Careers</title><h1>Backend Engineer</h1><iframe src="http://127.0.0.1:3997/embed/apply" width="700" height="600"></iframe>`);
     await panel.locator("#btn-hero-autofill").click();
-    await expectSoon(panel.locator("#autofill-result")).toContainText("Filled 4 fields. Skipped 2");
+    await expectSoon(panel.locator("#autofill-result")).toContainText(/Filled 4 fields\..*Skipped 2/);
     await expect(page.frameLocator('iframe[src*="embed"]').locator("#email")).toHaveValue(profile.email);
   } finally { await session.context.close(); }
 });

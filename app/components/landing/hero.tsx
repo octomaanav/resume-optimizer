@@ -35,7 +35,7 @@ export default function Hero({
         </div>
         <div className="mt-5 text-sm text-muted flex gap-2 items-center">
           <LockKeyhole size={15} />
-          Free · Try it without an account · Your API keys stay on your device
+          Free · Sign in with Google, GitHub or email · Your API keys stay on your device
         </div>
       </div>
       <Artwork systems={systems} onSwitch={onSwitch} />

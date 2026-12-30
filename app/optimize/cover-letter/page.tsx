@@ -13,6 +13,7 @@ import {
 } from "../../lib/use-hydrated-storage";
 import { AiMagicIcon } from "../../components/ai-magic-icon";
 import { OptimizationModal } from "../../components/optimization-modal";
+import { AiErrorMessage } from "@/app/components/ai-error-message";
 
 /** A job description handed over by the extension, kept until a letter is picked. */
 const PENDING_JD_KEY = "tailr:pending-cover-letter-jd";
@@ -298,7 +299,7 @@ function OptimizeCoverLetterInner() {
 
       {error ? (
         <div className="rounded-md border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-900 dark:border-red-900/50 dark:bg-red-900/20 dark:text-red-100">
-          {error}
+          {<AiErrorMessage message={error} />}
         </div>
       ) : null}
 

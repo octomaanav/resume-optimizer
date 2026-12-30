@@ -6,8 +6,17 @@
  * env overrides on top of them — see app/lib/ai-config.ts.
  */
 
-/** The TailR extension's Chrome Web Store listing. */
+/** The Tailr extension's Chrome Web Store listing. */
 export const CHROME_EXTENSION_URL = "https://chromewebstore.google.com/detail/cloemoflhjpenfolneikiaifnoemjjgb";
+/** Where "Send feedback" in the app and on the landing page writes to. */
+export const FEEDBACK_EMAIL = "maanav.vashist@gmail.com";
+
+/** A mailto: link for feedback, naming the page it was sent from (never any workspace data). */
+export function feedbackMailto(page?: string): string {
+  const subject = "Tailr feedback";
+  const body = page ? `\n\n\n(Sent from ${page})` : "";
+  return `mailto:${FEEDBACK_EMAIL}?subject=${encodeURIComponent(subject)}${body ? `&body=${encodeURIComponent(body)}` : ""}`;
+}
 
 /** Where a local Ollama daemon listens unless configured otherwise. */
 export const DEFAULT_OLLAMA_BASE_URL = "http://127.0.0.1:11434";
@@ -42,8 +51,14 @@ export type RateLimit = { limit: number; windowMs: number };
 export const REGISTER_RATE_LIMIT: RateLimit = { limit: 5, windowMs: 60 * 60_000 };
 /** Sign-ups across the whole server, a backstop when addresses rotate. */
 export const REGISTER_GLOBAL_RATE_LIMIT: RateLimit = { limit: 60, windowMs: 60 * 60_000 };
-/** Password attempts against one account. */
+/** Password attempts against one account from one address. */
 export const LOGIN_RATE_LIMIT: RateLimit = { limit: 10, windowMs: 15 * 60_000 };
+/**
+ * Password attempts against one account from all addresses. Far above
+ * LOGIN_RATE_LIMIT, so someone guessing from one address can't lock the owner
+ * out; it only slows guessing spread over many addresses.
+ */
+export const LOGIN_ACCOUNT_RATE_LIMIT: RateLimit = { limit: 100, windowMs: 15 * 60_000 };
 /** Password attempts from one address, across accounts. */
 export const LOGIN_IP_RATE_LIMIT: RateLimit = { limit: 30, windowMs: 15 * 60_000 };
 /** AI generations per signed-in user (each can be a paid provider call). */
@@ -55,23 +70,25 @@ export const MAX_RESUME_UPLOAD_BYTES = 2 * 1024 * 1024;
 /* ── MCP server (app/lib/mcp, /api/mcp) ─────────────────────────────────── */
 /** Tool calls per user. AI tools also count against AI_GENERATE_RATE_LIMIT. */
 export const MCP_RATE_LIMIT: RateLimit = { limit: 120, windowMs: 60_000 };
-/** Failed bearer-token checks per IP, so tokens can't be guessed. */
-export const MCP_AUTH_FAILURE_RATE_LIMIT: RateLimit = { limit: 30, windowMs: 10 * 60_000 };
 
 /** find_jobs: public Greenhouse / Lever / Ashby boards. */
 export const MCP_JOB_SEARCH = {
   maxBoards: 30,            // boards per call
-  concurrency: 6,           // boards fetched at once
+  concurrency: 2,           // boards fetched at once; big boards are several MB each on a 512 MB host
   fetchTimeoutMs: 12_000,
   maxBoardBytes: 15_000_000, // a big company's whole board with descriptions
   descriptionChars: 8_000,  // kept per job for matching
   defaultLimit: 25,
   maxLimit: 100,
 };
-/** OAuth dynamic client registrations per IP. */
-export const OAUTH_REGISTER_RATE_LIMIT: RateLimit = { limit: 20, windowMs: 60 * 60_000 };
-/** OAuth token requests per IP. */
-export const OAUTH_TOKEN_RATE_LIMIT: RateLimit = { limit: 60, windowMs: 10 * 60_000 };
+/**
+ * OAuth dynamic client registrations per IP. Hosted AI apps (claude.ai,
+ * ChatGPT) register and refresh for all their users from a few shared
+ * addresses, so these are generous.
+ */
+export const OAUTH_REGISTER_RATE_LIMIT: RateLimit = { limit: 200, windowMs: 60 * 60_000 };
+/** OAuth token requests per IP (see above). */
+export const OAUTH_TOKEN_RATE_LIMIT: RateLimit = { limit: 1_000, windowMs: 10 * 60_000 };
 /** Lifetimes of OAuth-issued tokens. Personal tokens last until revoked unless given an expiry. */
 export const OAUTH_ACCESS_TOKEN_TTL_MS = 60 * 60_000;
 export const OAUTH_REFRESH_TOKEN_TTL_MS = 30 * 24 * 60 * 60_000;

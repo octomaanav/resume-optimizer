@@ -255,6 +255,9 @@ export default function ResumeDetailPage() {
   }, [latexMode, customLatexDraft, generatedLatex]);
 
   function persist(nextDoc: ResumeDoc) {
+    // Each button saves only part of the draft; re-hydrating from our own save
+    // would throw away the other unsaved edits (title, selection, template…).
+    lastHydrateKey.current = `${nextDoc.id}:${nextDoc.updatedAt}`;
     const next = docs.map((d) => (d.id === nextDoc.id ? nextDoc : d));
     setDocs(next);
     void persistResumes(next);
@@ -968,6 +971,7 @@ export default function ResumeDetailPage() {
                         overrides: overridesDraft,
                         updatedAt: Date.now(),
                       });
+                      setLatexMode("custom");
                     }}
                     className="rounded-lg bg-accent px-2 py-1 text-xs font-medium text-on-accent"
                   >

@@ -74,7 +74,7 @@ test('Settings has no storage switch: the workspace is the account',async({page}
   await expect(page.locator("main").getByText(/^Saved /)).toBeVisible();
   expect((await(await api.get('/api/database/profiles/me')).json()).profile.name).toBe('Account Candidate');
   await page.goto('/settings');
-  await expect(page.getByText(/saved to your TailR account/)).toBeVisible();
+  await expect(page.getByText(/saved to your Tailr account/)).toBeVisible();
   await expect(page.getByRole('button',{name:/Open cloud workspace|Use device storage/})).toHaveCount(0);
   expect(await page.evaluate(id=>localStorage.getItem(`resume-storage-mode:${id}`),owner)).toBe('cloud');
 });
@@ -105,7 +105,7 @@ test('an account with data is never overwritten by a browser copy; Settings offe
     await context.addCookies(user.cookies);const page=await context.newPage();
     await seedBrowser(page,user.owner,oldBrowserWorkspace('Older Browser Copy'));
     await page.goto('/profile');await expect(page.getByLabel('Name',{exact:true})).toHaveValue('Account Copy');
-    await page.goto('/settings');await expect(page.getByText(/This browser also has older data: Older Browser Copy, 1 résumés/)).toBeVisible();
+    await page.goto('/settings');await expect(page.getByText(/This browser also has older data: Older Browser Copy, 1 résumé,/)).toBeVisible();
     expect((await(await user.client.get('/api/database/profiles/me')).json()).profile.name).toBe('Account Copy');
     page.on('dialog',d=>d.accept());
     await page.getByRole('button',{name:'Use this browser’s data'}).click();

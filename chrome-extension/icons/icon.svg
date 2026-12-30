@@ -1,15 +1,24 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
   <defs>
-    <linearGradient id="g" x1="0" y1="0" x2="0.4" y2="1">
-      <stop offset="0" stop-color="#52525b"/>
+    <linearGradient id="bg" x1="0" y1="0" x2="0.35" y2="1">
+      <stop offset="0" stop-color="#27272a"/>
       <stop offset="1" stop-color="#09090b"/>
     </linearGradient>
     <linearGradient id="edge" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0" stop-color="#fff" stop-opacity="0.35"/>
-      <stop offset="1" stop-color="#fff" stop-opacity="0.04"/>
+      <stop offset="0" stop-color="#fff" stop-opacity="0.22"/>
+      <stop offset="1" stop-color="#fff" stop-opacity="0.03"/>
     </linearGradient>
+    <radialGradient id="glow" cx="0.62" cy="0.38" r="0.6">
+      <stop offset="0" stop-color="#5e6ad2" stop-opacity="0.45"/>
+      <stop offset="1" stop-color="#5e6ad2" stop-opacity="0"/>
+    </radialGradient>
   </defs>
-  <rect x="4" y="4" width="120" height="120" rx="28" fill="url(#g)"/>
-  <rect x="6" y="6" width="116" height="116" rx="26" fill="none" stroke="url(#edge)" stroke-width="3"/>
-  <path d="M34 36h60v16H72v44H56V52H34z" fill="#fafafa"/>
+  <rect x="4" y="4" width="120" height="120" rx="28" fill="url(#bg)"/>
+  <rect x="4" y="4" width="120" height="120" rx="28" fill="url(#glow)"/>
+  <rect x="5.5" y="5.5" width="117" height="117" rx="26.5" fill="none" stroke="url(#edge)" stroke-width="2"/>
+  <g transform="translate(25 27) scale(1.95)">
+    <path fill="#8b93ff" d="M0 13 39 2 25 37 16 23Z"/>
+    <path fill="#4f57c9" d="m12 19 27-17-23 21-4 8z"/>
+    <path fill="#c7caff" d="M12 31 16 23 20 27Z"/>
+  </g>
 </svg>

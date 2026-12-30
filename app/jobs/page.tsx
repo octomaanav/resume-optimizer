@@ -6,8 +6,9 @@ import { useWorkspace } from '../lib/workspace-context';
 import { appendApplicationEvent, createApplicationDraft, createResumeDraft } from '../lib/document-schemas';
 import { boundJobCache, canonicalJobKey, DiscoverySchema, jobMatchesFilters, matchJob, reconcileJobs, sourceKey, type DiscoveredJob, type JobSource } from '../lib/job-discovery';
 import { Field, PageHeader, buttonPrimary, buttonSecondary, inputClass } from '../components/ui';
+import { formatListTimestamp } from "@/app/lib/format-date";
 export default function JobsPage() {
-    const { workspace, profile, ready, storageMode, patchWorkspace } = useWorkspace();
+    const { workspace, profile, ready, patchWorkspace } = useWorkspace();
     const router = useRouter();
     const discovery = workspace.settings.jobDiscovery;
     const [now, setNow] = useState(0);
@@ -38,7 +39,16 @@ export default function JobsPage() {
     async function change(patch: Partial<typeof discovery>) { await patchWorkspace({ settings: { jobDiscovery: { ...discovery, ...patch } } }); setConfirm(false); }
     async function refresh() {
         const lines = (sourcesDraft ?? discovery.sources.map(s => `${s.provider}:${s.board}:${s.company}`).join('\n')).trim().split('\n');
-        const sources = DiscoverySchema.parse({ sources: lines.map(line => { const [provider, board, ...name] = line.trim().split(':'); return { provider, board, company: name.join(':') || board }; }) }).sources;
+        const filled = lines.map(line => line.trim()).filter(Boolean);
+        const parsed = DiscoverySchema.safeParse({ sources: filled.map(line => { const [provider, board, ...name] = line.split(':'); return { provider, board, company: name.join(':') || board }; }) });
+        if (!parsed.success) {
+            const issue = parsed.error.issues[0];
+            const index = issue?.path[0] === 'sources' && typeof issue.path[1] === 'number' ? issue.path[1] : -1;
+            throw Error(index >= 0
+                ? `Line ${index + 1} ("${filled[index]}") isn't a board. Write each one as greenhouse:board:Company or lever:board:Company, for example greenhouse:stripe:Stripe. No URLs.`
+                : 'List up to six boards, one per line, as greenhouse:board:Company or lever:board:Company.');
+        }
+        const sources = parsed.data.sources;
         const response = await fetch('/api/jobs', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ sources }) });
         const data = await response.json();
         if (!response.ok)
@@ -85,10 +95,8 @@ export default function JobsPage() {
     }
     if (!ready)
         return <p role="status">Opening job discovery…</p>;
-    if (storageMode !== 'local')
-        return <div><h1>Find jobs</h1><p>Switch to device storage in Settings to keep job matching and your queue local.</p><Link href="/settings">Open Settings</Link></div>;
     return <div className="flex flex-col gap-6">
-    <PageHeader eyebrow="Career pipeline" title="Find jobs" description="Review one role at a time. Matching happens on this device; only employer board identifiers are sent to fetch public postings."/>
+    <PageHeader eyebrow="Career pipeline" title="Find jobs" description="Review one role at a time. Postings come from the public job boards you list below, ranked by how well they match your profile."/>
     {error && <p role="alert">{error}</p>}{notice && <p role="status">{notice}</p>}
     <fieldset disabled={busy} className="grid gap-4 sm:grid-cols-3"><legend className="mb-3 font-semibold">Your job preferences</legend>
       <Field label="Role contains" hint="Comma-separated alternatives; blank means all roles."><input className={inputClass} value={roleDraft ?? discovery.role} onChange={e => setRoleDraft(e.target.value)}/></Field>
@@ -103,7 +111,7 @@ export default function JobsPage() {
     {current ? <article key={current.job.id} className="rounded-lg border border-border p-5 flex flex-col gap-4">
       <p className="eyebrow">Next in your queue · {current.job.company}</p><h2 className="text-xl font-semibold">{current.job.title}</h2><p>{current.job.location || 'Location not provided'}</p>
       <p>Profile skill overlap: {current.score}% · {current.matched.length ? `Matched: ${current.matched.join(', ')}` : 'No exact profile skills found'}. This is keyword overlap, not an eligibility or ATS score.</p>
-      <p className="text-sm text-muted">Verified in employer feed: {new Date(current.job.checkedAt).toLocaleString()}</p>
+      <p className="text-sm text-muted">Verified in employer feed: {formatListTimestamp(new Date(current.job.checkedAt).getTime())}</p>
       <details><summary>Read job description</summary><p className="whitespace-pre-wrap mt-3">{current.job.description || 'Read the full posting on the employer website.'}</p></details>
       <div className="flex flex-wrap gap-3"><button disabled={busy} className={buttonSecondary} onClick={() => void run(() => change({ skipped: [...discovery.skipped, current.job.id].slice(-2000) }))}>Skip / next job</button>
         <button disabled={busy} className={buttonSecondary} onClick={() => void run(async () => { await ensureTracked(current.job); setNotice('Saved to your application tracker.'); })}>Save to tracker</button>
@@ -111,7 +119,7 @@ export default function JobsPage() {
         <a href={current.job.url} target="_blank" rel="noopener noreferrer" className={buttonSecondary} onClick={() => void run(async () => { await ensureTracked(current.job); setNotice('Use the Tailr Chrome extension on the employer page to autofill. Review and submit there, then confirm here.'); })}>Open employer / autofill</a>
         {tracked && <Link href={`/applications/${tracked.id}`} className={buttonSecondary}>View timeline</Link>}
       </div>
-      <p className="text-sm text-muted">Open the employer page and use the Tailr Chrome extension’s Connect &amp; Sync, then Autofill. Review every answer. TailR never submits applications from this queue.</p>
+      <p className="text-sm text-muted">Open the employer page and use the Tailr Chrome extension’s Connect &amp; Sync, then Autofill. Review every answer. Tailr never submits applications from this queue.</p>
       <label className="flex gap-2 items-center"><input type="checkbox" checked={confirm} disabled={busy} onChange={e => setConfirm(e.target.checked)}/>I submitted this application on the employer website</label>
       <button disabled={busy || !confirm} className={buttonPrimary} onClick={() => void run(applied)}>Confirm applied &amp; next</button>
     </article> : <div className="rounded-lg border border-border p-6"><h2 className="font-semibold">No current roles in this queue</h2><p>Refresh postings, broaden your filters, or restore skipped jobs. Closed and unverified roles are excluded.</p></div>}

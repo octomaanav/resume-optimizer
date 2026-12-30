@@ -191,11 +191,15 @@ async function withCompilerSlot<T>(job: () => Promise<T>): Promise<T> {
   try {
     if (platform() === "linux") {
       try {
-        const [limitText, usedText] = await Promise.all([
+        const [limitText, usedText, statText] = await Promise.all([
           readFile('/sys/fs/cgroup/memory.max', 'utf8'),
           readFile('/sys/fs/cgroup/memory.current', 'utf8'),
+          readFile('/sys/fs/cgroup/memory.stat', 'utf8').catch(() => ''),
         ]);
-        const limit = Number(limitText.trim()), used = Number(usedText.trim());
+        // memory.current counts file cache too, which the kernel drops under
+        // pressure; counting it would refuse builds that would fit.
+        const reclaimable = Number(/^inactive_file (\d+)$/m.exec(statText)?.[1] ?? 0);
+        const limit = Number(limitText.trim()), used = Number(usedText.trim()) - reclaimable;
         if (Number.isFinite(limit) && Number.isFinite(used) && limit - used < 256 * 1024 * 1024) {
           throw new LatexCompileError('PDF export needs more free server memory. Try again shortly, or download the .tex file and compile locally.', 503);
         }
@@ -229,8 +233,26 @@ async function cachedCompile(kind: string, latex: string, compile: () => Promise
   return bytes;
 }
 
-export function compileIsolatedLatex(latex: string) {
-  return cachedCompile('isolated', latex, () => withCompilerSlot(() => compileIsolatedWithRefill(latex)));
+/**
+ * Accounts with a hand-written compile in progress. There is one compiler for
+ * everyone, so one account sending TeX that never finishes could otherwise
+ * fill the queue and block PDF export for every user; each gets one at a time.
+ */
+const customCompilesInFlight = (globalThis as typeof globalThis & { __customLatexOwners?: Set<string> }).__customLatexOwners ??= new Set<string>();
+
+/** Compiles hand-written TeX in the sandbox. `owner` (the account) limits it to one compile at a time per account. */
+export function compileIsolatedLatex(latex: string, owner?: string) {
+  return cachedCompile('isolated', latex, async () => {
+    if (owner && customCompilesInFlight.has(owner)) {
+      throw new LatexCompileError('Your previous PDF is still building. Wait for it to finish, then try again.', 429);
+    }
+    if (owner) customCompilesInFlight.add(owner);
+    try {
+      return await withCompilerSlot(() => compileIsolatedWithRefill(latex));
+    } finally {
+      if (owner) customCompilesInFlight.delete(owner);
+    }
+  });
 }
 export function compileTrustedTemplateLatex(latex: string) {
   return cachedCompile('trusted', latex, () => withCompilerSlot(() => compileTrustedTemplateLatexInner(latex)));

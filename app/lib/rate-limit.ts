@@ -37,11 +37,17 @@ export function rateLimit(key: string, { limit, windowMs }: RateLimit): number {
 }
 
 /**
- * The client's address as the hosting proxy reports it. Render (and most
- * hosts) append the connecting address to X-Forwarded-For, so the last entry
- * is the one a client cannot forge.
+ * The client's address as the hosting proxy reports it. Render sits behind
+ * Cloudflare, which sets CF-Connecting-IP itself (a client's own copy is
+ * replaced), whereas Render only appends to X-Forwarded-For, so its last
+ * entry can be a proxy that every visitor shares. `CLIENT_IP_HEADER` names
+ * another header for a different host.
  */
 export function clientIp(req: Request): string {
+  for (const name of [process.env.CLIENT_IP_HEADER, "cf-connecting-ip", "true-client-ip"]) {
+    const value = name ? req.headers.get(name)?.split(",")[0]?.trim() : "";
+    if (value) return value;
+  }
   const forwarded = req.headers.get("x-forwarded-for");
   const last = forwarded?.split(",").map((part) => part.trim()).filter(Boolean).pop();
   return last || req.headers.get("x-real-ip")?.trim() || "unknown";

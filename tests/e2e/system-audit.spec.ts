@@ -59,7 +59,7 @@ test('system 06 failed profile save never shows success', async ({ page }) => {
   await page.route('**/api/database/profiles/me', route => route.request().method() === 'PUT' ? route.fulfill({ status: 503, json: { error: 'Save temporarily unavailable' } }) : route.continue());
   await page.getByRole('button', { name: 'Save', exact: true }).first().click();
   await expect(page.getByText(/Could not save profile/)).toBeVisible();
-  await expect(page.getByText(/^Saved /)).toHaveCount(0);
+  await expect(page.locator('main').getByText(/^Saved /)).toHaveCount(0);
 });
 
 test('system 07 edits typed during profile save survive the response', async ({ page }) => {

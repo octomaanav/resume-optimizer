@@ -847,7 +847,9 @@ export async function generateForUser(req: Request, userId: string) {
 
   const parsed = GenerateRequestSchema.safeParse(body);
   if (!parsed.success) {
-    return new Response(parsed.error.message, { status: 400 });
+    const issue = parsed.error.issues[0];
+    const where = issue?.path.length ? ` (${issue.path.join(".")})` : "";
+    return new Response(`The request was missing or had an invalid field${where}: ${issue?.message ?? "invalid input"}.`, { status: 400 });
   }
 
   const input = parsed.data;

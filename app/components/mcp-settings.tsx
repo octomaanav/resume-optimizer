@@ -2,7 +2,7 @@
 
 /**
  * Settings → AI apps & MCP: how to connect Claude, ChatGPT, Cursor and other
- * MCP clients to TailR, personal access tokens, and connected apps.
+ * MCP clients to Tailr, personal access tokens, and connected apps.
  * Server side: /api/mcp/tokens, app/lib/mcp/.
  */
 import { useCallback, useEffect, useState } from "react";
@@ -18,7 +18,7 @@ type Overview = { mcpUrl: string; cloudWorkspaces: boolean; personal: PersonalTo
 const SCOPE_TEXT: Record<Scope, string> = {
   read: "Read profile & documents",
   write: "Edit profile & saved answers",
-  ai: "Run TailR's AI writing",
+  ai: "Run Tailr's AI writing",
 };
 
 const when = (iso: string | null) => (iso ? new Date(iso).toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" }) : "never");
@@ -46,7 +46,7 @@ export function McpSettings() {
   const [name, setName] = useState("");
   const [scopes, setScopes] = useState<Scope[]>(["read"]);
   const [expires, setExpires] = useState<string>("90");
-  const [created, setCreated] = useState<{ token: string; name: string } | null>(null);
+  const [created, setCreated] = useState<{ id: string; token: string; name: string } | null>(null);
   const [busy, setBusy] = useState(false);
 
   const load = useCallback(async () => {
@@ -74,7 +74,7 @@ export function McpSettings() {
       });
       const body = await res.json();
       if (!res.ok) throw new Error(body.error || "Couldn't create the token.");
-      setCreated({ token: body.token, name: name.trim() });
+      setCreated({ id: body.id, token: body.token, name: name.trim() });
       setName("");
       await load();
     } catch (e) {
@@ -88,6 +88,8 @@ export function McpSettings() {
     if (!window.confirm(`${what}? Apps using it stop working right away.`)) return;
     const res = await fetch(`/api/mcp/tokens/${id}`, { method: "DELETE" });
     if (!res.ok) setError("Couldn't revoke it. Try again.");
+    // Don't leave a revoked token on screen as if it could still be used.
+    else setCreated((c) => (c?.id === id ? null : c));
     await load();
   }
 
@@ -100,19 +102,19 @@ export function McpSettings() {
       span={6}
       title={<span id="mcp">AI apps &amp; MCP</span>}
       icon={<Plug size={16} />}
-      description="Let Claude, ChatGPT, Cursor or any app that supports the Model Context Protocol use your TailR profile, documents and writing checks."
+      description="Let Claude, ChatGPT, Cursor or any app that supports the Model Context Protocol use your Tailr profile, documents and writing checks."
     >
       <div className="flex flex-col gap-6">
         <div className="flex flex-wrap gap-6">
           <div className="min-w-0 flex-1 basis-80">
             <p className="text-sm font-medium">Connect an app with sign-in (OAuth)</p>
             <p className="mt-1 text-xs leading-relaxed text-muted">
-              In claude.ai or Claude Desktop: Settings → Connectors → Add custom connector. In ChatGPT: Settings → Connectors (developer mode). Paste this address; the app opens a TailR page where you approve it.
+              In claude.ai or Claude Desktop: Settings → Connectors → Add custom connector. In ChatGPT: Settings → Connectors (developer mode). Paste this address; the app opens a Tailr page where you approve it.
             </p>
             <div className="mt-3">{url ? <CopyField value={url} label="MCP server address" /> : <p className="text-xs text-muted">Loading…</p>}</div>
             {data && !data.cloudWorkspaces && (
               <p className="mt-3 rounded-md border border-border bg-surface-sunken p-3 text-xs leading-relaxed text-muted">
-                This server keeps your profile and documents in your browser, so an app connected this way can only use tools that don&apos;t need them (like job keywords). For full access, use the local bridge below: it reaches your browser data through the TailR extension.
+                This server keeps your profile and documents in your browser, so an app connected this way can only use tools that don&apos;t need them (like job keywords). For full access, use the local bridge below: it reaches your browser data through the Tailr extension.
               </p>
             )}
           </div>
@@ -120,7 +122,7 @@ export function McpSettings() {
           <div className="min-w-0 flex-1 basis-80">
             <p className="text-sm font-medium">Local bridge (desktop apps + your browser)</p>
             <p className="mt-1 text-xs leading-relaxed text-muted">
-              For Claude Desktop, Claude Code, Cursor and other apps on this computer. It works through the TailR Chrome extension, so it can use your TailR data and the API keys stored in this browser, find jobs, read job pages and fill application forms. It submits only if you turn that on in the extension. It needs Node.js 20 or newer. Run this in Terminal:
+              For Claude Desktop, Claude Code, Cursor and other apps on this computer. It works through the Tailr Chrome extension, so it can use your Tailr data and the API keys stored in this browser, find jobs, read job pages and fill application forms. It submits only if you turn that on in the extension. It needs Node.js 20 or newer. Run this in Terminal:
             </p>
             <div className="mt-3">
               {url ? (
@@ -130,7 +132,7 @@ export function McpSettings() {
               )}
             </div>
             <p className="mt-2 text-xs leading-relaxed text-muted">
-              The TailR sidebar shows this command with your extension&apos;s id filled in (Settings → AI apps). Install prints what to add to your AI app. AI apps can only use job pages, plus sites you allow in the sidebar.
+              The Tailr sidebar shows this command with your extension&apos;s id filled in (Settings → AI apps). Install prints what to add to your AI app. AI apps can only use job pages, plus sites you allow in the sidebar.
             </p>
           </div>
         </div>

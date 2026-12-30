@@ -485,10 +485,52 @@ export const WorkspacePatchSchema = z
     resumeOptimizations: ResumeOptMapSchema.optional(),
     coverLetterOptimizations: CoverOptMapSchema.optional(),
     applicationAnswerOptimizations: AppAnswerOptMapSchema.optional(),
+    /**
+     * Item-level edits to the document lists, applied to whatever the server
+     * holds now. A tab working from an older copy then can't erase items
+     * another tab (or the extension) added meanwhile, as a full list would.
+     */
+    changes: z
+      .object({
+        resumes: listChangesSchema(ResumeDocSchema),
+        coverLetters: listChangesSchema(CoverLetterDocSchema),
+        applicationAnswerDocs: listChangesSchema(ApplicationAnswerDocSchema),
+        applications: listChangesSchema(ApplicationDocSchema),
+      })
+      .partial()
+      .strict()
+      .optional(),
   })
   .strict();
 
+function listChangesSchema<T extends z.ZodTypeAny>(item: T) {
+  return z
+    .object({
+      upsert: z.array(item).default([]),
+      remove: z.array(z.string()).default([]),
+      /** Ids in the order the client shows them; items the client never saw keep their place. */
+      order: z.array(z.string()).optional(),
+    })
+    .strict()
+    .optional();
+}
+
+export const WORKSPACE_LIST_KEYS = ["resumes", "coverLetters", "applicationAnswerDocs", "applications"] as const;
+export type WorkspaceListKey = (typeof WORKSPACE_LIST_KEYS)[number];
+
 export type WorkspacePatch = z.infer<typeof WorkspacePatchSchema>;
+
+/** An http(s) address, normalised; null when `raw` isn't one (a link we'd show must not be javascript: or similar). */
+export function webUrl(raw: string | undefined): string | null {
+  const value = raw?.trim();
+  if (!value) return null;
+  try {
+    const url = new URL(/^[a-z][a-z0-9+.-]*:/i.test(value) ? value : `https://${value}`);
+    return url.protocol === "https:" || url.protocol === "http:" ? url.href : null;
+  } catch {
+    return null;
+  }
+}
 
 export function defaultWorkspacePayload(): WorkspacePayload {
   return WorkspacePayloadSchema.parse({

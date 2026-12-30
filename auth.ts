@@ -8,7 +8,7 @@
  */
 import { compare } from "bcryptjs";
 import { eq } from "drizzle-orm";
-import NextAuth from "next-auth";
+import NextAuth, { CredentialsSignin } from "next-auth";
 import Credentials from "next-auth/providers/credentials";
 import GitHub from "next-auth/providers/github";
 import Google from "next-auth/providers/google";
@@ -22,8 +22,13 @@ import {
   users,
   verificationTokens,
 } from "@/app/lib/db/schema";
-import { LOGIN_IP_RATE_LIMIT, LOGIN_RATE_LIMIT } from "@/app/lib/constants";
+import { LOGIN_IP_RATE_LIMIT, LOGIN_ACCOUNT_RATE_LIMIT, LOGIN_RATE_LIMIT } from "@/app/lib/constants";
 import { clientIp, rateLimit } from "@/app/lib/rate-limit";
+
+/** Too many attempts: the sign-in form says so instead of "wrong password". */
+class TooManyAttempts extends CredentialsSignin {
+  code = "rate_limited";
+}
 
 const CredentialsSchema = z.object({
   email: z.string().email(),
@@ -76,11 +81,13 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
 
         const { email, password } = parsed.data;
         // Each attempt can cost a bcrypt compare; cap guesses per account and per address.
+        const ip = clientIp(request);
         if (
-          rateLimit(`login:${email.toLowerCase()}`, LOGIN_RATE_LIMIT) ||
-          rateLimit(`login-ip:${clientIp(request)}`, LOGIN_IP_RATE_LIMIT)
+          rateLimit(`login:${email.toLowerCase()}:${ip}`, LOGIN_RATE_LIMIT) ||
+          rateLimit(`login-ip:${ip}`, LOGIN_IP_RATE_LIMIT) ||
+          rateLimit(`login:${email.toLowerCase()}`, LOGIN_ACCOUNT_RATE_LIMIT)
         ) {
-          return null;
+          throw new TooManyAttempts();
         }
         const row = await db.query.users.findFirst({
           where: eq(users.email, email.toLowerCase()),
@@ -107,8 +114,22 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
       if (account?.provider === "google") return profile?.email_verified === true;
       return true;
     },
-    jwt({ token, user }) {
-      if (user?.id) token.sub = user.id;
+    async jwt({ token, user, account }) {
+      if (user?.id) {
+        token.sub = user.id;
+        if (account?.provider) token.provider = account.provider;
+        return token;
+      }
+      // A password session lasts only while the account still has that
+      // password. linkAccount() removes an unproven one when the real owner
+      // signs in with Google, which must also end whoever set it's session.
+      if (token.provider === "credentials" && token.sub) {
+        const row = await db.query.users.findFirst({
+          where: eq(users.id, token.sub),
+          columns: { passwordHash: true },
+        });
+        if (!row?.passwordHash) return null;
+      }
       return token;
     },
     session({ session, token }) {

@@ -12,6 +12,11 @@
   if (window.__resumeOptimizerInjected) return;
   window.__resumeOptimizerInjected = true;
 
+  // Remember selects the applicant changed by hand, so their first option counts as an answer.
+  document.addEventListener("change", (e) => {
+    if (e.isTrusted && e.target instanceof HTMLSelectElement) e.target.dataset.roUserPicked = "1";
+  }, true);
+
   chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     if (message.type === "TOGGLE_OVERLAY") {
       toggleOverlay();
@@ -61,7 +66,8 @@
 
             try {
               const meta = extractJobMeta();
-              tracker = await chrome.runtime.sendMessage({
+              // Never let a slow or sleeping app hold up the fill result.
+              tracker = await Promise.race([chrome.runtime.sendMessage({
                 type: "LOG_APPLICATION_AUTOFILL",
                 payload: {
                   url: location.href,
@@ -72,7 +78,7 @@
                   role: meta.role,
                   jd: (cachedScrape?.jd || "").slice(0, 8000),
                 },
-              });
+              }), new Promise((resolve) => setTimeout(() => resolve(null), 8000))]);
             } catch {
               // Best-effort — autofill result is reported either way.
             }
@@ -81,6 +87,11 @@
         })
         .catch(() => sendResponse({ ok: true, filled: 0, skipped: (message.answers || []).length }));
       return true; // keep port open for async response
+    }
+    if (message.type === "CANCEL_FILL") {
+      fillRun++;
+      sendResponse({ ok: true });
+      return;
     }
     if (message.type === "ATTACH_RESUME_PDF") {
       const result = attachResumePdf(message.selector, message.base64Pdf, message.filename);
@@ -570,23 +581,43 @@ function startAutoDetection() {
 
   // Re-scan when the DOM changes substantially (Workday is a SPA, Greenhouse
   // injects the EEOC section after the rest of the form, etc.).
+  // Only on pages that look like a job board or application: runAutoScrape()
+  // ignores every other page, so watching them would only cost CPU.
   let observer;
-  try {
-    observer = new MutationObserver(() => scheduleAutoScrape(700));
-    observer.observe(document.documentElement, {
-      childList: true,
-      subtree: true,
-    });
-  } catch {
-    // ignore
-  }
+  const observeIfRelevant = () => {
+    if (observer || (!isKnownAts() && !looksLikeApplicationPage())) return;
+    try {
+      observer = new MutationObserver(() => scheduleAutoScrape(700));
+      observer.observe(document.documentElement, {
+        childList: true,
+        subtree: true,
+      });
+    } catch {
+      // ignore
+    }
+  };
+  observeIfRelevant();
 
   // Re-scan on SPA navigation (Workday, Ashby, etc.)
   let lastUrl = location.href;
-  setInterval(() => {
+  const tick = setInterval(() => {
+    // The extension was updated or reloaded: this copy can no longer reach it.
+    // Step aside so the copy Chrome injects next owns the page alone.
+    if (!chrome.runtime?.id) {
+      clearInterval(tick);
+      observer?.disconnect();
+      removeEssayButtons();
+      return;
+    }
+    // An embedded application form can show up after the page loads.
+    if (!observer && isKnownAts()) {
+      observeIfRelevant();
+      scheduleAutoScrape(300);
+    }
     if (location.href !== lastUrl) {
       lastUrl = location.href;
       cachedScrape = null;
+      observeIfRelevant();
       scheduleAutoScrape(900);
     }
   }, 1500);
@@ -598,6 +629,11 @@ function startAutoDetection() {
     window.addEventListener("load", () => scheduleAutoScrape(1200), { once: true });
   }
 }
+
+// A panel, pill or Generate buttons left by an earlier copy of the extension
+// (before an update or reload) talk to an extension that no longer exists.
+// Replace them; this copy recreates what the page needs.
+for (const el of document.querySelectorAll(`#${OVERLAY_ID}, #${PILL_ID}, .ro-ai-gen-btn, .ro-ai-menu-host`)) el.remove();
 
 // Kick off auto-detection. Safe even on non-ATS pages — gated inside.
 startAutoDetection();
@@ -633,6 +669,19 @@ function scrapePage() {
  * parsing extractJdFromScriptTags() already does for the JD text, since most
  * ATS pages that embed a description also embed a title/hiringOrganization.
  */
+function jobLdFitsPage(obj, role) {
+  try {
+    if (obj.url) {
+      const posted = new URL(obj.url, location.href);
+      if (posted.hostname === location.hostname && posted.pathname.replace(/\/$/, "") !== location.pathname.replace(/\/$/, "")) return false;
+    }
+  } catch { /* a malformed url says nothing either way */ }
+  if (!role) return true;
+  const needle = role.toLowerCase();
+  const heading = [...document.querySelectorAll("h1, h2")].slice(0, 6).map((h) => h.textContent || "").join(" ");
+  return `${document.title} ${heading}`.toLowerCase().includes(needle);
+}
+
 function extractJobMeta() {
   try {
     const jsonLdScripts = document.querySelectorAll('script[type="application/ld+json"]');
@@ -645,6 +694,9 @@ function extractJobMeta() {
         if (obj) {
           const company = (obj.hiringOrganization?.name || "").trim();
           const role = (obj.title || "").trim();
+          // A single-page board can keep the previous job's JSON-LD after
+          // moving to another posting; trust it only while it fits this page.
+          if (!jobLdFitsPage(obj, role)) continue;
           if (company || role) return { company, role };
         }
       } catch {}
@@ -674,8 +726,12 @@ function getJobPath() {
 
 /** Must match background.js normalizeJobKey() and canonicalJobKey() in app/lib/job-discovery.ts. */
 function getJobKey() {
+  const host = location.hostname.toLowerCase();
   const cleanPath = location.pathname.replace(/\/application\b|\/apply\b|\/thanks\b/i, "");
-  return `${location.hostname.toLowerCase()}${cleanPath.replace(/\/+$/, "")}`;
+  const params = new URLSearchParams(location.search);
+  const names = ["gh_jid", "jk", "vjk", "currentJobId", "jobId", "job_id", "jobid", "reqId", ...(/greenhouse\.io$/.test(host) ? ["token"] : [])];
+  const ids = names.filter((n) => params.get(n)).map((n) => `${n}=${params.get(n)}`);
+  return `${host}${cleanPath.replace(/\/+$/, "")}${ids.length ? `?${ids.join("&")}` : ""}`;
 }
 
 /**
@@ -1017,8 +1073,8 @@ function choiceQuestion(el) {
 function currentAnswer({ el, kind, options }) {
   if (kind === "select") {
     const opt = el.selectedOptions[0];
-    // The browser preselects the first option; that isn't an answer.
-    return !opt || isPlaceholderText(opt.text) || (el.selectedIndex === 0 && !opt.defaultSelected) ? "" : opt.text.trim();
+    // The browser preselects the first option; that isn't an answer, unless the applicant picked it.
+    return !opt || isPlaceholderText(opt.text) || (el.selectedIndex === 0 && !opt.defaultSelected && !el.dataset.roUserPicked) ? "" : opt.text.trim();
   }
   if (kind === "choice" || kind === "multi" || kind === "checkbox") return options.filter((o) => isChosen(o.el)).map((o) => o.text || "Yes").join(", ");
   const control = selectControl(el);
@@ -1624,10 +1680,18 @@ async function waitFor(fn, timeoutMs, stepMs = 60) {
  * answers: Array<{ selector, label, text }>
  * @returns {{ filled: number, skipped: number, filledSelectors: string[], reasons: Record<string, string> }}
  */
+/**
+ * Bumped when the sidebar gives up waiting (CANCEL_FILL): a fill that started
+ * before stops at its next field instead of typing into the page unseen.
+ */
+let fillRun = 0;
+
 async function autofill(answers) {
+  const run = fillRun;
   const filledSelectors = [];
   const reasons = {};
   for (const answer of answers) {
+    if (run !== fillRun) break;
     if (!answer.text?.trim()) continue;
     const result = await Promise.race([
       fillAnswer(answer).catch((e) => {
@@ -3120,7 +3184,8 @@ function setCurrentBox(panel, exp, index) {
 }
 
 async function fillOneExperiencePanel(panel, exp, index = 0) {
-  const set = (el, value) => { if (el && value && el.value !== value) { fireInput(el, value); el.dispatchEvent(new Event("blur", { bubbles: true })); } };
+  // Fill only empty boxes: what the user already typed in this entry stays.
+  const set = (el, value) => { if (el && value && !String(el.value || "").trim()) { fireInput(el, value); el.dispatchEvent(new Event("blur", { bubbles: true })); } };
   set(findFieldInPanel(panel, ["jobTitle"], ["job title", "title", "position", "role"]), exp.title || "");
   set(findFieldInPanel(panel, ["company"], ["company", "employer", "organization", "organisation"]), exp.company || "");
   if (exp.location) set(findFieldInPanel(panel, ["location"], ["location", "city"]), exp.location);
@@ -3165,7 +3230,9 @@ async function fillWorkExperience(experiences, { auto = false } = {}) {
   const used = new Set();
 
   let filled = 0;
+  const run = fillRun;
   for (const [index, exp] of experiences.entries()) {
+    if (run !== fillRun) break;
     const panels = getExperiencePanels(section).filter((p) => !used.has(p));
     const company = (exp.company || "").trim().toLowerCase(), title = (exp.title || "").trim().toLowerCase();
     // Reuse this job's own entry, then one only its title was filled in
@@ -3290,7 +3357,9 @@ async function fillRepeatingSection(section, items, { anchor, fill, sameAs, fits
   const valueOf = (a) => (a.tagName === "BUTTON" ? (isPlaceholderText((a.innerText || "").trim()) ? "" : a.innerText) : a.value || "").trim().toLowerCase();
   const used = new Set();
   let filled = 0;
+  const run = fillRun;
   for (const item of items) {
+    if (run !== fillRun) break;
     // Already on the form (a second run, or the applicant typed it): leave it.
     if (anchors().some((a) => sameAs(valueOf(a), item))) continue;
     let target = anchors().find((a) => !used.has(a) && !valueOf(a) && fits(a, item));
@@ -3368,7 +3437,9 @@ async function fillSkillsSection(section, skills) {
   };
   const has = (text) => chosen().includes(` ${text.toLowerCase()} `) || chosen().includes(`(${text.toLowerCase()})`);
   let added = 0;
+  const run = fillRun;
   for (const skill of skills.slice(0, 20)) {
+    if (run !== fillRun) break;
     if (has(skill)) continue;
     if (await fillPicker(input, skill, { wait: 900, skipIf: (option) => has(option.text) })) added++;
   }

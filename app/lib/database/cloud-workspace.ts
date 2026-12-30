@@ -13,6 +13,19 @@ import type { WorkspacePatch, WorkspacePayload } from "@/app/lib/document-schema
 import type { Profile } from "@/app/lib/profile-model";
 import { withoutApiKeys } from "@/app/lib/storage-policy";
 
+/**
+ * Postgres text and jsonb reject the NUL character, which text copied out of
+ * a PDF can carry. Left in, it fails the whole save; it is never meaningful.
+ */
+export function withoutNulChars<T>(value: T): T {
+  if (typeof value === "string") return (value.includes("\u0000") ? value.replace(/\u0000/g, "") : value) as T;
+  if (Array.isArray(value)) return value.map(withoutNulChars) as T;
+  if (value && typeof value === "object") {
+    return Object.fromEntries(Object.entries(value).map(([k, v]) => [withoutNulChars(k), withoutNulChars(v)])) as T;
+  }
+  return value;
+}
+
 export const cloudWorkspacesEnabled = () => process.env.NEXT_PUBLIC_CLOUD_WORKSPACES_ENABLED !== "false";
 
 /** Reads the user's workspace row, creating an empty one on first access. */
@@ -49,7 +62,7 @@ export async function patchCloudWorkspace(
     if (!locked) throw new Error("Workspace read failed");
     const current = rowToWorkspacePayload(locked);
     // A function patch is computed from the locked row, so it can't be stale.
-    const merged = mergeWorkspacePatch(current, typeof patch === "function" ? patch(current) : patch);
+    const merged = mergeWorkspacePatch(current, withoutNulChars(typeof patch === "function" ? patch(current) : patch));
     merged.settings = withoutApiKeys(merged.settings);
     const next = workspacePayloadToRow(userId, merged);
     await tx.insert(userWorkspace).values(next).onConflictDoUpdate({ target: userWorkspace.id, set: { ...next, updatedAt: new Date() } });
@@ -70,6 +83,6 @@ export async function loadCloudProfile(userId: string): Promise<Profile> {
 }
 
 export async function saveCloudProfile(userId: string, profile: Profile) {
-  const row = profileToRow(userId, profile);
+  const row = profileToRow(userId, withoutNulChars(profile));
   await db.insert(profiles).values(row).onConflictDoUpdate({ target: profiles.id, set: { ...row, updatedAt: new Date() } });
 }

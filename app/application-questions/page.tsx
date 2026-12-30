@@ -104,7 +104,7 @@ export default function ApplicationQuestionsPage() {
       <div className="flex flex-wrap items-start justify-between gap-4">
         <div>
           <h1 className="text-2xl font-bold tracking-tight">
-            Application Q&A
+            Saved answers
           </h1>
           <p className="mt-1 text-sm text-muted">
             Save reusable answers to common questions. Organize them by job board for autofill, then tailor each answer to the role.
@@ -154,8 +154,8 @@ export default function ApplicationQuestionsPage() {
         <div className="rounded-lg border border-dashed border-border p-8 text-center text-sm text-muted">
           <p>
             {activeTab === "all"
-              ? "No Q&A templates yet. Create one, paste the employer's question text, write a base answer, then run Optimize with each job's JD."
-              : `No Q&A templates saved for ${boardLabel(activeTab)} yet.`}
+              ? "No saved answers yet. Create one, paste the employer's question text, write a base answer, then run Optimize with each job's JD."
+              : `No saved answers for ${boardLabel(activeTab)} yet.`}
           </p>
           <Link
             href="/application-questions/new"
@@ -218,6 +218,7 @@ export default function ApplicationQuestionsPage() {
                         <button
                           type="button"
                           onClick={() => {
+                            if (!window.confirm(`Delete "${doc.title}"? This cannot be undone.`)) return;
                             const next = docs.filter((d) => d.id !== doc.id);
                             setDocs(next);
                             void persistApplicationAnswerDocs(next);

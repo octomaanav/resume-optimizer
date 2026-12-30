@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useUnsavedWarning } from "@/app/lib/use-unsaved-warning";
 import { useParams } from "next/navigation";
 import Link from "next/link";
 import type { CoverLetterDoc } from "../../lib/document-schemas";
@@ -57,6 +58,8 @@ export default function CoverLetterDetailPage() {
     // Same guarded re-hydrate-on-identity-change pattern as resumes/[id]/page.tsx.
     hydrateFromDoc(doc);
   }, [doc, hydrateFromDoc]);
+
+  useUnsavedWarning(!!doc && (title !== doc.title || template !== (doc.templateMarkdown ?? "")));
 
   function persist(nextDoc: CoverLetterDoc) {
     const next = docs.map((d) => (d.id === nextDoc.id ? nextDoc : d));

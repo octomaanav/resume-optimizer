@@ -1,11 +1,13 @@
 "use client";
 
 import Link from "next/link";
+import { useSession } from "next-auth/react";
 import { ArrowRight, ArrowUpRight, Check, FileText, Mail, MessageSquareText, Plus, Puzzle, Sparkles } from "lucide-react";
 import { CHROME_EXTENSION_URL } from "./lib/constants";
 import { useWorkspace } from "./lib/workspace-context";
 import { buttonPrimary, buttonSecondary } from "./components/ui";
 import { formatListTimestamp } from "./lib/format-date";
+import { hasAiKey } from "./lib/ai-client";
 import { isWorkspaceEmpty } from "./lib/workspace-empty";
 import Landing from "./components/landing/landing";
 
@@ -17,7 +19,8 @@ const workflows = [
 
 export default function Home() {
   const { workspace, profile, ready } = useWorkspace();
-  if (ready && isWorkspaceEmpty(profile, workspace)) {
+  const { status } = useSession();
+  if (status === "unauthenticated" && ready && isWorkspaceEmpty(profile, workspace)) {
     return <Landing />;
   }
   return <Dashboard />;
@@ -28,13 +31,13 @@ function Dashboard() {
   const documents = [
     ...workspace.resumes.map(doc => ({ ...doc, kind: "Resume", href: `/resumes/${doc.id}`, icon: FileText })),
     ...workspace.coverLetters.map(doc => ({ ...doc, kind: "Cover letter", href: `/cover-letters/${doc.id}`, icon: Mail })),
-    ...workspace.applicationAnswerDocs.map(doc => ({ ...doc, kind: "Application Q&A", href: `/application-questions/${doc.id}`, icon: MessageSquareText })),
+    ...workspace.applicationAnswerDocs.map(doc => ({ ...doc, kind: "Saved answer", href: `/application-questions/${doc.id}`, icon: MessageSquareText })),
   ].sort((a, b) => b.updatedAt - a.updatedAt).slice(0, 4);
   const total = workspace.resumes.length + workspace.coverLetters.length + workspace.applicationAnswerDocs.length;
   const tasks = [
     { href: "/profile", title: "Build your source profile", detail: "Experience, projects, education, and skills.", complete: Boolean(profile.name && profile.experience.length) },
     { href: "/documents", title: "Create a base document", detail: "A starting point you can reuse for every role.", complete: total > 0 },
-    { href: "/settings", title: "Choose your AI provider", detail: "Pick a hosted API, an open-weight host, or a local model.", complete: Boolean(workspace.settings.aiProvider !== "gemini" || workspace.settings.geminiApiKey) },
+    { href: "/settings", title: "Choose your AI provider", detail: "Pick a hosted API, an open-weight host, or a local model.", complete: hasAiKey(workspace.settings) },
   ];
   return <div>
     <div className="workbench-intro">

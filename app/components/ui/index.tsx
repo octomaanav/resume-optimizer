@@ -289,8 +289,10 @@ export function SegmentedControl<T extends string>({
   }[size];
 
   return (
+    // A row of toggle buttons (aria-pressed), not tabs: nothing here manages
+    // tab panels or arrow-key focus the way role="tab" promises.
     <div
-      role="tablist"
+      role="group"
       className={`inline-flex max-w-full items-center overflow-x-auto rounded-md border border-border bg-surface-sunken ${sizeClasses}`}
     >
       {options.map((opt) => {
@@ -299,8 +301,7 @@ export function SegmentedControl<T extends string>({
           <button
             key={opt.value}
             type="button"
-            role="tab"
-            aria-selected={active}
+            aria-pressed={active}
             onClick={() => onChange(opt.value)}
             className={`inline-flex shrink-0 items-center gap-1.5 font-medium transition-all ${itemSizeClasses} ${
               active

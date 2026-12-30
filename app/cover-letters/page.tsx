@@ -91,6 +91,7 @@ export default function CoverLettersPage() {
                   <button
                     type="button"
                     onClick={() => {
+                      if (!window.confirm(`Delete "${doc.title}"? This cannot be undone.`)) return;
                       const next = docs.filter((d) => d.id !== doc.id);
                       setDocs(next);
                       void persistCoverLetters(next);

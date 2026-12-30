@@ -4,7 +4,7 @@ import Link from "next/link";
 import { useMemo, useState } from "react";
 import { Briefcase, Plus } from "lucide-react";
 
-import { formatListTimestamp } from "../lib/format-date";
+import { formatDay, formatListTimestamp } from "../lib/format-date";
 import type { ApplicationDoc, ApplicationStatus } from "../lib/document-schemas";
 import { useHydratedApplications } from "../lib/use-hydrated-storage";
 import { Badge, EmptyState, PageHeader, SegmentedControl, buttonPrimary, buttonSecondary } from "../components/ui";
@@ -152,7 +152,7 @@ export default function ApplicationsPage() {
         />
       ) : (
         <div className="overflow-x-auto rounded-md border border-border">
-          <table className="w-full min-w-[640px] text-left text-sm">
+          <table className="w-full text-left text-sm sm:min-w-[640px]">
             <thead className="border-b border-border bg-surface-sunken text-xs text-muted">
               <tr>
                 {([
@@ -162,7 +162,8 @@ export default function ApplicationsPage() {
                   ["appliedDate", "Applied"],
                   ["updatedAt", "Last updated"],
                 ] as Array<[SortKey, string]>).map(([key, label]) => (
-                  <th key={key} className="px-4 py-2.5 font-medium">
+                  // Phones show company, role and status; the dates and source need the width.
+                  <th key={key} className={`px-4 py-2.5 font-medium ${key === "appliedDate" || key === "updatedAt" ? "hidden sm:table-cell" : ""}`}>
                     <button
                       type="button"
                       onClick={() => toggleSort(key)}
@@ -173,7 +174,7 @@ export default function ApplicationsPage() {
                     </button>
                   </th>
                 ))}
-                <th className="px-4 py-2.5 font-medium">Source</th>
+                <th className="hidden px-4 py-2.5 font-medium sm:table-cell">Source</th>
               </tr>
             </thead>
             <tbody>
@@ -204,17 +205,17 @@ export default function ApplicationsPage() {
                       </Badge>
                     </Link>
                   </td>
-                  <td className="px-4 py-3 text-xs text-muted">
+                  <td className="hidden px-4 py-3 text-xs text-muted sm:table-cell">
                     <Link href={`/applications/${doc.id}`} className="block">
-                      {doc.appliedDate ? formatListTimestamp(doc.appliedDate) : "—"}
+                      {doc.appliedDate ? formatDay(doc.appliedDate) : "—"}
                     </Link>
                   </td>
-                  <td className="px-4 py-3 text-xs text-muted">
+                  <td className="hidden px-4 py-3 text-xs text-muted sm:table-cell">
                     <Link href={`/applications/${doc.id}`} className="block">
                       {formatListTimestamp(doc.updatedAt)}
                     </Link>
                   </td>
-                  <td className="px-4 py-3">
+                  <td className="hidden px-4 py-3 sm:table-cell">
                     <Link href={`/applications/${doc.id}`} className="block">
                       {doc.source === "extension" ? (
                         <Badge variant="outline" size="xs">ext</Badge>

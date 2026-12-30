@@ -206,5 +206,5 @@ export function isAiProviderId(value: unknown): value is AiProviderId {
  * key; .env.example says so.)
  */
 export function missingKeyMessage(label: string): string {
-  return `No ${label} API key yet. Add your key in TailR → Settings → AI provider, or pick another provider there.`;
+  return `No ${label} API key yet. Add your key in Tailr → Settings → AI provider, or pick another provider there.`;
 }

@@ -26,7 +26,7 @@ const steps = [
     Icon: FilePenLine,
     title: "Lead with",
     em: "what fits.",
-    text: "Paste a job description. TailR uses your profile to draft a résumé, cover letter, or answer. Compare the wording with your original before you save it.",
+    text: "Paste a job description. Tailr uses your profile to draft a résumé, cover letter, or answer. Compare the wording with your original before you save it.",
   },
   {
     label: "Apply",
@@ -169,8 +169,9 @@ export default function Story({ systems }: { systems: boolean }) {
     function update() {
       const bounds = el.getBoundingClientRect();
       if (bounds.bottom < 0 || bounds.top > innerHeight) return;
+      if (!pin.current) return; // unmounting: a last scroll event can arrive after the ref is cleared
       if (mq.matches) {
-        const delta = Math.max(1, el.offsetHeight - pin.current!.offsetHeight);
+        const delta = Math.max(1, el.offsetHeight - pin.current.offsetHeight);
         const progress = Math.min(1, Math.max(0, -bounds.top / delta));
         el.style.setProperty("--travel", 12.5 + 75 * progress + "%");
         setIndex(Math.round(progress * 3));

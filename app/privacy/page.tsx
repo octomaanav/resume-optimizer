@@ -109,7 +109,7 @@ export default function PrivacyPage() {
           </li>
         </ul>
         <p>
-          <strong>Optional local AI bridge.</strong> If you install the TailR MCP bridge on your computer, AI apps
+          <strong>Optional local AI bridge.</strong> If you install the Tailr MCP bridge on your computer, AI apps
           you run there (such as Claude Desktop or Cursor) can ask the extension to do the same things: read the
           page in a tab, open job postings, fill a form and move through its steps, attach your PDFs, and read or
           change your profile, notes and saved answers. They can press an application&apos;s Submit button only if

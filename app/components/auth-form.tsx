@@ -18,7 +18,7 @@ const COPY: Record<Mode, { title: string; blurb: string; cta: string }> = {
   },
   signup: {
     title: "Create your account",
-    blurb: "Your profile and application answers stay in your local database.",
+    blurb: "Your profile, documents and saved answers are kept in your account.",
     cta: "Create account",
   },
 };
@@ -104,7 +104,9 @@ export function AuthForm({
 
       if (result?.error) {
         setError(
-          mode === "login"
+          result.code === "rate_limited"
+            ? "Too many sign-in attempts. Wait 15 minutes, then try again."
+            : mode === "login"
             ? "That email and password don't match an account."
             : "Account created, but sign-in failed. Try signing in.",
         );
