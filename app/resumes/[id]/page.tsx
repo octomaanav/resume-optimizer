@@ -39,7 +39,9 @@ function downloadText(filename: string, text: string) {
   a.href = url;
   a.download = filename;
   a.click();
-  URL.revokeObjectURL(url);
+  // Deferred: revoking synchronously right after click() can race the
+  // browser's async read of the blob for the download, silently dropping it.
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
 function cx(...parts: Array<string | false | null | undefined>) {
@@ -357,7 +359,9 @@ export default function ResumeDetailPage() {
       a.href = url;
       a.download = `${base}.pdf`;
       a.click();
-      URL.revokeObjectURL(url);
+      // Deferred: revoking synchronously right after click() can race the
+      // browser's async read of the blob for the download, silently dropping it.
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
     } catch (e) {
       setPdfError(e instanceof Error ? e.message : "Could not build PDF.");
     } finally {

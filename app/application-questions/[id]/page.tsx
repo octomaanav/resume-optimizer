@@ -37,7 +37,9 @@ function downloadText(filename: string, text: string) {
   a.href = url;
   a.download = filename;
   a.click();
-  URL.revokeObjectURL(url);
+  // Deferred: revoking synchronously right after click() can race the
+  // browser's async read of the blob for the download, silently dropping it.
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
 export default function ApplicationQuestionDetailPage() {

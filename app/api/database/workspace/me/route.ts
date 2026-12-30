@@ -8,10 +8,17 @@ export const runtime = "nodejs";
 
 const DISABLED = "Cloud workspaces are disabled. Your data stays in device storage.";
 
+function checkExpectedOwner(request: Request, userId: string) {
+  const expectedOwner = request.headers.get("x-tailr-workspace-owner");
+  return expectedOwner !== null && expectedOwner !== userId
+    ? NextResponse.json({ error: "The app account changed. Connect & Sync again." }, { status: 409 })
+    : null;
+}
+
 /**
  * GET /api/database/workspace/me — settings, documents, optimizations JSON.
  */
-export async function GET() {
+export async function GET(request: Request) {
   const userId = await currentUserId();
   if (!userId) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
@@ -19,6 +26,9 @@ export async function GET() {
   if (!cloudWorkspacesEnabled()) {
     return NextResponse.json({ error: DISABLED }, { status: 403 });
   }
+  const ownerMismatch = checkExpectedOwner(request, userId);
+  if (ownerMismatch) return ownerMismatch;
+
   try {
     return NextResponse.json({ workspace: await loadCloudWorkspace(userId) });
   } catch {
@@ -38,6 +48,8 @@ export async function PUT(request: Request) {
   if (!cloudWorkspacesEnabled()) {
     return NextResponse.json({ error: DISABLED }, { status: 403 });
   }
+  const ownerMismatch = checkExpectedOwner(request, userId);
+  if (ownerMismatch) return ownerMismatch;
 
   let body: unknown;
   try {

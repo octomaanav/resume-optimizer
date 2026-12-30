@@ -3,7 +3,14 @@ import { ProfileSchema, WorkspacePayloadSchema, defaultWorkspacePayload, type Pr
 import { mergeWorkspacePatch } from "./database/workspace-row";
 import { deviceKeySettings } from "./storage-policy";
 
-const SnapshotSchema = z.object({ version: z.literal(1), profile: ProfileSchema, workspace: WorkspacePayloadSchema });
+const SnapshotSchema = z.object({
+  version: z.literal(1),
+  profile: ProfileSchema,
+  // Device snapshots and encrypted backups created before the tracker lack this field.
+  workspace: WorkspacePayloadSchema.extend({
+    applications: WorkspacePayloadSchema.shape.applications.default([]),
+  }),
+});
 export type LocalSnapshot = z.infer<typeof SnapshotSchema>;
 export function emptyLocalSnapshot(): LocalSnapshot {
   return { version: 1, profile: ProfileSchema.parse({}), workspace: defaultWorkspacePayload() };

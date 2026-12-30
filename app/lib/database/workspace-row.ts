@@ -12,6 +12,7 @@ export function rowToWorkspacePayload(row: WorkspaceRow): WorkspacePayload {
     resumes: row.resumes ?? [],
     coverLetters: row.coverLetters ?? [],
     applicationAnswerDocs: row.applicationAnswerDocs ?? [],
+    applications: row.applications ?? [],
     resumeOptimizations: row.resumeOptimizations ?? {},
     coverLetterOptimizations: row.coverLetterOptimizations ?? {},
     applicationAnswerOptimizations: row.applicationAnswerOptimizations ?? {},
@@ -26,6 +27,7 @@ export function workspacePayloadToRow(userId: string, w: WorkspacePayload) {
     resumes: w.resumes,
     coverLetters: w.coverLetters,
     applicationAnswerDocs: w.applicationAnswerDocs,
+    applications: w.applications,
     resumeOptimizations: w.resumeOptimizations,
     coverLetterOptimizations: w.coverLetterOptimizations,
     applicationAnswerOptimizations: w.applicationAnswerOptimizations,
@@ -62,6 +64,7 @@ export function mergeWorkspacePatch(
     coverLetters: patch.coverLetters ?? base.coverLetters,
     applicationAnswerDocs:
       patch.applicationAnswerDocs ?? base.applicationAnswerDocs,
+    applications: patch.applications ?? base.applications,
     resumeOptimizations: mergeOptimizationMap(
       base.resumeOptimizations,
       patch.resumeOptimizations,

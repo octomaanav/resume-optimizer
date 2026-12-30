@@ -321,7 +321,16 @@ Next.js 16 App Router application (React 19, Tailwind CSS v4) for creating and A
 
 ### Navigation
 
-- Floating bottom dock in `app/app-shell.tsx`: Home, Profile, Resume, Documents, Q&A, Optimize, Settings. Labels hide below `sm`. Shared layout primitives are in `app/components/ui`.
+- Sidebar in `app/app-shell.tsx` (`navGroups`): Home; Your material (Profile,
+  Resume, Documents, Saved answers); Apply (Tailor = `/optimize`, Find jobs,
+  Applications); Settings, "Get the extension", account and theme at the
+  bottom. Below `md` it becomes a scrolling bottom bar. A brand-new visitor at
+  `/` gets the marketing landing page (`app/components/landing/`) instead.
+  Shared layout primitives are in `app/components/ui`.
+- Look: zinc neutrals with one indigo accent (`--accent` #5e6ad2) in
+  `app/globals.css`; keep colour for the primary action, the current page and
+  focus. Inter is the UI font. The Chrome Web Store link is
+  `CHROME_EXTENSION_URL` in `app/lib/constants.ts`.
 
 ### Key conventions
 

@@ -1,7 +1,7 @@
 import { test, expect, request, chromium, type APIRequestContext, type BrowserContext, type Page } from '@playwright/test';
 import path from 'node:path';
 import { encryptBackup, decryptBackup } from '../../app/lib/workspace-backup';
-import { emptyLocalSnapshot, type LocalSnapshot } from '../../app/lib/local-workspace';
+import { emptyLocalSnapshot, parseLocalSnapshot, type LocalSnapshot } from '../../app/lib/local-workspace';
 import { createResumeDraft } from '../../app/lib/document-schemas';
 
 /*
@@ -51,9 +51,27 @@ test.beforeAll(async()=>{
 test.beforeEach(async({context})=>{await context.addCookies(cookies);});
 test.afterAll(async()=>{await api?.dispose();});
 
+async function createTrackedApplication(page: Page, role: string) {
+  await page.goto('/applications/new');
+  await page.getByLabel('Role', { exact: true }).fill(role);
+  await page.getByRole('button', { name: 'Create application', exact: true }).click();
+  await page.waitForURL(/\/applications\/app_/);
+}
+
+test('account profile, documents and a tracked application persist and reach the dashboard',async({page})=>{
+  await page.goto('/profile');await page.getByLabel('Name',{exact:true}).fill('Account Workspace Candidate');await page.getByRole('button',{name:'Save',exact:true}).first().click();
+  await expect(page.locator("main").getByText(/^Saved /)).toBeVisible();await page.reload();await expect(page.getByLabel('Name',{exact:true})).toHaveValue('Account Workspace Candidate');
+  await page.goto('/resumes/new');await page.locator('input').first().fill('Base resume');await page.getByRole('button',{name:'Create resume',exact:true}).click();await page.waitForURL(/\/resumes\/(?!new)/);
+  await page.reload();await expect(page.getByLabel('Title',{exact:true})).toHaveValue('Base resume');
+  await createTrackedApplication(page, 'Tracked Role');
+  await page.reload();
+  await expect(page.getByLabel('Role', { exact: true })).toHaveValue('Tracked Role');
+  await page.goto('/');await expect(page.locator('main').getByRole('link').filter({hasText:'Base resume'})).toBeVisible();
+});
+
 test('Settings has no storage switch: the workspace is the account',async({page})=>{
   await page.goto('/profile');await page.getByLabel('Name',{exact:true}).fill('Account Candidate');await page.getByRole('button',{name:'Save',exact:true}).first().click();
-  await expect(page.getByText(/^Saved /)).toBeVisible();
+  await expect(page.locator("main").getByText(/^Saved /)).toBeVisible();
   expect((await(await api.get('/api/database/profiles/me')).json()).profile.name).toBe('Account Candidate');
   await page.goto('/settings');
   await expect(page.getByText(/saved to your TailR account/)).toBeVisible();
@@ -100,7 +118,7 @@ test('an account with data is never overwritten by a browser copy; Settings offe
 
 test('personal keys stay on device and never reach the account',async({page})=>{
   await page.goto('/settings');await page.getByRole('radio',{name:/Groq/}).click();await page.getByLabel('Groq API key',{exact:true}).fill('gsk_SYNTHETIC_NOT_A_REAL_KEY');await page.getByRole('button',{name:'Save',exact:true}).click();
-  await expect(page.getByText(/^Saved /)).toBeVisible();await page.reload();await expect(page.getByLabel('Groq API key',{exact:true})).toHaveValue('gsk_SYNTHETIC_NOT_A_REAL_KEY');
+  await expect(page.locator("main").getByText(/^Saved /)).toBeVisible();await page.reload();await expect(page.getByLabel('Groq API key',{exact:true})).toHaveValue('gsk_SYNTHETIC_NOT_A_REAL_KEY');
   const server=await(await api.get('/api/database/workspace/me')).json();
   expect(server.workspace.settings.aiProvider).toBe('groq');expect(JSON.stringify(server)).not.toContain('gsk_SYNTHETIC');
 });
@@ -113,8 +131,20 @@ test('encrypted backup round trip excludes provider keys and rejects tampering',
   const bad=JSON.parse(file);bad.ciphertext='AAAA'+bad.ciphertext.slice(4);await expect(decryptBackup(JSON.stringify(bad),'Long backup passphrase 123!')).rejects.toThrow('No data was changed');
 });
 
+test('device snapshots from before the tracker keep existing data', () => {
+  const snapshot = emptyLocalSnapshot();
+  snapshot.profile.name = 'Existing Device Profile';
+  const legacy = {
+    ...snapshot,
+    workspace: Object.fromEntries(
+      Object.entries(snapshot.workspace).filter(([key]) => key !== 'applications'),
+    ),
+  };
+  expect(parseLocalSnapshot(legacy)).toEqual(snapshot);
+});
+
 test('backup UI previews before restoring into the account, and wrong passwords change nothing',async({page})=>{
-  await page.goto('/profile');await page.getByLabel('Name',{exact:true}).fill('Restorable Candidate');await page.getByRole('button',{name:'Save',exact:true}).first().click();await expect(page.getByText(/^Saved /)).toBeVisible();
+  await page.goto('/profile');await page.getByLabel('Name',{exact:true}).fill('Restorable Candidate');await page.getByRole('button',{name:'Save',exact:true}).first().click();await expect(page.locator("main").getByText(/^Saved /)).toBeVisible();
   await page.goto('/settings');await page.getByLabel('Backup passphrase').fill('Keep this backup password!');
   const download=page.waitForEvent('download');await page.getByRole('button',{name:'Download backup'}).click();const file=await download;const backupPath=await file.path();expect(backupPath).toBeTruthy();
   expect((await api.put('/api/database/profiles/me',{data:{profile:{name:'Changed Since Backup'}}})).status()).toBe(200);
@@ -126,7 +156,7 @@ test('backup UI previews before restoring into the account, and wrong passwords 
 });
 
 test('switching accounts never displays the previous account’s workspace',async({page,context})=>{
-  await page.goto('/profile');await page.getByLabel('Name',{exact:true}).fill('First Account Private Name');await page.getByRole('button',{name:'Save',exact:true}).first().click();await expect(page.getByText(/^Saved /)).toBeVisible();
+  await page.goto('/profile');await page.getByLabel('Name',{exact:true}).fill('First Account Private Name');await page.getByRole('button',{name:'Save',exact:true}).first().click();await expect(page.locator("main").getByText(/^Saved /)).toBeVisible();
   const other=await account(`isolated-${Date.now()}@example.com`);
   try{await context.clearCookies();await context.addCookies(other.cookies);await page.reload();await page.waitForLoadState('networkidle');await expect(page.getByLabel('Name',{exact:true})).toHaveValue('');
     await context.clearCookies();await context.addCookies(cookies);await page.reload();await page.waitForLoadState('networkidle');await expect(page.getByLabel('Name',{exact:true})).toHaveValue('First Account Private Name');
@@ -138,7 +168,7 @@ test('the extension syncs the account workspace and saves Q&A to it',async()=>{
   const extension=path.resolve('chrome-extension');const c=await chromium.launchPersistentContext(test.info().outputPath('cloud-extension'),{channel:'chromium',headless:true,args:[`--disable-extensions-except=${extension}`,`--load-extension=${extension}`]});
   try{
     await c.addCookies(cookies);
-    const app=await c.newPage();await app.goto(`${baseURL}/profile`);await app.getByLabel('Name',{exact:true}).fill('Extension Candidate');await app.getByRole('button',{name:'Save',exact:true}).first().click();await expect(app.getByText(/^Saved /)).toBeVisible();
+    const app=await c.newPage();await app.goto(`${baseURL}/profile`);await app.getByLabel('Name',{exact:true}).fill('Extension Candidate');await app.getByRole('button',{name:'Save',exact:true}).first().click();await expect(app.locator("main").getByText(/^Saved /)).toBeVisible();
     const worker=c.serviceWorkers()[0]||await c.waitForEvent('serviceworker');const extensionId=worker.url().split('/')[2];
     const sidebar=await c.newPage();await sidebar.goto(`chrome-extension://${extensionId}/sidebar/sidebar.html`);
     const result=await sidebar.evaluate(async origin=>{
@@ -170,11 +200,38 @@ test('browser database failures pause editing rather than replacing saved data',
   await page.goto('/profile');await expect(page.locator("main").getByRole('alert')).toContainText('Editing is paused');await expect(page.getByRole('button',{name:'Save',exact:true}).first()).toBeDisabled();
 });
 
+test('switching accounts never displays the previous account’s device workspace',async({page,context})=>{
+  await page.goto('/profile');await page.getByLabel('Name',{exact:true}).fill('First Account Private Name');await page.getByRole('button',{name:'Save',exact:true}).first().click();await expect(page.locator("main").getByText(/^Saved /)).toBeVisible();
+  await createTrackedApplication(page, 'First Account Private Role');
+  const other=await account(`isolated-local-${Date.now()}@example.com`);
+  try{await context.clearCookies();await context.addCookies(other.cookies);await page.evaluate(id=>localStorage.setItem(`resume-storage-mode:${id}`,"local"),other.owner);await page.goto('/profile');await page.waitForLoadState('networkidle');await expect(page.getByLabel('Name',{exact:true})).toHaveValue('');
+    await page.goto('/applications');
+    await expect(page.getByText('No applications tracked yet', { exact: true })).toBeVisible();
+    await context.clearCookies();await context.addCookies(cookies);await page.goto('/profile');await page.waitForLoadState('networkidle');await expect(page.getByLabel('Name',{exact:true})).toHaveValue('First Account Private Name');
+    await page.goto('/applications');
+    await expect(page.getByRole('link', { name: 'First Account Private Role', exact: true })).toBeVisible();
+  }finally{await other.client.dispose();}
+});
 
 test('cloud API never persists personal API keys ',async()=>{
   const r=await api.put('/api/database/workspace/me',{data:{settings:{groqApiKey:'FORBIDDEN_CLOUD_SECRET',geminiApiKey:'FORBIDDEN_CLOUD_SECRET'}}});
   if(r.status()===403)return;expect(r.status()).toBe(200);expect(JSON.stringify(await r.json())).not.toContain('FORBIDDEN_CLOUD_SECRET');
   expect(JSON.stringify(await(await api.get('/api/database/workspace/me')).json())).not.toContain('FORBIDDEN_CLOUD_SECRET');
+});
+
+test('cloud tracker requests stay bound to the synced account', async () => {
+  const endpoint = '/api/database/workspace/me';
+  const read = await api.get(endpoint, { headers: { 'x-tailr-workspace-owner': owner } });
+  test.skip(read.status() === 403, 'Cloud storage is unavailable on this deployment');
+  expect(read.status()).toBe(200);
+  const other = await account(`cloud-tracker-switch-${Date.now()}@example.com`);
+  try {
+    const headers = { 'x-tailr-workspace-owner': owner };
+    expect((await other.client.get(endpoint, { headers })).status()).toBe(409);
+    expect((await other.client.put(endpoint, { headers, data: { applications: [] } })).status()).toBe(409);
+  } finally {
+    await other.client.dispose();
+  }
 });
 
 test('generated resume project URLs cannot inject executable TeX',async()=>{
@@ -189,7 +246,7 @@ test('generated resume project URLs cannot inject executable TeX',async()=>{
   await page.goto('/profile');await page.getByLabel('Name',{exact:true}).fill('Concurrent Candidate');
   const other=await context.newPage();await other.goto('/settings');await other.getByLabel('Personal context',{exact:true}).fill('Independent device context');
   await Promise.all([page.getByRole('button',{name:'Save',exact:true}).first().click(),other.getByRole('button',{name:'Save',exact:true}).click()]);
-  await expect(page.getByText(/^Saved /)).toBeVisible();await expect(other.getByText(/^Saved /)).toBeVisible();
+  await expect(page.locator("main").getByText(/^Saved /)).toBeVisible();await expect(other.locator("main").getByText(/^Saved /)).toBeVisible();
   await page.reload();await expect(page.getByLabel('Name',{exact:true})).toHaveValue('Concurrent Candidate');
   await other.reload();await expect(other.getByLabel('Personal context',{exact:true})).toHaveValue('Independent device context');
 });

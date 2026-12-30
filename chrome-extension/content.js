@@ -47,8 +47,39 @@
     }
     if (message.type === "AUTOFILL") {
       oneAtATime(() => autofill(message.answers))
-        .then((result) => sendResponse({ ok: true, ...result }))
-        .catch((e) => sendResponse({ error: String(e?.message || e) }));
+        .then(async (result) => {
+          let tracker = null;
+          if (result.filled > 0) {
+            const forms = new Set();
+            for (const selector of result.filledSelectors || []) {
+              let el = null;
+              try { el = document.querySelector(selector); } catch {}
+              const form = el?.closest?.("form");
+              if (form) forms.add(form);
+            }
+            if (forms.size) observeFormSubmit(forms);
+
+            try {
+              const meta = extractJobMeta();
+              tracker = await chrome.runtime.sendMessage({
+                type: "LOG_APPLICATION_AUTOFILL",
+                payload: {
+                  url: location.href,
+                  jobKey: getJobKey(),
+                  title: document.title,
+                  site: detectSite(),
+                  company: meta.company,
+                  role: meta.role,
+                  jd: (cachedScrape?.jd || "").slice(0, 8000),
+                },
+              });
+            } catch {
+              // Best-effort — autofill result is reported either way.
+            }
+          }
+          sendResponse({ ok: true, ...result, tracker });
+        })
+        .catch(() => sendResponse({ ok: true, filled: 0, skipped: (message.answers || []).length }));
       return true; // keep port open for async response
     }
     if (message.type === "ATTACH_RESUME_PDF") {
@@ -578,6 +609,7 @@ startAutoDetection();
 const isTopFrame = window.top === window;
 
 function scrapePage() {
+  const meta = extractJobMeta();
   const fields = extractFormFields();
   const relevant = isTopFrame || isKnownAts() || looksLikeApplicationPage() || fields.length >= 3;
   const result = {
@@ -589,29 +621,76 @@ function scrapePage() {
     title: document.title,
     site: detectSite(),
     jobKey: getJobKey(),
+    company: meta.company,
+    role: meta.role,
   };
   return result;
 }
 
+/**
+ * Best-effort company/role guess for the application tracker. Wrong or blank
+ * is fine — the user edits both in-app. Reuses the same JSON-LD JobPosting
+ * parsing extractJdFromScriptTags() already does for the JD text, since most
+ * ATS pages that embed a description also embed a title/hiringOrganization.
+ */
+function extractJobMeta() {
+  try {
+    const jsonLdScripts = document.querySelectorAll('script[type="application/ld+json"]');
+    for (const script of jsonLdScripts) {
+      try {
+        const data = JSON.parse(script.textContent);
+        const obj = Array.isArray(data)
+          ? data.find((x) => x && x["@type"] === "JobPosting")
+          : (data && data["@type"] === "JobPosting" ? data : null);
+        if (obj) {
+          const company = (obj.hiringOrganization?.name || "").trim();
+          const role = (obj.title || "").trim();
+          if (company || role) return { company, role };
+        }
+      } catch {}
+    }
+  } catch {}
+
+  // Fallback: heuristic split of document.title ("Role - Company", "Role at
+  // Company | ATS", "Company - Role", …). Picking the wrong side of the split
+  // is harmless — both fields are freely editable on the detail page.
+  const title = (document.title || "").trim();
+  const parts = title.split(/\s+(?:-|–|—|\|)\s+/).map((s) => s.trim()).filter(Boolean);
+  if (parts.length >= 2) return { company: parts[1], role: parts[0] };
+  return { company: "", role: title.slice(0, 160) };
+}
+
 const JD_MAX_CHARS = 12000;
 const fetchedJobKeys = new Set(); // one attempt per posting, not one per DOM mutation
-const jdCache = new Map(); // job key → JD, for pages that block sessionStorage
+const jdCache = new Map(); // cache key → JD, for pages that block sessionStorage
 
 // Boards that identify the job by query string rather than by path.
 const JOB_ID_PARAMS = ["gh_jid", "jk", "vjk", "currentJobId", "jobId", "job_id", "jobid", "job", "reqId", "pid"];
-const initialJobKey = getJobKey();
 
 /** The posting's path, with any application-step suffix removed. */
 function getJobPath() {
   return location.pathname.replace(/\/(application|apply|thanks)(\/.*)?$/i, "").replace(/\/+$/, "");
 }
 
-/** Identifies one posting, shared by its description and application pages. */
+/** Must match background.js normalizeJobKey() and canonicalJobKey() in app/lib/job-discovery.ts. */
 function getJobKey() {
+  const cleanPath = location.pathname.replace(/\/application\b|\/apply\b|\/thanks\b/i, "");
+  return `${location.hostname.toLowerCase()}${cleanPath.replace(/\/+$/, "")}`;
+}
+
+/**
+ * In-page JD cache key, richer than getJobKey(): also folds in query-string
+ * job ids for SPA boards that identify a posting that way. Local caching
+ * only — never sent to the server, so it doesn't need to match
+ * normalizeJobKey()/canonicalJobKey().
+ */
+function getCacheKey() {
   const params = new URLSearchParams(location.search);
   const ids = JOB_ID_PARAMS.filter((p) => params.get(p)).map((p) => `${p}=${params.get(p)}`);
   return `${location.hostname}${getJobPath()}${ids.length ? `?${ids.join("&")}` : ""}`;
 }
+
+const initialJobKey = getCacheKey();
 
 function getRootJobUrl() {
   return `${location.origin}${getJobPath()}${location.search}`;
@@ -619,7 +698,7 @@ function getRootJobUrl() {
 
 function saveJdToStorage(jdText) {
   if (!jdText || jdText.length < 250) return;
-  const key = getJobKey();
+  const key = getCacheKey();
   jdCache.set(key, jdText);
   try {
     sessionStorage.setItem(`ro_jd_v2_${key}`, jdText);
@@ -628,7 +707,7 @@ function saveJdToStorage(jdText) {
 
 /** Only ever returns the JD saved for THIS posting, never the last one viewed. */
 function loadJdFromStorage() {
-  const key = getJobKey();
+  const key = getCacheKey();
   try {
     const cached = sessionStorage.getItem(`ro_jd_v2_${key}`);
     if (cached) return cached;
@@ -735,14 +814,14 @@ function extractJdFromScriptTags(doc = document) {
 /** Background fetch root job posting HTML if viewing /application directly */
 function fetchRootJdBackground() {
   const rootUrl = getRootJobUrl();
-  const requestedFor = getJobKey();
+  const requestedFor = getCacheKey();
   if (fetchedJobKeys.has(requestedFor) || rootUrl === location.href.split("#")[0]) return;
   fetchedJobKeys.add(requestedFor);
 
   fetch(rootUrl, { credentials: "same-origin" })
     .then((res) => (res.ok ? res.text() : ""))
     .then((html) => {
-      if (!html || getJobKey() !== requestedFor) return; // navigated away meanwhile
+      if (!html || getCacheKey() !== requestedFor) return; // navigated away meanwhile
       const doc = new DOMParser().parseFromString(html, "text/html");
       const text = extractJdFromScriptTags(doc) || extractJdFromDom(doc);
       if (text.length < 250) return;
@@ -802,7 +881,7 @@ function extractJobDescription() {
 
   // A single-page app keeps the first job's script tags after navigating, so
   // they only describe the posting the page was loaded on.
-  const scriptJd = getJobKey() === initialJobKey ? extractJdFromScriptTags() : "";
+  const scriptJd = getCacheKey() === initialJobKey ? extractJdFromScriptTags() : "";
   // On an application step, "description" blocks are usually field help text.
   const found = scriptJd || (isAppPath && stored ? "" : extractJdFromDom());
 
@@ -1775,6 +1854,94 @@ function press(el) {
     el.dispatchEvent(new Ctor(type, { bubbles: true, cancelable: true, button: 0 }));
   }
   el.click();
+}
+
+const observedSubmitForms = new WeakSet();
+
+/**
+ * Attach a one-time, passive, OBSERVE-ONLY submit listener to each form that
+ * was just autofilled. `{ once: true, passive: true }` means this can never
+ * block or alter the user's real submission — passive makes preventDefault()
+ * a no-op even if ever called, and it isn't — matching safeClick()'s existing
+ * "autofill must never submit" invariant, just extended to "and must never
+ * interfere with whatever submission the user does themselves afterward."
+ *
+ * Known limitation: several SPA ATSs (Workday, Ashby, newer Greenhouse)
+ * intercept their submit button with a JS click handler and post via
+ * fetch/XHR directly, so the wrapping <form> never fires a native `submit`
+ * event. Those sites still get the "autofill ran" log entry (sent separately,
+ * from the AUTOFILL message handler) without a submit-detected note.
+ * The tracker leaves the status unchanged until the user confirms submission.
+ */
+function observeFormSubmit(forms) {
+  for (const form of forms) {
+    if (observedSubmitForms.has(form)) continue;
+    observedSubmitForms.add(form);
+    form.addEventListener(
+      "submit",
+      () => {
+        observedSubmitForms.delete(form);
+        try {
+          const meta = extractJobMeta();
+          chrome.runtime
+            .sendMessage({
+              type: "LOG_APPLICATION_SUBMITTED",
+              payload: {
+                url: location.href,
+                jobKey: getJobKey(),
+                title: document.title,
+                site: detectSite(),
+                company: meta.company,
+                role: meta.role,
+                jd: (cachedScrape?.jd || "").slice(0, 8000),
+              },
+            })
+            .then((result) => {
+              // Submit detection never changes status; the user confirms Applied in the tracker.
+              if (result?.applicationId) {
+                showTailrToast("✓ Submit noted in Tailr — confirm in the tracker to mark Applied");
+              }
+            })
+            .catch(() => {});
+        } catch {
+          // Extension context invalidated mid-navigation — nothing to recover.
+        }
+      },
+      { once: true, passive: true },
+    );
+  }
+}
+
+/** Small on-page toast, same injected-style-block convention as the rest of this file. */
+function showTailrToast(text, ms = 5000) {
+  try {
+    if (!document.getElementById("resume-optimizer-toast-style")) {
+      const style = document.createElement("style");
+      style.id = "resume-optimizer-toast-style";
+      style.textContent = `
+        .ro-tailr-toast {
+          position: fixed !important;
+          bottom: 20px !important;
+          right: 20px !important;
+          z-index: 2147483647 !important;
+          background: #18181b !important;
+          color: #fafafa !important;
+          padding: 10px 16px !important;
+          border-radius: 8px !important;
+          font: 13px/1.4 -apple-system, system-ui, sans-serif !important;
+          box-shadow: 0 4px 16px rgba(0,0,0,0.25) !important;
+        }
+      `;
+      document.documentElement.appendChild(style);
+    }
+    const toast = document.createElement("div");
+    toast.className = "ro-tailr-toast";
+    toast.textContent = text;
+    document.documentElement.appendChild(toast);
+    setTimeout(() => toast.remove(), ms);
+  } catch {
+    // Best-effort UI only.
+  }
 }
 
 /**

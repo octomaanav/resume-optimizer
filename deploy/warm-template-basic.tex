@@ -1,0 +1,10 @@
+% Warms the TeX package cache for the plain default article class (10pt,
+% no class options) — the baseline a hand-written custom LaTeX document is
+% most likely to start from. warm-template.tex only exercises the app's own
+% 11pt Jake resume template, so size10.clo and friends were never cached,
+% and any custom-LaTeX compile using the class default failed closed under
+% --only-cached with a confusing "disallowed resource" error.
+\documentclass{article}
+\begin{document}
+Warm-up document.
+\end{document}

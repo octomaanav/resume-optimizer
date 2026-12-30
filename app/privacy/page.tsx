@@ -92,6 +92,12 @@ export default function PrivacyPage() {
             your résumé or cover-letter PDF when you ask it to. You review and submit the application yourself.
           </li>
           <li>
+            <strong>Keeps a list of your applications</strong>: when it autofills a form or you submit one, it
+            records the company, role, page address and job description in Applications in your Tailr
+            workspace (your account, or this browser if you don&apos;t sign in). You can turn this off in the
+            sidebar&apos;s settings and edit or delete any entry.
+          </li>
+          <li>
             <strong>Stores on your device</strong> (Chrome&apos;s extension storage): its settings, your AI provider
             choice and API key, a copy of your profile and saved answers synced from the web app, and the last
             résumé PDF it built.

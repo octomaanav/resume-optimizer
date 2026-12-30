@@ -26,7 +26,9 @@ function downloadText(filename: string, text: string) {
   a.href = url;
   a.download = filename;
   a.click();
-  URL.revokeObjectURL(url);
+  // Deferred: revoking synchronously right after click() can race the
+  // browser's async read of the blob for the download, silently dropping it.
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
 export default function OptimizeCoverLetterPage() {
@@ -289,7 +291,7 @@ function OptimizeCoverLetterInner() {
           disabled={busy}
           className="inline-flex items-center gap-2 rounded-md bg-accent px-4 py-2 text-sm font-medium text-on-accent shadow-sm disabled:opacity-60 hover:bg-accent-dark"
         >
-          <AiMagicIcon size="md" className="brightness-125 dark:brightness-100" />
+          <AiMagicIcon size="md" className={`brightness-125 dark:brightness-100 ${busy ? "animate-pulse" : ""}`} />
           {busy ? "Optimizing…" : "Optimize"}
         </button>
       </div>

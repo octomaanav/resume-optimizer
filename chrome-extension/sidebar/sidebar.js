@@ -522,7 +522,7 @@ async function fillOnPage(answers) {
   for (const { selector } of answers) {
     state.fillState.set(selector, done.has(selector) ? { filled: true } : { filled: false, reason: response.reasons?.[selector] || "Couldn't fill this field" });
   }
-  return { filled: done.size, error: null };
+  return { filled: done.size, error: null, tracker: response.tracker };
 }
 
 async function handleHeroAutofill() {
@@ -542,6 +542,7 @@ async function handleHeroAutofill() {
   let attach = null;
   let workEntries = 0;
   let sectionEntries = null;
+  let tracker = null;
   try {
     // Start the résumé PDF now; it is usually ready (or stored) before it's needed.
     if ((state.scraped?.resumeFileInputs || []).some((i) => !i.attached)) savedResumePdf(primaryResume());
@@ -592,6 +593,7 @@ async function handleHeroAutofill() {
         const result = await fillOnPage([answer]);
         if (result.error) { failure = result.error; break; }
         filled += result.filled;
+        if (result.tracker?.applicationId) tracker = result.tracker;
       }
       await new Promise((r) => setTimeout(r, 400)); // let the form react
     }
@@ -610,7 +612,8 @@ async function handleHeroAutofill() {
     const n = (count, one) => (count ? `${count} ${one}${count === 1 ? "" : "s"}` : "");
     const extra = [n(sectionEntries?.education, "school"), n(sectionEntries?.websites, "website"), n(sectionEntries?.skills, "skill")].filter(Boolean);
     const more = extra.length ? ` Added ${extra.join(", ")}.` : "";
-    if (filled || attached || work || more) showSuccess(`${stopped ? "Stopped. " : ""}${filled ? `Filled ${filled} field${filled === 1 ? "" : "s"}.` : ""}${work}${more}${attached}${skipped} Check everything before you submit.`.replace(/^ /, ""));
+    const logged = tracker?.applicationId ? " Logged to Applications." : "";
+    if (filled || attached || work || more) showSuccess(`${stopped ? "Stopped. " : ""}${filled ? `Filled ${filled} field${filled === 1 ? "" : "s"}.` : ""}${work}${more}${attached}${logged}${skipped} Check everything before you submit.`.replace(/^ /, ""));
     else if (stopped) setScanStatus("Stopped.");
     else if (found && !failure) setScanStatus(left ? `Nothing new to fill.${skipped}` : "Every field here already has an answer.");
   }
@@ -850,6 +853,7 @@ async function loadSettings() {
     "appUrl", "aiProvider", "geminiApiKey", "groqApiKey", "groqModel", "anthropicApiKey", "anthropicModel", "ollamaBaseUrl", "ollamaModel",
     "aiProviderKeys", "aiProviderModels", "openAiCompatibleBaseUrl",
     "skillsMd", "personalContext", "profile", "applicationAnswerDocs", "resumes", "primaryResumeId", "coverLetterTemplate",
+    "autoLogApplications",
   ]);
   state.settings = {
     ...aiSettings(stored),
@@ -866,6 +870,10 @@ async function loadSettings() {
   chrome.storage.local.remove("demographics").catch(() => {});
   $("inp-app-url").value = state.settings.appUrl;
   $("inp-app-url").placeholder = DEFAULT_APP_URL;
+
+  const autoLogChk = $("chk-auto-log-applications");
+  if (autoLogChk) autoLogChk.checked = stored.autoLogApplications !== false;
+
   renderAiAppSites().catch(() => {});
 }
 
@@ -1054,6 +1062,12 @@ function bindEvents() {
   for (const name of ["autofill", "keywords", "profile"]) {
     on(`tab-${name}`, "click", () => { clearMessages(); showView(name); });
   }
+
+  // Settings tab: job tracker link and off-switch for auto-logging applications.
+  on("btn-job-tracker", "click", () => openAppPath("/applications"));
+  on("chk-auto-log-applications", "change", (e) => {
+    chrome.storage.local.set({ autoLogApplications: e.target.checked }).catch(() => {});
+  });
 
   on("btn-questions-rescan", "click", safeAsync(handleRescan));
   on("btn-hero-autofill", "click", safeAsync(handleHeroAutofill));

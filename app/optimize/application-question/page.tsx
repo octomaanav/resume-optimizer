@@ -21,7 +21,9 @@ function downloadText(filename: string, text: string) {
   a.href = url;
   a.download = filename;
   a.click();
-  URL.revokeObjectURL(url);
+  // Deferred: revoking synchronously right after click() can race the
+  // browser's async read of the blob for the download, silently dropping it.
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
 async function copyToClipboard(text: string) {
@@ -252,7 +254,7 @@ function OptimizeApplicationQuestionInner() {
         >
           <WandSparkles
             size={16}
-            className="shrink-0 brightness-125 dark:brightness-100"
+            className={`shrink-0 brightness-125 dark:brightness-100 ${busy ? "animate-pulse" : ""}`}
           />
           {busy ? "Optimizing…" : "Tailor to JD"}
         </button>

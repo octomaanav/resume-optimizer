@@ -3,11 +3,14 @@
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import {
+  ArrowUpRight,
   FileText,
   FolderOpen,
   Home,
+  KanbanSquare,
   MessageSquareText,
-  ScrollText,
+  Puzzle,
+  Search,
   Settings,
   Sparkles,
   User,
@@ -16,21 +19,66 @@ import {
 import { AuthHeader } from "./components/auth-header";
 import { NavLinkPending } from "./components/nav-link-pending";
 import { ThemeToggle } from "./components/theme-toggle";
+import { Mark } from "./components/brand";
 import { WorkspaceProvider, useWorkspace } from "./lib/workspace-context";
+import { isWorkspaceEmpty } from "./lib/workspace-empty";
+import { CHROME_EXTENSION_URL } from "./lib/constants";
 
-const dockItems: Array<{
+type NavItem = {
   href: string;
   label: string;
   icon: React.ComponentType<{ size?: number; className?: string }>;
-}> = [
-  { href: "/", label: "Home", icon: Home },
-  { href: "/profile", label: "Profile", icon: User },
-  { href: "/resume-builder", label: "Resume", icon: ScrollText },
-  { href: "/documents", label: "Documents", icon: FolderOpen },
-  { href: "/application-questions", label: "Q&A", icon: MessageSquareText },
-  { href: "/optimize", label: "Optimize", icon: Sparkles },
-  { href: "/settings", label: "Settings", icon: Settings },
+};
+
+/*
+ * Grouped by what the user is doing: the material they keep, then the work
+ * of applying. Settings sits apart at the bottom.
+ */
+const navGroups: Array<{ label?: string; items: NavItem[] }> = [
+  { items: [{ href: "/", label: "Home", icon: Home }] },
+  {
+    label: "Your material",
+    items: [
+      { href: "/profile", label: "Profile", icon: User },
+      { href: "/resume-builder", label: "Resume", icon: FileText },
+      { href: "/documents", label: "Documents", icon: FolderOpen },
+      { href: "/application-questions", label: "Saved answers", icon: MessageSquareText },
+    ],
+  },
+  {
+    label: "Apply",
+    items: [
+      { href: "/optimize", label: "Tailor", icon: Sparkles },
+      { href: "/jobs", label: "Find jobs", icon: Search },
+      { href: "/applications", label: "Applications", icon: KanbanSquare },
+    ],
+  },
 ];
+const settingsItem: NavItem = { href: "/settings", label: "Settings", icon: Settings };
+const allItems = [...navGroups.flatMap((g) => g.items), settingsItem];
+
+/** Page title for the top bar. */
+function titleFor(pathname: string) {
+  const item = allItems.find((i) => isActive(pathname, i.href));
+  if (item) return item.label;
+  if (pathname === "/login") return "Sign in";
+  if (pathname === "/signup") return "Create account";
+  if (pathname === "/privacy") return "Privacy";
+  if (pathname.startsWith("/oauth/")) return "Connect an app";
+  return "Document";
+}
+
+function NavLink({ item, pathname }: { item: NavItem; pathname: string }) {
+  const active = isActive(pathname, item.href);
+  const Icon = item.icon;
+  return (
+    <Link href={item.href} aria-current={active ? "page" : undefined} className="workspace-nav-item">
+      <Icon size={16} className="shrink-0" />
+      <span className="truncate">{item.label}</span>
+      <NavLinkPending />
+    </Link>
+  );
+}
 
 function isActive(pathname: string, href: string) {
   if (href === "/") return pathname === "/";
@@ -39,51 +87,72 @@ function isActive(pathname: string, href: string) {
 }
 
 export function AppShell({ children }: { children: React.ReactNode }) {
-  const pathname = usePathname();
-
   return (
     <WorkspaceProvider>
-      <div className="workspace-shell min-h-screen bg-background text-foreground">
-        <a href="#main-content" className="skip-link">Skip to content</a>
-        <aside className="workspace-rail">
-          <Link href="/" className="workspace-brand" aria-label="Tailr home">
-            <span className="brand-mark" aria-hidden><FileText size={19} /></span>
-            <span>Tailr<span className="block text-muted font-normal text-xs tracking-normal">Workspace</span></span>
-          </Link>
-          <div className="rail-label">Your workspace</div>
-          <nav className="workspace-nav" aria-label="Main navigation">
-            {dockItems.map((item, index) => {
-              const active = isActive(pathname, item.href);
-              const Icon = item.icon;
-              return <Link key={item.href} href={item.href} aria-current={active ? "page" : undefined} className="workspace-nav-item">
-                <Icon size={17} className="shrink-0" />
-                <span>{item.label}</span>
-                <span className="nav-index" aria-hidden>{String(index + 1).padStart(2, "0")}</span>
-                <NavLinkPending />
-              </Link>;
-            })}
-          </nav>
-          <div className="rail-note"><span className="eyebrow">A considered application.</span><p>Your experience.<br />A sharper presentation.</p></div>
-        </aside>
-        <div className="workspace-body">
-          <header className="workspace-topbar">
-            <div className="flex min-w-0 items-center gap-2 text-xs text-muted">
-              <span className="hidden sm:inline">Workspace</span><span className="hidden sm:inline text-faint" aria-hidden>/</span>
-              <span className="truncate font-medium text-foreground">{dockItems.find(item => isActive(pathname, item.href))?.label ?? (pathname === "/login" ? "Sign in" : pathname === "/signup" ? "Create account" : pathname === "/privacy" ? "Privacy" : pathname.startsWith("/oauth/") ? "Connect an app" : "Document editor")}</span>
-            </div>
-            <div className="ml-auto flex shrink-0 items-center gap-2 sm:gap-4"><ThemeToggle /><AuthHeader /></div>
-          </header>
-          <main id="main-content" tabIndex={-1} className="workspace-main">
-            <WorkspaceGuard>{children}</WorkspaceGuard>
-          </main>
-        </div>
-      </div>
+      <ShellBody>{children}</ShellBody>
     </WorkspaceProvider>
   );
 }
 
-function WorkspaceGuard({ children }: { children: React.ReactNode }) {
-  const { loadError, refresh } = useWorkspace();
+/**
+ * A brand-new visitor at `/` (no profile, no documents, no applications yet)
+ * gets the bare marketing landing page — no app sidebar around it, since
+ * that nav assumes you're already using the workspace it links to. Everyone
+ * else, on every other route, gets the regular app chrome.
+ */
+function ShellBody({ children }: { children: React.ReactNode }) {
+  const pathname = usePathname();
+  const { ready, profile, workspace, loadError } = useWorkspace();
+  const bare = pathname === "/" && ready && !loadError && isWorkspaceEmpty(profile, workspace);
+
+  if (bare) {
+    return <>{children}</>;
+  }
+
+  return (
+    <div className="workspace-shell min-h-screen bg-background text-foreground">
+      <a href="#main-content" className="skip-link">Skip to content</a>
+      <aside className="workspace-rail">
+        <Link href="/" className="workspace-brand" aria-label="Tailr home">
+          <span className="brand-mark" aria-hidden><Mark size={20} /></span>
+          <span>Tailr</span>
+        </Link>
+        <nav className="workspace-nav" aria-label="Main navigation">
+          {navGroups.map((group, i) => (
+            <div key={group.label ?? i} className="contents">
+              {group.label && <div className="rail-label">{group.label}</div>}
+              {group.items.map((item) => <NavLink key={item.href} item={item} pathname={pathname} />)}
+            </div>
+          ))}
+          <div className="contents md:hidden"><NavLink item={settingsItem} pathname={pathname} /></div>
+        </nav>
+        <div className="rail-footer">
+          <a href={CHROME_EXTENSION_URL} target="_blank" rel="noopener noreferrer" className="workspace-nav-item">
+            <Puzzle size={16} className="shrink-0" />
+            <span className="truncate">Get the extension</span>
+            <ArrowUpRight size={13} className="ml-auto shrink-0" />
+          </a>
+          <NavLink item={settingsItem} pathname={pathname} />
+          <AuthHeader />
+          <div className="px-1"><ThemeToggle /></div>
+        </div>
+      </aside>
+      <div className="workspace-body">
+        <header className="workspace-topbar">
+          <span className="truncate text-sm font-medium">{titleFor(pathname)}</span>
+        </header>
+        <main id="main-content" tabIndex={-1} className="workspace-main">
+          <div key={pathname} className="reveal">
+            <WorkspaceGuard loadError={loadError}>{children}</WorkspaceGuard>
+          </div>
+        </main>
+      </div>
+    </div>
+  );
+}
+
+function WorkspaceGuard({ children, loadError }: { children: React.ReactNode; loadError: string | null }) {
+  const { refresh } = useWorkspace();
   return <>
     {loadError ? <div role="alert" className="mb-4 rounded-xl border border-red-300 bg-red-50 p-4 text-red-900 dark:bg-red-950 dark:text-red-100">
       <p>Could not load your workspace: {loadError}. Editing is paused to protect your saved data.</p>

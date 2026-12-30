@@ -123,7 +123,7 @@ test.beforeAll(async () => {
   await appPage.getByRole("radio", { name: /Groq/ }).click();
   await appPage.getByLabel("Groq API key", { exact: true }).fill("gsk_never_leaves_the_device");
   await appPage.getByRole("button", { name: "Save", exact: true }).click();
-  await expect(appPage.getByText(/^Saved /)).toBeVisible();
+  await expect(appPage.locator("main").getByText(/^Saved /)).toBeVisible();
   expect(JSON.stringify(await accountWorkspace())).not.toContain("gsk_");
 
   await expect.poll(() => fs.existsSync(path.join(work, "b.sock")), { timeout: 15_000 }).toBe(true);

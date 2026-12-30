@@ -1,20 +1,21 @@
 "use client";
 
 import Link from "next/link";
+import { LogOut } from "lucide-react";
 import { signOut, useSession } from "next-auth/react";
 
 export function AuthHeader() {
   const { data: session, status } = useSession();
 
   if (status === "loading") {
-    return <span className="h-8 w-16 animate-pulse rounded-lg bg-border" />;
+    return <span className="mx-1 h-8 animate-pulse rounded-md bg-border/60" />;
   }
 
   if (!session?.user) {
     return (
       <Link
         href="/login"
-        className="rounded-lg bg-accent px-3 py-1.5 text-sm font-medium text-on-accent transition-colors hover:bg-accent-hover"
+        className="mx-1 flex h-8 items-center justify-center rounded-md bg-accent text-[13px] font-medium text-on-accent transition-colors hover:bg-accent-hover"
       >
         Sign in
       </Link>
@@ -24,16 +25,21 @@ export function AuthHeader() {
   const label = session.user.name || session.user.email || "Signed in";
 
   return (
-    <div className="flex max-w-[min(100%,14rem)] items-center gap-2">
-      <span className="hidden truncate text-xs text-muted sm:inline" title={label}>
+    <div className="flex min-w-0 items-center gap-2 px-1">
+      <span aria-hidden className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-accent text-[11px] font-semibold text-on-accent">
+        {label.trim().charAt(0).toUpperCase()}
+      </span>
+      <span className="min-w-0 flex-1 truncate text-[13px] text-foreground" title={label}>
         {label}
       </span>
       <button
         type="button"
         onClick={() => void signOut({ callbackUrl: "/" })}
-        className="shrink-0 rounded-lg px-2.5 py-1.5 text-sm font-medium text-muted transition-colors hover:bg-surface-sunken hover:text-foreground"
+        aria-label="Sign out"
+        title="Sign out"
+        className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-faint transition-colors hover:bg-surface-raised hover:text-foreground"
       >
-        Sign out
+        <LogOut size={14} />
       </button>
     </div>
   );

@@ -8,7 +8,9 @@ const binary = require('node-latex-compiler').platformResolver.resolveTectonicEx
 if (!binary) throw new Error('Tectonic binary missing. Use a Linux amd64 runtime image.');
 const dir = await mkdtemp(path.join(tmpdir(), 'warm-tex-'));
 try {
-  const source = await readFile('deploy/warm-template.tex','utf8');
-  const file = path.join(dir, 'warm.tex'); await writeFile(file, source);
-  execFileSync(binary, ['--untrusted', '--outdir', dir, file], { stdio: 'inherit', timeout: 300_000 });
+  for (const template of ['deploy/warm-template.tex', 'deploy/warm-template-basic.tex']) {
+    const source = await readFile(template, 'utf8');
+    const file = path.join(dir, 'warm.tex'); await writeFile(file, source);
+    execFileSync(binary, ['--untrusted', '--outdir', dir, file], { stdio: 'inherit', timeout: 300_000 });
+  }
 } finally { await rm(dir, { recursive: true, force: true }); }

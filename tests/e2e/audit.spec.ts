@@ -244,7 +244,7 @@ test("15 expired session during settings save shows an error", async ({ page }) 
   });
   await page.getByRole("button", { name: "Save", exact: true }).click();
   await expect(page.locator("main").getByRole("alert").filter({ hasText: /sign in|unauthorized/i })).toContainText(/sign in|unauthorized/i);
-  await expect(page.getByText(/^Saved /)).toHaveCount(0);
+  await expect(page.locator("main").getByText(/^Saved /)).toHaveCount(0);
 });
 test("16 strict empty selection and date order survive profile reordering", async ({ page }) => {
   const p = (await (await api.get("/api/database/profiles/me")).json()).profile;
