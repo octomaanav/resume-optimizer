@@ -4,6 +4,8 @@
  * Multi-word phrases should appear here explicitly so they match before single tokens.
  */
 
+import { MAJOR_KEYWORDS, MAJOR_SOFT_TERMS } from "./jd-keyword-majors";
+
 const LANGUAGES = [
   "c++",
   "c#",
@@ -874,6 +876,7 @@ const ALL = [
   ...NETWORKING,
   ...CLEARANCE_CRED,
   ...WEB_NET_LEGACY,
+  ...MAJOR_KEYWORDS,
 ];
 
 function dedupeNormalized(terms: string[]): string[] {
@@ -901,6 +904,7 @@ export const JD_KEYWORD_ALLOWLIST: readonly string[] = dedupeNormalized(ALL).sor
 export const JD_KEYWORD_SOFT_TERMS: ReadonlySet<string> = new Set(
   [
     ...SOFT_CONCRETE,
+    ...MAJOR_SOFT_TERMS,
     "testing",
     "infrastructure",
     "pricing",

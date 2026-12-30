@@ -7,6 +7,12 @@
  * spellings must count the skill once.
  */
 import { JD_KEYWORD_ALLOWLIST, JD_KEYWORD_SOFT_TERMS } from "./jd-keyword-allowlist";
+import {
+  MAJOR_ALIAS_GROUPS,
+  MAJOR_LABELS,
+  MAJOR_PROPER_NOUNS,
+  MAJOR_SPECIAL,
+} from "./jd-keyword-majors";
 
 export type KeywordConcept = {
   /** Properly cased label shown to the user. */
@@ -136,6 +142,7 @@ const ALIAS_GROUPS: string[][] = [
   ["Excel", "microsoft excel", "ms excel"],
   ["GPU programming", "gpu"],
   ["Assembly", "assembly language"],
+  ...MAJOR_ALIAS_GROUPS.map((g) => [...g]),
 ];
 
 /** Labels that capitalising the first letter would get wrong. */
@@ -158,6 +165,7 @@ const LABELS = [
   "LSTM", "CUDA", "ONNX", "PEFT", "SAML", "LDAP", "SAST", "DAST", "OWASP", "SIEM", "SOAP", "MQTT", "NATS", "CQRS",
   "ACID", "COBOL", "MATLAB", "HLSL", "GLSL", "SIMD", "STM32", "GNSS", "ADAS", "V2X", "HIPAA", "GDPR", "IPFS", "QUIC",
   "BGP", "OSPF", "DPDK", "IBAN", "Solidity", "NGINX", "LiDAR", "RSpec", "FluxCD", "Arm",
+  ...MAJOR_LABELS,
 ];
 
 /**
@@ -173,13 +181,14 @@ const PROPER_NOUNS = new Set([
   "athena", "aurora", "envoy", "alpine", "oracle", "cassandra", "neon", "cockroach", "raft", "vault", "electron", "flutter",
   "ionic", "cordova", "capacitor", "zephyr", "cortex", "gazebo", "vulkan", "stripe", "foundry", "excel", "node", "acid",
   "saml", "slam", "hip", "relay", "mongo", "splunk", "looker", "postman", "fastly", "jit",
+  ...MAJOR_PROPER_NOUNS,
 ]);
 
 /**
  * Terms too ambiguous for a generic rule. Each pattern is case-sensitive and
  * still gets the usual token boundaries.
  */
-const SPECIAL: Record<string, string[]> = {
+const SPECIAL: Record<string, readonly string[]> = {
   // Not "Go-to-market", "Go above and beyond", "Go to".
   go: ["Go(?!-(?!based|lang))(?!\\s+(?:to|above|beyond|the|for|through|out|on|ahead|live|further|into|deep|big|where|from|after|beyond|home)\\b)"],
   // Not a middle initial ("Robert R. Smith").
@@ -202,6 +211,7 @@ const SPECIAL: Record<string, string[]> = {
   arm: ["ARM", "Arm"],
   accessible: ["[Aa]ccessible(?=\\s+(?:interface|UI|web|component|design|frontend|front-end|product|experience|app|user|HTML|markup))"],
   lambda: ["Lambdas?(?!\\s+(?:function|calculus|expression))", "Lambda functions?"],
+  ...MAJOR_SPECIAL,
 };
 
 const SOFT_EXTRA = new Set(["apis", "back-end", "front-end", "artificial intelligence"]);

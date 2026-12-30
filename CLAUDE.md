@@ -285,8 +285,10 @@ Next.js 16 App Router application (React 19, Tailwind CSS v4) for creating and A
   (`app/lib/cover-letter-latex.ts`), or pastes it into a cover-letter text box.
 - Upload fields are found in `extractResumeFileInputs()` (content.js), which
   also reads the section text around label-less inputs such as Workday's.
-- Add a skill in `jd-keyword-allowlist.ts`; add its other spellings, label casing
-  or ambiguity rules in `jd-keyword-concepts.ts`.
+- Add a CS/core skill in `jd-keyword-allowlist.ts`, or a cross-major /
+  non-technical skill (from O*NET 29.2) in `jd-keyword-majors.ts`; add its
+  other spellings, label casing or ambiguity rules in `jd-keyword-concepts.ts`
+  (or the `MAJOR_*` exports in `jd-keyword-majors.ts`).
 
 ### MCP (AI apps)
 
