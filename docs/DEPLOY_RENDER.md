@@ -84,9 +84,9 @@ browser.
    (for example `https://tailr-ab12.onrender.com`).
 2. If it differs from what you entered, go to **Environment**, set `AUTH_URL`
    to that exact address (https, no trailing slash) and save.
-3. Choose **Manual Deploy → Deploy latest commit**. The blueprint turns
-   automatic deploys off (`autoDeployTrigger: "off"`), so every later update
-   is also a manual deploy.
+3. Choose **Manual Deploy → Deploy latest commit** for the first deploy. After
+   that, every push to `main` deploys on its own (`autoDeployTrigger: commit`
+   in the blueprint).
 
 If `AUTH_URL` is wrong, sign-in redirects fail or loop.
 
@@ -146,7 +146,7 @@ click **Connect**, with the hosted app open and signed in in another tab.
 git push origin main
 ```
 
-Then in Render: **Manual Deploy → Deploy latest commit**. Migrations run
+Render deploys the push on its own. Migrations run
 automatically on start; a failed migration stops the new version from starting
 rather than running against the wrong schema.
 

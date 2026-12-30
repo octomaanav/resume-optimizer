@@ -7,7 +7,9 @@ services:
     plan: free
     region: oregon
     healthCheckPath: /api/health
-    autoDeployTrigger: "off"
+    branch: main
+    # Every push to main deploys; migrations run when the container starts.
+    autoDeployTrigger: commit
     envVars:
       - key: DATABASE_URL
         sync: false
