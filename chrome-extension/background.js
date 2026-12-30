@@ -816,7 +816,7 @@ async function logApplicationEvent(p) {
     "autoLogApplications",
   ]);
   if (autoLogApplications === false) return { skipped: true, reason: "disabled" };
-  const base = (appUrl || "http://localhost:3000").replace(/\/$/, "");
+  const base = (appUrl || DEFAULT_APP_URL).replace(/\/$/, "");
 
   if (workspaceStorageMode === "local") {
     return applyApplicationEventToDeviceWorkspace(base, p);
