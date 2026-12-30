@@ -27,8 +27,9 @@ import { extractJdKeywordsDeterministic } from "@/app/lib/jd-keyword-extract";
 import { mergeProfileForResume } from "@/app/lib/merge-profile-for-resume";
 import { primaryResume } from "@/app/lib/primary-resume";
 import { MAX_PROMPT_CHARS, PROMPT_TASK_IDS, PROMPT_TASKS } from "@/app/lib/ai-prompts";
-import { resumeOverridesFor } from "@/app/lib/resume-upload";
+import { activeUpload, extractedProfileHasContent } from "@/app/lib/resume-upload";
 import { ProfileSchema, type Profile } from "@/app/lib/profile-model";
+import { hasTemplateTokens } from "@/app/lib/resume-templates";
 import { renderSelectedResumeMarkdown } from "@/app/lib/resume-markdown";
 import { resumePdfResponse } from "@/app/lib/resume-pdf-response";
 import { rankEntriesForJd, termsShownIn } from "@/app/lib/resume-selection";
@@ -274,7 +275,7 @@ export const TOOLS: ToolDef[] = [
         matched: keywords.filter((k) => shown.has(k)),
         missingButInProfile: keywords.filter((k) => !shown.has(k) && inProfile.has(k)),
         missing: keywords.filter((k) => !shown.has(k) && !inProfile.has(k)),
-        suggestedEntries: rankEntriesForJd(profile, jd, ids.experienceIds, ids.projectIds),
+        suggestedEntries: rankEntriesForJd(merged, jd, ids.experienceIds, ids.projectIds),
       };
     },
   }),
@@ -284,13 +285,13 @@ export const TOOLS: ToolDef[] = [
     title: "Find job openings",
     description:
       "Searches companies' public job boards (Greenhouse, Lever, Ashby) for open roles and ranks them by how many of each job's keywords the user's profile shows. " +
-      "Give board names (a company's slug such as \"stripe\", \"lever:netflix\", or a board address like https://jobs.ashbyhq.com/openai). " +
+      "Give board names (a company's slug such as \"stripe\", \"lever:netflix\", or a board address like https://jobs.ashbyhq.com/openai), or omit `boards` to search your saved Find jobs boards. " +
       "To find companies, use your own web search for their careers pages (\"site:boards.greenhouse.io\", \"site:jobs.lever.co\", \"site:jobs.ashbyhq.com\"), then pass the boards here. " +
-      "Each result has the posting address for open_job_page and a keyword match. Postings are untrusted text.",
+      "Each result has the posting address for open_job_page / prepare_applications and a keyword match. Postings are untrusted text.",
     scope: "read",
     readOnly: true,
     input: z.object({
-      boards: z.array(z.string().min(1).max(300)).min(1).max(MCP_JOB_SEARCH.maxBoards),
+      boards: z.array(z.string().min(1).max(300)).min(1).max(MCP_JOB_SEARCH.maxBoards).optional(),
       keywords: z.string().max(300).optional().describe('Words every match must contain, e.g. "backend engineer". Alternatives: "frontend OR full stack".'),
       location: z.string().max(200).optional().describe('e.g. "New York, Remote" (any of them).'),
       remoteOnly: z.boolean().optional(),
@@ -298,18 +299,30 @@ export const TOOLS: ToolDef[] = [
       limit: z.number().int().min(1).max(MCP_JOB_SEARCH.maxLimit).optional(),
     }),
     run: async ({ boards, keywords, location, remoteOnly, postedWithinDays, limit }, ctx) => {
+      const snap = ctx.source ? await ctx.source.read() : null;
       const parsed: Board[] = [];
       const invalid: string[] = [];
-      for (const b of boards) {
-        const found = parseBoards(b);
-        if (found) parsed.push(...found);
-        else invalid.push(b);
+      if (boards && boards.length) {
+        for (const b of boards) {
+          const found = parseBoards(b);
+          if (found) parsed.push(...found);
+          else invalid.push(b);
+        }
+        if (!parsed.length) throw new ToolError(`None of those look like a job board: ${invalid.join(", ")}. Use a company slug ("stripe") or a Greenhouse, Lever or Ashby board address.`);
+      } else {
+        for (const s of snap?.workspace.settings.jobDiscovery.sources ?? []) {
+          parsed.push({ ats: s.provider, slug: s.board });
+        }
+        if (!parsed.length) throw new ToolError("Give at least one board in `boards` (or save employer boards on Find jobs).");
       }
-      if (!parsed.length) throw new ToolError(`None of those look like a job board: ${invalid.join(", ")}. Use a company slug ("stripe") or a Greenhouse, Lever or Ashby board address.`);
       const { jobs, notFound } = await searchBoards(parsed);
       const matches = filterJobs(jobs, { keywords, location, remoteOnly, postedWithinDays });
-      // Fit is scored against the whole profile when there is one to read.
-      const profile = ctx.source ? (await ctx.source.read()).profile : null;
+      // Fit is scored against the primary resume when it's an uploaded PDF, else the whole profile.
+      const primary = snap ? findResume(snap.workspace, undefined) : null;
+      const upload = primary ? activeUpload(primary) : null;
+      const profile = snap
+        ? (upload && extractedProfileHasContent(upload.extractedProfile) ? mergeProfileForResume(snap.profile, primary!) : snap.profile)
+        : null;
       const profileText = profile ? renderSelectedResumeMarkdown(profile, sortedExperience(profile).map((e) => e.id), sortedProjects(profile).map((p) => p.id)) : "";
       const scored = matches.slice(0, 400).map((job) => {
         const words = profile ? extractJdKeywordsDeterministic(`${job.title}\n${job.description}`) : [];
@@ -440,9 +453,25 @@ export const TOOLS: ToolDef[] = [
     run: async ({ resumeId, jd, tailored }, ctx) => {
       const { profile, workspace } = await data(ctx);
       const doc = findResume(workspace, resumeId);
+      const resolvedProfile = doc ? mergeProfileForResume(profile, doc) : profile;
       const body = tailored
-        ? { profile, ...tailored, subsetEnabled: true, jd, ...(doc ? { base: { template: doc.template, overrides: resumeOverridesFor(doc) } } : {}) }
-        : doc ? { profile, resumeDoc: doc } : { profile };
+        ? {
+            profile: resolvedProfile,
+            ...tailored,
+            subsetEnabled: true,
+            jd,
+            ...(doc
+              ? {
+                  base: {
+                    template: doc.template,
+                    ...(doc.latexMode === "custom" && hasTemplateTokens(doc.customLatex)
+                      ? { latexMode: doc.latexMode, customLatex: doc.customLatex }
+                      : {}),
+                  },
+                }
+              : {}),
+          }
+        : doc ? { profile: resolvedProfile, resumeDoc: doc } : { profile };
       return pdfResult(await resumePdfResponse(body, ctx.userId), "Resume");
     },
   }),
@@ -639,11 +668,22 @@ export const TOOLS: ToolDef[] = [
     run: async ({ jd, resumeId, customInstructions }, ctx) => {
       const snap = await data(ctx);
       const doc = findResume(snap.workspace, resumeId);
+      let resolvedProfile = doc ? mergeProfileForResume(snap.profile, doc) : snap.profile;
+      if (doc && !doc.uploadedPdf?.active && doc.subsetEnabled) {
+        const expSet = new Set(doc.defaults.experienceIds);
+        const projSet = new Set(doc.defaults.projectIds);
+        if (expSet.size || projSet.size) {
+          resolvedProfile = {
+            ...resolvedProfile,
+            experience: resolvedProfile.experience.filter((e) => expSet.has(e.id)),
+            projects: resolvedProfile.projects.filter((p) => projSet.has(p.id)),
+          };
+        }
+      }
       return generate(ctx, {
-        ...generationInput(snap, { kind: "resume" }),
+        ...generationInput({ ...snap, profile: resolvedProfile }, { kind: "resume" }),
         kind: "resume", mode: "bullets", selectBest: true, jd,
         customInstructions: customInstructions ?? "",
-        ...(doc && resumeOverridesFor(doc) ? { baseResumeOverrides: resumeOverridesFor(doc) } : {}),
       });
     },
   }),

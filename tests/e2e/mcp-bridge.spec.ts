@@ -66,7 +66,9 @@ test.describe.configure({ mode: "serial" });
 test.beforeAll(async () => {
   board = http.createServer((req, res) => {
     res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
-    res.end(req.url?.endsWith("/apply") ? twoStepForm : posting);
+    if (req.url === "/jobs/42/apply") res.end(twoStepForm);
+    else if (req.url?.startsWith("/jobs/10")) res.end(form);
+    else res.end(posting);
   });
   await new Promise<void>((resolve) => board.listen(BOARD_PORT, "127.0.0.1", resolve));
   const extension = path.resolve("chrome-extension");
@@ -326,4 +328,63 @@ test("end to end: find a job, open it, apply, tailor and attach the résumé, st
   expect(text(await client.callTool({ name: "close_job_tab", arguments: { tabId: (await appPage.evaluate(() => 0)) || 1 } }))).toContain("only closes tabs it opened");
   expect(json(await client.callTool({ name: "close_job_tab", arguments: { tabId } })).ok).toBe(true);
   await setLocal({ mcpAllowSubmit: false, mcpSubmitDailyLimit: 15, mcpApplications: [] });
+});
+
+test("/apply prompt and prepare_applications batch workflow across 5 jobs in parallel", async () => {
+  test.setTimeout(120_000);
+  const prompts = await client.listPrompts();
+  expect(prompts.prompts.map((p) => p.name)).toContain("apply");
+  const prompt = await client.getPrompt({ name: "apply", arguments: { query: "backend engineer", count: "5" } });
+  expect(prompt.messages[0].content.type).toBe("text");
+  expect((prompt.messages[0].content as { text: string }).text).toContain("prepare_applications");
+
+  const urls = [
+    BOARD, // posting page with Apply button -> twoStepForm (/apply)
+    `http://127.0.0.1:${BOARD_PORT}/jobs/101/apply`,
+    `http://127.0.0.1:${BOARD_PORT}/jobs/102/apply`,
+    `http://127.0.0.1:${BOARD_PORT}/jobs/103/apply`,
+    `http://127.0.0.1:${BOARD_PORT}/jobs/104/apply`,
+  ];
+  const callsBefore = calls.length;
+  const prep = json(await client.callTool({
+    name: "prepare_applications",
+    arguments: {
+      urls,
+      jobDetails: urls.map((url, idx) => ({
+        url,
+        title: `Backend Engineer ${idx + 1}`,
+        company: `Company ${idx + 1}`,
+        jd: `We build Python services on PostgreSQL and Redis (${idx + 1}). `.repeat(10),
+      })),
+    },
+  }));
+
+  expect(prep.total).toBe(5);
+  expect(prep.ready, JSON.stringify(prep.applications.map((a: { url: string; status: string; error?: string }) => ({ url: a.url, status: a.status, error: a.error })))).toBe(5);
+  expect(prep.applications).toHaveLength(5);
+  for (const app of prep.applications as Array<{ tabId: number; url: string; status: string; resumeAttached: string; resumeTailored: boolean; openQuestions: Array<{ label: string }>; actions: Array<{ text: string }> }>) {
+    expect(app.status).toBe("ready");
+    expect(app.resumeAttached).toBe("Avery_Chen_Resume.pdf");
+    expect(app.resumeTailored).toBe(true);
+    if (app.url.includes("/jobs/42")) {
+      expect(app.actions.some((a) => a.text === "Next")).toBe(true);
+    } else {
+      expect(app.openQuestions.some((q) => q.label.startsWith("Why do you want"))).toBe(true);
+    }
+  }
+  const batchTailorCalls = calls.slice(callsBefore).filter((c) => c.body?.name === "tailor_resume");
+  const batchPdfCalls = calls.slice(callsBefore).filter((c) => c.body?.name === "build_resume_pdf");
+  expect(batchTailorCalls).toHaveLength(5);
+  expect(batchPdfCalls).toHaveLength(5);
+
+  const worker = context.serviceWorkers()[0];
+  const batchRun = await worker.evaluate(async () => (await (globalThis as any).chrome.storage.local.get("mcpBatchRun")).mcpBatchRun); // eslint-disable-line @typescript-eslint/no-explicit-any
+  expect(batchRun.items).toHaveLength(5);
+  expect(batchRun.items.every((i: { stage: string }) => i.stage === "ready")).toBe(true);
+
+  for (const app of prep.applications as Array<{ tabId: number }>) {
+    const closed = json(await client.callTool({ name: "close_job_tab", arguments: { tabId: app.tabId } }));
+    expect(closed.ok).toBe(true);
+  }
+  await worker.evaluate(() => (globalThis as any).chrome.storage.local.remove("mcpBatchRun")); // eslint-disable-line @typescript-eslint/no-explicit-any
 });

@@ -88,6 +88,15 @@
 
     <!-- ── Autofill ─────────────────────────────────────── -->
     <section id="view-autofill" class="view" role="tabpanel" aria-labelledby="tab-autofill">
+      <div id="batch-board" class="group hidden">
+        <div class="group-head">
+          <h2>Batch applications</h2>
+          <span id="batch-summary" class="group-note"></span>
+          <button id="btn-batch-clear" class="link-btn" type="button">Clear</button>
+        </div>
+        <ul id="batch-list" class="card rows"></ul>
+      </div>
+
       <div class="stack-sm">
         <button id="btn-hero-autofill" class="btn btn-primary btn-lg" type="button">
           <span id="btn-hero-text">Autofill this page</span>
@@ -231,6 +240,13 @@
       <div class="group">
         <div class="group-head"><h2>AI apps</h2></div>
         <div class="card stack-sm">
+          <div id="mcp-bridge-status" class="bridge-status" data-state="unknown">
+            <span class="bridge-dot" aria-hidden="true"></span>
+            <div class="bridge-status-text">
+              <div id="mcp-bridge-line">Checking bridge…</div>
+              <div id="mcp-bridge-sub" class="hint"></div>
+            </div>
+          </div>
           <p class="hint">AI apps connected through the TailR bridge (Claude, Cursor, …) can read and fill job pages: job boards, application forms and pages with a jobs or apply address. Allow a site here if a job page isn't found.</p>
           <div class="input-row">
             <span id="mcp-this-site" class="hint wrap"></span>
@@ -279,6 +295,7 @@
   <script src="../config.js"></script>
   <script src="keyword-engine.js"></script>
   <script src="answer-match.js"></script>
+  <script src="resume-profile.js"></script>
   <script src="sidebar.js"></script>
 </body>
 </html>

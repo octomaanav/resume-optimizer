@@ -1,7 +1,7 @@
 import type { ResumeDoc, ResumeOverrides } from "./document-schemas";
 import { emptyResumeOverrides } from "./document-schemas";
 import { ProfileSchema, type Profile } from "./profile-model";
-import { resumeOverridesFor } from "./resume-upload";
+import { activeUpload, extractedProfileHasContent, resumeOverridesFor } from "./resume-upload";
 
 function mergeRecord<T extends Record<string, unknown>>(
   base: T,
@@ -20,12 +20,30 @@ function normOverrides(doc: ResumeDoc): ResumeOverrides {
   return resumeOverridesFor(doc) ?? emptyResumeOverrides();
 }
 
-/** Profile + this resume’s `overrides`, and its active upload's wording (does not mutate global profile). */
+/**
+ * Profile + this resume’s `overrides` (or, for an uploaded Word/PDF resume,
+ * its own standalone extracted profile with only blank contact info falling back
+ * to the global profile). Never mutates global profile.
+ */
 export function mergeProfileForResume(profile: Profile, doc: ResumeDoc): Profile {
-  const o = normOverrides(doc);
+  const upload = activeUpload(doc);
+  const extracted = upload?.extractedProfile;
+  const useExtractedBase = Boolean(upload && (extractedProfileHasContent(extracted) || upload.editedManually));
+  const baseProfile: Profile = useExtractedBase && extracted
+    ? ProfileSchema.parse({
+        ...extracted,
+        name: extracted.name || profile.name,
+        email: extracted.email || profile.email,
+        phone: extracted.phone || profile.phone,
+        location: extracted.location || profile.location,
+        links: extracted.links.length ? extracted.links : profile.links,
+      })
+    : profile;
+
+  const o = useExtractedBase ? (doc.overrides ?? emptyResumeOverrides()) : normOverrides(doc);
   const h = o.profileHeader;
 
-  let next: Profile = { ...profile };
+  let next: Profile = { ...baseProfile };
   if (h) {
     if (h.name !== undefined) next = { ...next, name: h.name };
     if (h.email !== undefined) next = { ...next, email: h.email };
@@ -41,15 +59,15 @@ export function mergeProfileForResume(profile: Profile, doc: ResumeDoc): Profile
 
   return ProfileSchema.parse({
     ...next,
-    experience: profile.experience.map((e) =>
+    experience: baseProfile.experience.map((e) =>
       mergeRecord(e, o.experience[e.id]),
     ),
-    projects: profile.projects.map((p) =>
+    projects: baseProfile.projects.map((p) =>
       mergeRecord(p, o.projects[p.id]),
     ),
-    education: profile.education.map((ed) =>
+    education: baseProfile.education.map((ed) =>
       mergeRecord(ed, o.education[ed.id]),
     ),
-    links: profile.links,
+    links: baseProfile.links,
   });
 }

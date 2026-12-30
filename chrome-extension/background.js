@@ -1,7 +1,9 @@
 import "./config.js";
-import { startMcpBridge } from "./mcp-bridge.js";
+import "./sidebar/resume-profile.js";
+import { getBridgeStatus, startMcpBridge } from "./mcp-bridge.js";
 
 const DEFAULT_APP_URL = globalThis.TAILR_CONFIG?.defaultAppUrl || "http://localhost:3000";
+const { primaryResume, applyProfileOverrides, effectiveProfileForResume } = globalThis.TailrResumeProfile;
 
 /**
  * background.js — MV3 Service Worker
@@ -62,6 +64,11 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
       if (!_sender.url?.startsWith(chrome.runtime.getURL("sidebar/"))) { sendResponse({ error: "Only the sidebar can ask." }); return; }
       appSession(message.appUrl).then(sendResponse).catch((e) => sendResponse({ status: "offline", error: e.message }));
       return true;
+
+    case "MCP_BRIDGE_STATUS":
+      if (!_sender.url?.startsWith(chrome.runtime.getURL("sidebar/"))) { sendResponse({ error: "Only the sidebar can ask." }); return; }
+      sendResponse(getBridgeStatus());
+      break;
 
     case "OPTIMIZE":
       handleOptimize(message.payload)
@@ -568,11 +575,13 @@ function arrayBufferToBase64(buffer) {
   return btoa(binary);
 }
 
+const LIVE_TOKEN_RE = /\{\{(?:NAME|CONTACT|SUMMARY|EDUCATION|EXPERIENCE|EXPERIENCE_ITEMS|PROJECTS|PROJECTS_ITEMS|SKILLS|ACHIEVEMENTS)\}\}/;
+
 /**
  * JD-tailored resume for the extension:
- *  1. Select the best 4 experiences + 2 projects for the JD.
- *  2. Rewrite bullets for those selected items only.
- *  3. Compile PDF with only the selected items.
+ *  1. Resolve the latest primary résumé (Word upload or built LaTeX) and its effective profile.
+ *  2. Select the best up to 4 experiences + 2 projects from THAT résumé and rewrite bullets.
+ *  3. Compile 1-page PDF from those tailored entries.
  */
 async function handleOptimizeResume({ jd, profile, settings, base }) {
   const appUrl = (settings.appUrl || DEFAULT_APP_URL).replace(/\/$/, "");
@@ -582,21 +591,39 @@ async function handleOptimizeResume({ jd, profile, settings, base }) {
   const headers = buildAiHeaders(settings);
   const endpoint = `${appUrl}/api/ai/generate`;
 
-  // Always fetch the latest profile so any experiences added since the last
-  // manual sync are included (stale cache is the most common cause of missing entries).
+  // Fetch latest profile AND latest primary résumé so newly uploaded Word PDFs
+  // or edited resumes apply immediately without needing a manual sidebar resync.
+  let freshDoc = null;
   try {
     const fresh = await syncProfileFromApp(appUrl);
     if (fresh.profile && Array.isArray(fresh.profile.experience)) {
       profile = fresh.profile;
     }
+    if (Array.isArray(fresh.resumes)) {
+      freshDoc = primaryResume(fresh.resumes, fresh.settings?.primaryResumeId || settings.primaryResumeId || "");
+    }
   } catch {
-    // Fall back to the cached profile if the server is unreachable
+    // Fall back to the cached profile/base if the server is unreachable
+  }
+
+  let effectiveBase = base;
+  if (freshDoc) {
+    profile = effectiveProfileForResume(profile, freshDoc);
+    effectiveBase = {
+      template: freshDoc.template || "jake",
+      ...(freshDoc.latexMode === "custom" && LIVE_TOKEN_RE.test(freshDoc.customLatex || "")
+        ? { latexMode: "custom", customLatex: freshDoc.customLatex }
+        : {}),
+    };
+  } else if (base?.overrides) {
+    profile = applyProfileOverrides(profile, base.overrides);
+    effectiveBase = { ...base, overrides: undefined };
   }
 
   const allExperienceIds = (profile.experience ?? []).map((e) => e.id);
   const allProjectIds = (profile.projects ?? []).map((p) => p.id);
 
-  // Single call: AI picks the best 4 exp + 2 proj AND rewrites their bullets
+  // Single call: AI picks the best up to 4 exp + 2 proj AND rewrites their bullets
   const resume = await callGenerate(endpoint, headers, {
     kind: "resume",
     mode: "bullets",
@@ -604,12 +631,9 @@ async function handleOptimizeResume({ jd, profile, settings, base }) {
     jd: jd || "",
     profile,
     skillsMd,
-    // Rewrite the primary résumé's wording, not the profile's, when it has its own.
-    ...(base?.overrides ? { baseResumeOverrides: base.overrides } : {}),
   });
 
-  // Validate IDs returned by the AI; pad to 4/2 with remaining profile entries
-  // if the model returned fewer than required (or returned invalid IDs)
+  // Validate IDs returned by the AI; pad up to 4/2 ONLY using entries present on this résumé.
   let selectedExperienceIds = Array.isArray(resume.selectedExperienceIds)
     ? resume.selectedExperienceIds.filter((id) => allExperienceIds.includes(id)).slice(0, 4)
     : [];
@@ -638,7 +662,7 @@ async function handleOptimizeResume({ jd, profile, settings, base }) {
       selectedProjectIds,
       subsetEnabled: true,
       jd: jd || "",
-      ...(base ? { base } : {}),
+      ...(effectiveBase ? { base: effectiveBase } : {}),
     }),
   });
 
@@ -1183,4 +1207,4 @@ async function handleGenerateAnswers({ jd, questions, profile, settings }) {
 
 // ─── Local MCP bridge (mcp-bridge.js) ─────────────────────────────────────────
 // Connects only when the user installed the bridge's native host.
-startMcpBridge({ DEFAULT_APP_URL, buildAiHeaders, deviceWorkspaceFromApp, relayToOriginTab });
+startMcpBridge({ DEFAULT_APP_URL, buildAiHeaders, deviceWorkspaceFromApp, relayToOriginTab, primaryResume, effectiveProfileForResume });

@@ -1,12 +1,18 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { useParams } from "next/navigation";
+import { useParams, useRouter } from "next/navigation";
 import { ChevronDown, ChevronUp } from "lucide-react";
 import Link from "next/link";
-import type { ResumeDoc, ResumeOverrides } from "../../lib/document-schemas";
-import { emptyResumeOverrides } from "../../lib/document-schemas";
+import {
+  createResumeDraft,
+  emptyResumeOverrides,
+  isUploadedResumeDoc,
+  type ResumeDoc,
+  type ResumeOverrides,
+} from "../../lib/document-schemas";
 import { mergeProfileForResume } from "../../lib/merge-profile-for-resume";
+import { primaryResume } from "../../lib/primary-resume";
 import {
   resumeFilteredExperience,
   resumeFilteredProjects,
@@ -14,20 +20,24 @@ import {
 import { compileGeneratedResume } from "../../lib/resume-pdf-client";
 import {
   BLANK_LATEX_STARTER,
-  RESUME_TEMPLATES,
+  hasTemplateTokens,
   renderResumeTex,
+  renderTokenizedTemplate,
+  resolveCustomLatex,
+  RESUME_TEMPLATES,
+  TEMPLATE_TOKENS,
   type ResumeTemplateId,
 } from "../../lib/resume-templates";
 import {
   useHydratedProfile,
   useHydratedResumes,
+  useHydratedSettings,
 } from "../../lib/use-hydrated-storage";
 import { AiMagicIcon } from "../../components/ai-magic-icon";
 import { JakeResumePreview } from "./jake-preview";
 import { sortedExperience, sortedProjects } from "../../lib/sort-profile";
 import { ResumeCustomizePanel } from "./resume-customize-panel";
-import { UploadPanel, useUploadUrl } from "./uploaded-resume";
-import { activeUpload } from "../../lib/resume-upload";
+import { UploadedResumeView } from "./uploaded-resume";
 
 /** Wait after the last edit before rebuilding the preview PDF. */
 const PREVIEW_DEBOUNCE_MS = 700;
@@ -88,18 +98,24 @@ function MoveButtons({
 
 export default function ResumeDetailPage() {
   const params = useParams();
+  const router = useRouter();
   const id = String(params.id);
 
   const [profile] = useHydratedProfile();
   const [docs, setDocs, storageReady, persistResumes] = useHydratedResumes();
+  const [settings, setSettings, , persistSettings] = useHydratedSettings();
   const doc = useMemo(
     () => docs.find((d) => d.id === id) ?? null,
     [docs, id],
   );
+  const primary = useMemo(
+    () => primaryResume(docs, settings.primaryResumeId),
+    [docs, settings.primaryResumeId],
+  );
 
   const [title, setTitle] = useState("");
   const [view, setView] = useState<
-    "preview" | "customize" | "latex" | "upload"
+    "preview" | "customize" | "latex"
   >("preview");
 
   const [overridesDraft, setOverridesDraft] = useState<ResumeOverrides>(() =>
@@ -142,6 +158,8 @@ export default function ResumeDetailPage() {
     "generated",
   );
   const [customLatexDraft, setCustomLatexDraft] = useState("");
+  const [showResolvedTex, setShowResolvedTex] = useState(false);
+  const latexTextareaRef = useRef<HTMLTextAreaElement | null>(null);
 
   const [pdfBusy, setPdfBusy] = useState(false);
   const [pdfError, setPdfError] = useState<string | null>(null);
@@ -247,12 +265,54 @@ export default function ResumeDetailPage() {
     title,
   ]);
 
+  const customHasTokens = useMemo(
+    () => latexMode === "custom" && hasTemplateTokens(customLatexDraft),
+    [latexMode, customLatexDraft],
+  );
+
   const effectiveLatex = useMemo(() => {
     if (latexMode === "custom" && customLatexDraft.trim()) {
-      return customLatexDraft;
+      return resolveCustomLatex(customLatexDraft, templateId, {
+        profile: displayProfile,
+        experienceIds: selExp,
+        projectIds: selProj,
+        subsetEnabled,
+        manualOrder,
+        title: title.trim() || doc?.title,
+        highlightMetrics: true,
+      });
     }
     return generatedLatex;
-  }, [latexMode, customLatexDraft, generatedLatex]);
+  }, [
+    latexMode,
+    customLatexDraft,
+    templateId,
+    displayProfile,
+    selExp,
+    selProj,
+    subsetEnabled,
+    manualOrder,
+    title,
+    doc?.title,
+    generatedLatex,
+  ]);
+
+  function insertLatexToken(token: string) {
+    const el = latexTextareaRef.current;
+    if (!el) {
+      setCustomLatexDraft((prev) => `${prev}${prev.endsWith("\n") || !prev ? "" : "\n"}${token}`);
+      return;
+    }
+    const start = el.selectionStart ?? customLatexDraft.length;
+    const end = el.selectionEnd ?? start;
+    const next = customLatexDraft.slice(0, start) + token + customLatexDraft.slice(end);
+    setCustomLatexDraft(next);
+    requestAnimationFrame(() => {
+      el.focus();
+      const pos = start + token.length;
+      el.setSelectionRange(pos, pos);
+    });
+  }
 
   function persist(nextDoc: ResumeDoc) {
     // Each button saves only part of the draft; re-hydrating from our own save
@@ -302,8 +362,8 @@ export default function ResumeDetailPage() {
     bytes: Uint8Array;
     bulletsDropped: number;
   }> {
-    if (latexMode === "custom" && customLatexDraft.trim()) {
-      const bytes = await compileLatexViaApi(customLatexDraft);
+    if (latexMode === "custom" && effectiveLatex.trim()) {
+      const bytes = await compileLatexViaApi(effectiveLatex);
       return { bytes, bulletsDropped: 0 };
     }
     const fitted = await compileGeneratedResume({
@@ -338,13 +398,6 @@ export default function ResumeDetailPage() {
   }
 
   async function downloadPdf() {
-    if (upload && uploadUrl) {
-      const a = document.createElement("a");
-      a.href = uploadUrl;
-      a.download = upload.filename;
-      a.click();
-      return;
-    }
     if (!effectiveLatex.trim()) return;
     setPdfError(null);
     setPdfBusy(true);
@@ -382,18 +435,14 @@ export default function ResumeDetailPage() {
   // The Preview tab shows the same PDF that Download produces. An HTML imitation
   // drifted from it (fonts, spacing, bold numbers, bullets the one-page fit
   // drops), so it only stands in while the first build runs or if one fails.
-  // While an uploaded PDF is in use it is the résumé: preview and Download show it.
-  const upload = activeUpload(doc);
-  const uploaded = Boolean(upload);
-  const uploadUrl = useUploadUrl(upload);
+  const isUploaded = isUploadedResumeDoc(doc);
   const buildRef = useRef(buildFittedPdf);
   useEffect(() => { buildRef.current = buildFittedPdf; });
   const [previewBusy, setPreviewBusy] = useState(false);
   const [previewError, setPreviewError] = useState<string | null>(null);
   const [previewTrimmed, setPreviewTrimmed] = useState(0);
   useEffect(() => {
-    // An uploaded résumé is its own PDF; there is nothing to build.
-    if (view !== "preview" || !effectiveLatex.trim() || uploaded) return;
+    if (isUploaded || view !== "preview" || !effectiveLatex.trim()) return;
     let stale = false;
     const timer = setTimeout(async () => {
       setPreviewBusy(true);
@@ -410,7 +459,7 @@ export default function ResumeDetailPage() {
       }
     }, PREVIEW_DEBOUNCE_MS);
     return () => { stale = true; clearTimeout(timer); };
-  }, [view, effectiveLatex, uploaded]);
+  }, [isUploaded, view, effectiveLatex]);
 
   function selectAllProfileEntries() {
     setSelExp(profile.experience.map((e) => e.id));
@@ -433,6 +482,70 @@ export default function ResumeDetailPage() {
       <div className="text-sm text-muted">
         Resume not found.
       </div>
+    );
+  }
+
+  if (isUploaded) {
+    return (
+      <UploadedResumeView
+        key={`${doc.id}:${doc.updatedAt}`}
+        doc={doc}
+        globalProfile={profile}
+        isPrimary={primary?.id === doc.id}
+        onMakePrimary={() => {
+          const next = { ...settings, primaryResumeId: doc.id };
+          setSettings(next);
+          void persistSettings(next);
+        }}
+        onChange={persist}
+        onCreateLatexCopy={(extracted) => {
+          const copy = createResumeDraft(`${doc.title} (LaTeX)`);
+          const expSet = new Set(profile.experience.map((e) => e.id));
+          const projSet = new Set(profile.projects.map((p) => p.id));
+          const eduSet = new Set(profile.education.map((e) => e.id));
+          const hasCustomOnlyEntries =
+            extracted.experience.some((e) => !expSet.has(e.id)) ||
+            extracted.projects.some((p) => !projSet.has(p.id)) ||
+            extracted.education.some((ed) => !eduSet.has(ed.id));
+          const seeded: ResumeDoc = {
+            ...copy,
+            ...(hasCustomOnlyEntries
+              ? { latexMode: "custom" as const, customLatex: renderResumeTex("jake", { profile: extracted, highlightMetrics: true }) }
+              : {}),
+            overrides: {
+              profileHeader: {
+                name: extracted.name,
+                email: extracted.email,
+                phone: extracted.phone,
+                location: extracted.location,
+                summary: extracted.summary,
+                achievements: extracted.achievements,
+                skills: extracted.skills,
+                skillCategories: extracted.skillCategories,
+              },
+              experience: Object.fromEntries(
+                extracted.experience
+                  .filter((e) => expSet.has(e.id))
+                  .map((e) => [e.id, { company: e.company, title: e.title, location: e.location, start: e.start, end: e.end, bullets: e.bullets }]),
+              ),
+              projects: Object.fromEntries(
+                extracted.projects
+                  .filter((p) => projSet.has(p.id))
+                  .map((p) => [p.id, { name: p.name, tech: p.tech, bullets: p.bullets }]),
+              ),
+              education: Object.fromEntries(
+                extracted.education
+                  .filter((ed) => eduSet.has(ed.id))
+                  .map((ed) => [ed.id, { school: ed.school, degree: ed.degree }]),
+              ),
+            },
+          };
+          const next = [seeded, ...docs];
+          setDocs(next);
+          void persistResumes(next);
+          router.push(`/resumes/${seeded.id}`);
+        }}
+      />
     );
   }
 
@@ -471,7 +584,7 @@ export default function ResumeDetailPage() {
           </button>
           <button
             type="button"
-            disabled={pdfBusy || (!uploaded && !effectiveLatex.trim())}
+            disabled={pdfBusy || !effectiveLatex.trim()}
             onClick={() => void downloadPdf()}
             className="rounded-md border border-border px-3 py-2 text-sm hover:bg-surface-sunken disabled:opacity-50 "
           >
@@ -523,35 +636,7 @@ export default function ResumeDetailPage() {
         >
           LaTeX
         </button>
-        <button
-          type="button"
-          onClick={() => setView("upload")}
-          className={cx(
-            "rounded-md px-3 py-1.5 text-sm transition",
-            view === "upload"
-              ? "bg-accent text-on-accent"
-              : "text-muted hover:bg-surface-sunken ",
-          )}
-        >
-          Upload PDF
-        </button>
       </div>
-
-      {upload && view !== "upload" ? (
-        <div className="flex flex-wrap items-center justify-between gap-3 rounded-md border border-border bg-surface-sunken px-4 py-2.5 text-sm">
-          <span className="text-muted">
-            This résumé uses your uploaded PDF, <span className="font-medium text-foreground">{upload.filename}</span>.
-            {view === "preview" ? "" : " Changes here apply when you switch back to the built version."}
-          </span>
-          <button
-            type="button"
-            onClick={() => persist({ ...doc, uploadedPdf: { ...upload, active: false }, updatedAt: Date.now() })}
-            className="rounded-md border border-border bg-surface px-2.5 py-1 text-xs font-medium hover:bg-surface-sunken"
-          >
-            Use the built version
-          </button>
-        </div>
-      ) : null}
 
       <div className="grid gap-6 xl:grid-cols-2">
         <div className="flex flex-col gap-4">
@@ -765,18 +850,7 @@ export default function ResumeDetailPage() {
         </div>
 
         <div className="flex min-h-0 flex-col gap-3">
-          {view === "preview" && upload && uploadUrl ? (
-            <>
-              <div className="text-sm font-semibold">Preview</div>
-              <iframe
-                title="Resume PDF preview"
-                src={`${uploadUrl}#view=FitH&toolbar=0`}
-                className="h-[80vh] min-h-[520px] w-full rounded-md border border-border bg-white"
-              />
-            </>
-          ) : null}
-
-          {view === "preview" && !upload && previewDoc ? (
+          {view === "preview" && previewDoc ? (
             <>
               <div className="flex flex-wrap items-baseline justify-between gap-2">
                 <div className="text-sm font-semibold">Preview</div>
@@ -845,8 +919,6 @@ export default function ResumeDetailPage() {
               />
             </>
           ) : null}
-
-          {view === "upload" ? <UploadPanel doc={doc} onChange={persist} /> : null}
 
           {view === "latex" ? (
             <div className="flex flex-col gap-3">
@@ -927,86 +999,156 @@ export default function ResumeDetailPage() {
                       })}
                     </div>
                   </div>
-                  <p className="text-xs leading-relaxed text-muted">
-                    {RESUME_TEMPLATES.find((t) => t.id === templateId)?.blurb}{" "}
-                    Read-only — it rebuilds from your profile and the selection
-                    on the left. Switch to Custom document to edit the .tex
-                    directly.
-                  </p>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <p className="text-xs leading-relaxed text-muted">
+                      {RESUME_TEMPLATES.find((t) => t.id === templateId)?.blurb}{" "}
+                      Edit directly below to customize spacing or layout, or open with live{" "}
+                      <code className="font-mono text-[11px]">{"{{EXPERIENCE}}"}</code> placeholders so profile edits stay synced.
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setCustomLatexDraft(renderTokenizedTemplate(templateId, displayProfile));
+                        setLatexMode("custom");
+                      }}
+                      className="rounded-lg border border-border px-2.5 py-1 text-xs font-medium transition-colors hover:bg-surface-sunken"
+                    >
+                      Customize spacing &amp; keep profile synced
+                    </button>
+                  </div>
                 </>
               ) : (
-                <div className="flex flex-wrap gap-2">
-                  <button
-                    type="button"
-                    onClick={() => setCustomLatexDraft(generatedLatex)}
-                    className="rounded-lg border border-border px-2 py-1 text-xs transition-colors hover:bg-surface-sunken"
-                  >
-                    Start from {RESUME_TEMPLATES.find((t) => t.id === templateId)?.label ?? "template"}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const hasWork = customLatexDraft.trim().length > 0;
-                      if (
-                        hasWork &&
-                        !window.confirm(
-                          "Replace the current custom LaTeX with a blank starter document?",
+                <>
+                  <div className="flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setCustomLatexDraft(
+                          renderTokenizedTemplate(templateId, displayProfile),
                         )
-                      ) {
-                        return;
                       }
-                      setCustomLatexDraft(BLANK_LATEX_STARTER);
-                    }}
-                    className="rounded-lg border border-border px-2 py-1 text-xs transition-colors hover:bg-surface-sunken"
-                  >
-                    Blank slate
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      persist({
-                        ...doc,
-                        latexMode: "custom",
-                        customLatex: customLatexDraft,
-                        overrides: overridesDraft,
-                        updatedAt: Date.now(),
-                      });
-                      setLatexMode("custom");
-                    }}
-                    className="rounded-lg bg-accent px-2 py-1 text-xs font-medium text-on-accent"
-                  >
-                    Save custom LaTeX
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      persist({
-                        ...doc,
-                        latexMode: "generated",
-                        overrides: overridesDraft,
-                        updatedAt: Date.now(),
-                      });
-                      setLatexMode("generated");
-                    }}
-                    className="rounded-lg border border-border px-2 py-1 text-xs"
-                  >
-                    Use generated again
-                  </button>
-                </div>
+                      className="rounded-lg border border-border px-2 py-1 text-xs transition-colors hover:bg-surface-sunken"
+                    >
+                      Start from {RESUME_TEMPLATES.find((t) => t.id === templateId)?.label ?? "template"} (live profile)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setCustomLatexDraft(generatedLatex)}
+                      className="rounded-lg border border-border px-2 py-1 text-xs transition-colors hover:bg-surface-sunken"
+                    >
+                      Start from {RESUME_TEMPLATES.find((t) => t.id === templateId)?.label ?? "template"}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const hasWork = customLatexDraft.trim().length > 0;
+                        if (
+                          hasWork &&
+                          !window.confirm(
+                            "Replace the current custom LaTeX with a blank starter document?",
+                          )
+                        ) {
+                          return;
+                        }
+                        setCustomLatexDraft(BLANK_LATEX_STARTER);
+                      }}
+                      className="rounded-lg border border-border px-2 py-1 text-xs transition-colors hover:bg-surface-sunken"
+                    >
+                      Blank slate
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        persist({
+                          ...doc,
+                          template: templateId,
+                          latexMode: "custom",
+                          customLatex: customLatexDraft,
+                          overrides: overridesDraft,
+                          updatedAt: Date.now(),
+                        });
+                        setLatexMode("custom");
+                      }}
+                      className="rounded-lg bg-accent px-2 py-1 text-xs font-medium text-on-accent"
+                    >
+                      Save custom LaTeX
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        persist({
+                          ...doc,
+                          latexMode: "generated",
+                          overrides: overridesDraft,
+                          updatedAt: Date.now(),
+                        });
+                        setLatexMode("generated");
+                      }}
+                      className="rounded-lg border border-border px-2 py-1 text-xs"
+                    >
+                      Use generated again
+                    </button>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                    <span className="text-muted">Insert live block:</span>
+                    {TEMPLATE_TOKENS.map((item) => (
+                      <button
+                        key={item.token}
+                        type="button"
+                        onClick={() => insertLatexToken(item.token)}
+                        title={`Insert ${item.token} (updates from Profile & Customize)`}
+                        className="rounded border border-border bg-surface-raised px-1.5 py-0.5 font-mono text-[10px] text-foreground transition-colors hover:border-border-hover hover:bg-surface-sunken"
+                      >
+                        {item.token}
+                      </button>
+                    ))}
+                  </div>
+
+                  {customHasTokens ? (
+                    <p className="text-xs text-emerald-700 dark:text-emerald-400">
+                      Live profile sync active — edits in Profile, Customize, or entry checkboxes automatically plug into{" "}
+                      <code className="font-mono text-[11px]">{"{{...}}"}</code> placeholders.
+                    </p>
+                  ) : null}
+                </>
               )}
 
+              {latexMode === "custom" && (doc.latexMode !== "custom" || customLatexDraft !== (doc.customLatex ?? "")) ? (
+                <p className="text-xs text-amber-700 dark:text-amber-300">
+                  Unsaved LaTeX changes — click <strong>Save custom LaTeX</strong> to save them on this resume.
+                </p>
+              ) : null}
+
               <textarea
+                ref={latexTextareaRef}
                 value={latexMode === "custom" ? customLatexDraft : generatedLatex}
                 onChange={(e) => {
-                  if (latexMode === "custom") {
-                    setCustomLatexDraft(e.target.value);
+                  if (latexMode === "generated") {
+                    setLatexMode("custom");
                   }
+                  setCustomLatexDraft(e.target.value);
                 }}
-                readOnly={latexMode === "generated"}
                 spellCheck={false}
                 rows={22}
                 className="min-h-[280px] w-full rounded-lg border border-border bg-surface px-3 py-2 font-mono text-xs outline-none focus:border-accent"
               />
+
+              {customHasTokens ? (
+                <details className="rounded-lg border border-border p-3 text-xs">
+                  <summary
+                    className="cursor-pointer font-medium text-muted hover:text-foreground"
+                    onClick={() => setShowResolvedTex((v) => !v)}
+                  >
+                    Preview expanded .tex with profile data plugged in
+                  </summary>
+                  {showResolvedTex ? (
+                    <pre className="mt-2 max-h-64 overflow-auto whitespace-pre-wrap rounded bg-surface-sunken p-2 font-mono text-[11px]">
+                      {effectiveLatex}
+                    </pre>
+                  ) : null}
+                </details>
+              ) : null}
 
               <div className="flex flex-wrap items-center gap-2">
                 <button

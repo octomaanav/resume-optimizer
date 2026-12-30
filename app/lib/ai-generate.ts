@@ -756,7 +756,11 @@ async function generateText(req: Request, input: GenerateInput, prompt: string):
     const errors: string[] = [];
     for (const modelId of modelCandidates) {
       try {
-        const model = genAI.getGenerativeModel({ model: modelId, systemInstruction: AI_SYSTEM_INSTRUCTION });
+        const model = genAI.getGenerativeModel({
+          model: modelId,
+          systemInstruction: AI_SYSTEM_INSTRUCTION,
+          generationConfig: { responseMimeType: "application/json" },
+        });
         const result = await model.generateContent(prompt);
         text = result.response.text();
         break;

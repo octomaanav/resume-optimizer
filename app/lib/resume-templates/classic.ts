@@ -2,21 +2,27 @@
  * "Classic" — serif, centred header, small-caps section headings. The
  * traditional look that reads well for academic, research and finance roles.
  */
+import type { Profile } from "../profile-model";
+import { profileSkillDisplayRows } from "../profile-skills";
 import {
   achievementLines,
   ATS_UNICODE_PREAMBLE,
-  hrefTex,
-  joinNonEmpty,
-  latexEscape,
-  prepareResume,
+  renderEntryParts,
+  type EntryTemplateStyle,
   type ResumeRenderArgs,
 } from "./shared";
 
-export function renderClassicResumeTex(args: ResumeRenderArgs): string {
-  const r = prepareResume(args);
+export const CLASSIC_ENTRY_STYLE: EntryTemplateStyle = {
+  contactSeparator: String.raw` $\cdot$ `,
+  locationFirst: true,
+  maxLinks: 3,
+  skillRowEnd: String.raw` \\[2pt]`,
+  achievementJoin: String.raw` \\[2pt] `,
+};
+
+function classicPreamble(): string[] {
   const L: string[] = [];
   const p = (s = "") => L.push(s);
-
   p(String.raw`% Classic — serif, centred header, small-caps sections.`);
   p(String.raw`\documentclass[letterpaper,11pt]{article}`);
   p();
@@ -45,95 +51,90 @@ export function renderClassicResumeTex(args: ResumeRenderArgs): string {
   p();
   p(String.raw`\newcommand{\bullets}{\begin{itemize}[leftmargin=1.5em,itemsep=1pt,topsep=2pt,parsep=0pt]}`);
   p(String.raw`\newcommand{\bulletsend}{\end{itemize}\vspace{4pt}}`);
+  return L;
+}
+
+export function renderClassicTokenizedSource(profile?: Profile): string {
+  const L = [...classicPreamble(), "", String.raw`\begin{document}`, ""];
+  const p = (s = "") => L.push(s);
+  p(String.raw`% Live placeholders below (use the token chips above to insert)`);
+  p(String.raw`% pull directly from your Profile and Customize edits. Edit \titlespacing* or add \vspace{6pt} freely.`);
+  p(String.raw`\begin{center}`);
+  p(String.raw`  {\LARGE\scshape {{NAME}}}\\[4pt]`);
+  p(String.raw`  {\small {{CONTACT}}}`);
+  p(String.raw`\end{center}`);
   p();
-  p(String.raw`\begin{document}`);
+  if (profile?.summary?.trim()) {
+    p(String.raw`\section{Summary}`);
+    p("{{SUMMARY}}");
+    p();
+  }
+  if (!profile || profile.education.length > 0) {
+    p(String.raw`\section{Education}`);
+    p("{{EDUCATION}}");
+    p();
+  }
+  p(String.raw`\section{Experience}`);
+  p("{{EXPERIENCE}}");
   p();
+  if (!profile || profile.projects.length > 0) {
+    p(String.raw`\section{Projects}`);
+    p("{{PROJECTS}}");
+    p();
+  }
+  if (!profile || profileSkillDisplayRows(profile).length > 0) {
+    p(String.raw`\section{Skills}`);
+    p("{{SKILLS}}");
+    p();
+  }
+  if (profile && achievementLines(profile).length > 0) {
+    p(String.raw`\section{Achievements}`);
+    p("{{ACHIEVEMENTS}}");
+    p();
+  }
+  p(String.raw`\end{document}`);
+  return L.join("\n");
+}
+
+export function renderClassicResumeTex(args: ResumeRenderArgs): string {
+  const parts = renderEntryParts(args, CLASSIC_ENTRY_STYLE);
+  const L = [...classicPreamble(), "", String.raw`\begin{document}`, ""];
+  const p = (s = "") => L.push(s);
 
   p(String.raw`\begin{center}`);
-  p(String.raw`  {\LARGE\scshape ${latexEscape(r.profile.name || "Your Name")}}\\[4pt]`);
-  const contact: string[] = [];
-  if (r.location) contact.push(latexEscape(r.location));
-  if (r.phone) contact.push(latexEscape(r.phone));
-  if (r.email) contact.push(hrefTex(`mailto:${r.email}`, r.email));
-  for (const l of r.links.slice(0, 3)) contact.push(hrefTex(l.url, l.label));
-  if (contact.length) p(String.raw`  {\small ${contact.join(String.raw` $\cdot$ `)}}`);
+  p(String.raw`  {\LARGE\scshape ${parts.name}}\\[4pt]`);
+  if (parts.contact) p(String.raw`  {\small ${parts.contact}}`);
   p(String.raw`\end{center}`);
   p();
 
-  if (r.profile.summary?.trim()) {
+  if (parts.summary) {
     p(String.raw`\section{Summary}`);
-    p(latexEscape(r.profile.summary.trim()));
+    p(parts.summary);
     p();
   }
-
-  if (r.profile.education.length) {
+  if (parts.education) {
     p(String.raw`\section{Education}`);
-    for (const ed of r.profile.education) {
-      p(
-        String.raw`\entry{${latexEscape(ed.school)}}{${latexEscape(
-          joinNonEmpty([ed.start, ed.end]),
-        )}}{${latexEscape(ed.degree ?? "")}}{${latexEscape(ed.location ?? "")}}`,
-      );
-      if (ed.details.length) {
-        p(String.raw`\bullets`);
-        for (const d of ed.details) p(String.raw`  \item ${latexEscape(d)}`);
-        p(String.raw`\bulletsend`);
-      }
-    }
+    p(parts.education);
     p();
   }
-
-  if (r.experience.length) {
+  if (parts.experience) {
     p(String.raw`\section{Experience}`);
-    for (const e of r.experience) {
-      p(
-        String.raw`\entry{${latexEscape(e.company)}}{${latexEscape(
-          joinNonEmpty([e.start, e.end]),
-        )}}{${latexEscape(e.title ?? "")}}{${latexEscape(e.location ?? "")}}`,
-      );
-      const bs = r.bulletsFor("experience", e.id, e.bullets);
-      if (bs.length) {
-        p(String.raw`\bullets`);
-        for (const b of bs) p(String.raw`  \item ${r.bullet(b)}`);
-        p(String.raw`\bulletsend`);
-      }
-    }
+    p(parts.experience);
     p();
   }
-
-  if (r.projects.length) {
+  if (parts.projects) {
     p(String.raw`\section{Projects}`);
-    for (const pr of r.projects) {
-      const name = pr.link
-        ? hrefTex(pr.link, pr.name || "Project")
-        : latexEscape(pr.name || "Project");
-      p(
-        String.raw`\entry{${name}}{${latexEscape(
-          joinNonEmpty([pr.start, pr.end]),
-        )}}{${latexEscape((pr.tech ?? []).join(", "))}}{${latexEscape(pr.role ?? "")}}`,
-      );
-      const bs = r.bulletsFor("project", pr.id, pr.bullets);
-      if (bs.length) {
-        p(String.raw`\bullets`);
-        for (const b of bs) p(String.raw`  \item ${r.bullet(b)}`);
-        p(String.raw`\bulletsend`);
-      }
-    }
+    p(parts.projects);
     p();
   }
-
-  if (r.skillRows.length) {
+  if (parts.skills) {
     p(String.raw`\section{Skills}`);
-    for (const row of r.skillRows) {
-      p(String.raw`\textbf{${latexEscape(row.label)}:} ${latexEscape(row.line)} \\[2pt]`);
-    }
+    p(parts.skills);
     p();
   }
-
-  const achievements = achievementLines(r.profile);
-  if (achievements.length) {
+  if (parts.achievements) {
     p(String.raw`\section{Achievements}`);
-    p(String.raw`${achievements.join(String.raw` \\[2pt] `)}`);
+    p(parts.achievements);
     p();
   }
 

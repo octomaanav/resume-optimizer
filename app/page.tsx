@@ -1,8 +1,9 @@
 "use client";
 
+import { useState } from "react";
 import Link from "next/link";
 import { useSession } from "next-auth/react";
-import { ArrowRight, ArrowUpRight, Check, FileText, Mail, MessageSquareText, Plus, Puzzle, Sparkles } from "lucide-react";
+import { ArrowRight, ArrowUpRight, Check, Copy, FileText, Mail, MessageSquareText, Plus, Puzzle, Sparkles } from "lucide-react";
 import { CHROME_EXTENSION_URL } from "./lib/constants";
 import { useWorkspace } from "./lib/workspace-context";
 import { buttonPrimary, buttonSecondary } from "./components/ui";
@@ -10,6 +11,8 @@ import { formatListTimestamp } from "./lib/format-date";
 import { hasAiKey } from "./lib/ai-client";
 import { isWorkspaceEmpty } from "./lib/workspace-empty";
 import Landing from "./components/landing/landing";
+
+const SAMPLE_APPLY_PROMPT = "Use Tailr's /apply workflow: find 5 backend engineer jobs matching my profile and prepare all 5 applications in Chrome.";
 
 const workflows = [
   { href: "/resume-builder", title: "Resume", detail: "Select the experience that fits the role.", icon: FileText },
@@ -28,6 +31,7 @@ export default function Home() {
 
 function Dashboard() {
   const { workspace, profile, ready } = useWorkspace();
+  const [copiedPrompt, setCopiedPrompt] = useState(false);
   const documents = [
     ...workspace.resumes.map(doc => ({ ...doc, kind: "Resume", href: `/resumes/${doc.id}`, icon: FileText })),
     ...workspace.coverLetters.map(doc => ({ ...doc, kind: "Cover letter", href: `/cover-letters/${doc.id}`, icon: Mail })),
@@ -65,9 +69,43 @@ function Dashboard() {
           {tasks.map((task, index) => <Link href={task.href} key={task.href} className="workbench-task"><span className={`mt-px flex h-[18px] w-[18px] shrink-0 items-center justify-center rounded-full border text-[10px] ${ready && task.complete ? "border-accent bg-accent text-on-accent" : "border-border-hover text-muted"}`}>{ready && task.complete ? <Check size={12} /> : index + 1}</span><span><span className={`block text-[13px] font-medium ${ready && task.complete ? "text-muted line-through decoration-border-hover" : ""}`}>{task.title}</span><span className="block mt-0.5 text-xs leading-relaxed text-muted">{task.detail}</span></span></Link>)}
         </section>
         <section className="workbench-panel mt-4" aria-labelledby="extension-title">
-          <h2 id="extension-title" className="text-sm font-semibold">Chrome extension</h2>
-          <p className="mt-1 mb-4 text-xs leading-relaxed text-muted">Autofill applications from your profile, tailor your résumé to the posting and attach it, all from a sidebar next to the form.</p>
-          <a href={CHROME_EXTENSION_URL} target="_blank" rel="noopener noreferrer" className={buttonSecondary}><Puzzle size={14} />Add to Chrome <ArrowUpRight size={14} /></a>
+          <h2 id="extension-title" className="text-sm font-semibold">Autonomous apply (Chrome + Claude)</h2>
+          <p className="mt-1 text-xs leading-relaxed text-muted">Autofill applications, tailor résumés in parallel across 5 jobs at once, and attach PDFs from Chrome.</p>
+          <ol className="mt-3 space-y-2.5 text-xs">
+            <li className="flex items-start gap-2.5">
+              <span className="mt-0.5 flex h-[18px] w-[18px] shrink-0 items-center justify-center rounded-full border border-border-hover text-[10px] text-muted">4</span>
+              <span className="min-w-0 flex-1">
+                <span className="block font-medium">Install the Chrome extension</span>
+                <span className="mt-0.5 block text-muted">Open any job page and click the Tailr icon to launch the sidebar.</span>
+                <a href={CHROME_EXTENSION_URL} target="_blank" rel="noopener noreferrer" className={`${buttonSecondary} mt-2`}><Puzzle size={14} />Add to Chrome <ArrowUpRight size={14} /></a>
+              </span>
+            </li>
+            <li className="flex items-start gap-2.5">
+              <span className="mt-0.5 flex h-[18px] w-[18px] shrink-0 items-center justify-center rounded-full border border-border-hover text-[10px] text-muted">5</span>
+              <span className="min-w-0 flex-1">
+                <span className="block font-medium">Connect Claude in one command</span>
+                <span className="mt-0.5 block text-muted">In the sidebar (<strong className="font-medium text-foreground">Settings → AI apps</strong>), copy the one-line bridge setup. It auto-configures Claude Desktop, Claude Code &amp; Cursor.</span>
+                <Link href="/settings#mcp" className="mt-1 inline-flex items-center gap-1 font-medium text-accent hover:underline">Bridge &amp; MCP settings <ArrowRight size={12} /></Link>
+              </span>
+            </li>
+            <li className="flex items-start gap-2.5">
+              <span className="mt-0.5 flex h-[18px] w-[18px] shrink-0 items-center justify-center rounded-full border border-border-hover text-[10px] text-muted">6</span>
+              <span className="min-w-0 flex-1">
+                <span className="block font-medium">Try a sample prompt (or <code className="font-mono">/apply</code>)</span>
+                <span className="mt-1 block rounded-md border border-border bg-surface-sunken px-2.5 py-2 text-[11px] leading-relaxed text-foreground break-words">
+                  {SAMPLE_APPLY_PROMPT}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => void navigator.clipboard.writeText(SAMPLE_APPLY_PROMPT).then(() => { setCopiedPrompt(true); setTimeout(() => setCopiedPrompt(false), 1800); }).catch(() => {})}
+                  className={`${buttonSecondary} mt-2`}
+                >
+                  {copiedPrompt ? <Check size={13} /> : <Copy size={13} />}
+                  {copiedPrompt ? "Copied prompt" : "Copy sample prompt"}
+                </button>
+              </span>
+            </li>
+          </ol>
         </section>
       </div>
     </div>

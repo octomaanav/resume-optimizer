@@ -110,7 +110,20 @@ function joinWithBars(parts: string[]) {
   return parts.filter(Boolean).join(" $|$ ");
 }
 
-export function renderJakeResumeTex(args: {
+export type ResumeTexParts = {
+  name: string;
+  contact: string;
+  summary: string;
+  education: string;
+  experience: string;
+  experienceItems: string;
+  projects: string;
+  projectItems: string;
+  skills: string;
+  achievements: string;
+};
+
+export type JakeRenderArgs = {
   profile: Profile;
   experienceIds?: string[];
   projectIds?: string[];
@@ -125,7 +138,82 @@ export function renderJakeResumeTex(args: {
   manualOrder?: boolean;
   /** Bullet text size level, see JAKE_ITEM_FONTS. */
   density?: number;
-}) {
+};
+
+function jakePreambleLines(density = 0): string[] {
+  const lines: string[] = [];
+  const L = (t = "") => lines.push(t);
+  // The Jake Gutierrez layout with tighter spacing: 10pt, 0.45in/0.35in
+  // margins, compact headings. Bullet type can step down (`density`) so the
+  // one-page fit keeps bullets before it cuts any.
+  L(String.raw`%-------------------------`);
+  L(String.raw`% Resume in LaTeX`);
+  L(String.raw`% Author: Jake Gutierrez`);
+  L(String.raw`% Based on: https://github.com/sb2nov/resume`);
+  L(String.raw`% License: MIT`);
+  L(String.raw`%-------------------------`);
+  L();
+  L(String.raw`\documentclass[letterpaper,10pt]{article}`);
+  L();
+  L(String.raw`\usepackage[letterpaper,top=0.35in,bottom=0.35in,left=0.45in,right=0.45in]{geometry}`);
+  L(String.raw`\usepackage{latexsym}`);
+  L(String.raw`\usepackage{titlesec}`);
+  L(String.raw`\usepackage{marvosym}`);
+  L(String.raw`\usepackage[usenames,dvipsnames]{color}`);
+  L(String.raw`\usepackage{enumitem}`);
+  L(String.raw`\usepackage[hidelinks]{hyperref}`);
+  L(String.raw`\usepackage[english]{babel}`);
+  L(String.raw`\usepackage{tabularx}`);
+  L(String.raw`\usepackage{lmodern}`);
+  L(String.raw`\ifdefined\pdfglyphtounicode`);
+  L(String.raw`  \input{glyphtounicode}`);
+  L(String.raw`\fi`);
+  L();
+  L(String.raw`\pagestyle{empty}`);
+  L(String.raw`\urlstyle{same}`);
+  L(String.raw`\raggedbottom`);
+  L(String.raw`\raggedright`);
+  L(String.raw`\setlength{\tabcolsep}{0pt}`);
+  L(String.raw`\setlength{\parindent}{0pt}`);
+  L(String.raw`\setlength{\parskip}{0pt}`);
+  L(String.raw`\renewcommand{\baselinestretch}{0.97}`);
+  L(String.raw`\renewcommand{\arraystretch}{0.95}`);
+  L();
+  L(String.raw`\titleformat{\section}{\scshape\raggedright\large}{}{0em}{}[\color{black}\titlerule]`);
+  L(String.raw`\titlespacing*{\section}{0pt}{4pt}{2pt}`);
+  L();
+  L(String.raw`% Machine-readable PDF for ATS parsers (pdfTeX only)`);
+  L(String.raw`\ifdefined\pdfgentounicode`);
+  L(String.raw`  \pdfgentounicode=1`);
+  L(String.raw`\fi`);
+  L();
+  L(String.raw`\newcommand{\resumeItemFont}{${JAKE_ITEM_FONTS[Math.min(Math.max(density, 0), JAKE_ITEM_FONTS.length - 1)]}}`);
+  L(String.raw`\newcommand{\resumeItem}[1]{`);
+  L(String.raw`  \item {\resumeItemFont #1}`);
+  L(String.raw`}`);
+  L(String.raw`\newcommand{\resumeSubheading}[4]{`);
+  L(String.raw`  \item \vspace{3pt}`);
+  L(String.raw`  \begin{tabular*}{\linewidth}[t]{l@{\extracolsep{\fill}}r}`);
+  L(String.raw`    \textbf{#1} & \small #2 \\`);
+  L(String.raw`    \textit{\small #3} & \textit{\small #4} \\`);
+  L(String.raw`  \end{tabular*}`);
+  L(String.raw`  \vspace{-5pt}`);
+  L(String.raw`}`);
+  L(String.raw`\newcommand{\resumeProjectHeading}[2]{`);
+  L(String.raw`  \item \vspace{2pt}`);
+  L(String.raw`  \begin{tabular*}{\linewidth}[t]{l@{\extracolsep{\fill}}r}`);
+  L(String.raw`    \small #1 & \textit{\small #2} \\`);
+  L(String.raw`  \end{tabular*}`);
+  L(String.raw`  \par\vspace{-1pt}`);
+  L(String.raw`}`);
+  L(String.raw`\newcommand{\resumeSubHeadingListStart}{\begin{itemize}[leftmargin=0in, label={}, itemsep=1pt, topsep=0pt, parsep=0pt, partopsep=0pt]}`);
+  L(String.raw`\newcommand{\resumeSubHeadingListEnd}{\end{itemize}\vspace{-2pt}}`);
+  L(String.raw`\newcommand{\resumeItemListStart}{\begin{itemize}[leftmargin=0.20in, label=\textbullet, itemsep=0pt, topsep=2pt, parsep=0pt, partopsep=0pt]}`);
+  L(String.raw`\newcommand{\resumeItemListEnd}{\end{itemize}\vspace{-1pt}}`);
+  return lines;
+}
+
+export function renderJakeParts(args: JakeRenderArgs): ResumeTexParts {
   const {
     profile,
     experienceIds = [],
@@ -179,108 +267,6 @@ export function renderJakeResumeTex(args: {
 
   const skillRows = profileSkillDisplayRows(profile);
 
-  const lines: string[] = [];
-  const L = (t = "") => lines.push(t);
-
-  // The Jake Gutierrez layout with tighter spacing: 10pt, 0.45in/0.35in
-  // margins, compact headings. Bullet type can step down (`density`) so the
-  // one-page fit keeps bullets before it cuts any.
-  L(String.raw`%-------------------------`);
-  L(String.raw`% Resume in LaTeX`);
-  L(String.raw`% Author: Jake Gutierrez`);
-  L(String.raw`% Based on: https://github.com/sb2nov/resume`);
-  L(String.raw`% License: MIT`);
-  L(String.raw`%-------------------------`);
-  L();
-  L(String.raw`\documentclass[letterpaper,10pt]{article}`);
-  L();
-  L(String.raw`\usepackage[letterpaper,top=0.35in,bottom=0.35in,left=0.45in,right=0.45in]{geometry}`);
-  L(String.raw`\usepackage{latexsym}`);
-  L(String.raw`\usepackage{titlesec}`);
-  L(String.raw`\usepackage{marvosym}`);
-  L(String.raw`\usepackage[usenames,dvipsnames]{color}`);
-  L(String.raw`\usepackage{enumitem}`);
-  L(String.raw`\usepackage[hidelinks]{hyperref}`);
-  L(String.raw`\usepackage[english]{babel}`);
-  L(String.raw`\usepackage{tabularx}`);
-  L(String.raw`\usepackage{lmodern}`);
-  L(String.raw`\ifdefined\pdfglyphtounicode`);
-  L(String.raw`  \input{glyphtounicode}`);
-  L(String.raw`\fi`);
-  L();
-  L(String.raw`\pagestyle{empty}`);
-  L(String.raw`\urlstyle{same}`);
-  L(String.raw`\raggedbottom`);
-  L(String.raw`\raggedright`);
-  L(String.raw`\setlength{\tabcolsep}{0pt}`);
-  L(String.raw`\setlength{\parindent}{0pt}`);
-  L(String.raw`\setlength{\parskip}{0pt}`);
-  L(String.raw`\renewcommand{\baselinestretch}{0.97}`);
-  L(String.raw`\renewcommand{\arraystretch}{0.95}`);
-  L();
-  L(String.raw`\titleformat{\section}{\scshape\raggedright\large}{}{0em}{}[\color{black}\titlerule]`);
-  L(String.raw`\titlespacing*{\section}{0pt}{4pt}{2pt}`);
-  L();
-  L(String.raw`% Machine-readable PDF for ATS parsers (pdfTeX only)`);
-  L(String.raw`\ifdefined\pdfgentounicode`);
-  L(String.raw`  \pdfgentounicode=1`);
-  L(String.raw`\fi`);
-  L();
-  L(String.raw`\newcommand{\resumeItemFont}{${JAKE_ITEM_FONTS[Math.min(Math.max(args.density ?? 0, 0), JAKE_ITEM_FONTS.length - 1)]}}`);
-  L(String.raw`\newcommand{\resumeItem}[1]{`);
-  L(String.raw`  \item {\resumeItemFont #1}`);
-  L(String.raw`}`);
-  L(String.raw`\newcommand{\resumeSubheading}[4]{`);
-  L(String.raw`  \item \vspace{3pt}`);
-  L(String.raw`  \begin{tabular*}{\linewidth}[t]{l@{\extracolsep{\fill}}r}`);
-  L(String.raw`    \textbf{#1} & \small #2 \\`);
-  L(String.raw`    \textit{\small #3} & \textit{\small #4} \\`);
-  L(String.raw`  \end{tabular*}`);
-  L(String.raw`  \vspace{-5pt}`);
-  L(String.raw`}`);
-  L(String.raw`\newcommand{\resumeProjectHeading}[2]{`);
-  L(String.raw`  \item \vspace{2pt}`);
-  L(String.raw`  \begin{tabular*}{\linewidth}[t]{l@{\extracolsep{\fill}}r}`);
-  L(String.raw`    \small #1 & \textit{\small #2} \\`);
-  L(String.raw`  \end{tabular*}`);
-  L(String.raw`  \par\vspace{-1pt}`);
-  L(String.raw`}`);
-  L(String.raw`\newcommand{\resumeSubHeadingListStart}{\begin{itemize}[leftmargin=0in, label={}, itemsep=1pt, topsep=0pt, parsep=0pt, partopsep=0pt]}`);
-  L(String.raw`\newcommand{\resumeSubHeadingListEnd}{\end{itemize}\vspace{-2pt}}`);
-  L(String.raw`\newcommand{\resumeItemListStart}{\begin{itemize}[leftmargin=0.20in, label=\textbullet, itemsep=0pt, topsep=2pt, parsep=0pt, partopsep=0pt]}`);
-  L(String.raw`\newcommand{\resumeItemListEnd}{\end{itemize}\vspace{-1pt}}`);
-  L();
-  L(String.raw`\begin{document}`);
-  L();
-
-  // ----------HEADING----------
-  L(String.raw`{\centering`);
-  L(String.raw`  {\fontsize{20}{22}\selectfont \textbf{\scshape ${latexEscape(profile.name || "Your Name")}}\par}`);
-  L(String.raw`  \vspace{2pt}`);
-  if (contactParts.length > 0) L(String.raw`  {\small ${joinWithBars(contactParts)}\par}`);
-  L(String.raw`}`);
-  L(String.raw`\vspace{-2pt}`);
-  L();
-
-  if (profile.education.length > 0) {
-    L(String.raw`\section{Education}`);
-    L(String.raw`\resumeSubHeadingListStart`);
-    for (const ed of profile.education) {
-      L(String.raw`  \resumeSubheading`);
-      L(String.raw`    {${latexEscape(ed.school)}}{${latexEscape(ed.location ?? "")}}`);
-      // A degree shows when it ends (graduation), not the whole span.
-      L(String.raw`    {${latexEscape(ed.degree ?? "")}}{${latexEscape((ed.end || ed.start || "").trim())}}`);
-      const details = ed.details.map((d) => d.trim()).filter(Boolean);
-      if (details.length > 0) {
-        L(String.raw`  \vspace{3pt}`);
-        L(); // a paragraph break, so the line doesn't start with a space
-        L(String.raw`  {\small ${details.map(inlineMarkup).join(String.raw` \\ `)}\par}`);
-      }
-    }
-    L(String.raw`\resumeSubHeadingListEnd`);
-    L();
-  }
-
   // A bullet with its own **bold** keeps exactly that emphasis; others get
   // their numbers bolded when highlightMetrics is on.
   const bulletTex = (b: string) => {
@@ -289,28 +275,49 @@ export function renderJakeResumeTex(args: {
     return highlightMetrics ? latexBullet(text) : latexEscape(text);
   };
 
-  if (exp.length > 0) {
-    L(String.raw`\section{Experience}`);
-    L(String.raw`\resumeSubHeadingListStart`);
-    for (const e of exp) {
-      L(String.raw`  \resumeSubheading`);
-      L(String.raw`    {${latexEscape(e.company)}}{${latexEscape(e.location ?? "")}}`);
-      L(String.raw`    {${latexEscape(e.title)}}{${latexEscape(dateRange(e.start, e.end))}}`);
-      const bullets = experienceBulletsById[e.id] ?? e.bullets;
-      if (bullets.length > 0) {
-        L(String.raw`  \resumeItemListStart`);
-        for (const b of bullets) L(`    \\resumeItem{${bulletTex(b)}}`);
-        L(String.raw`  \resumeItemListEnd`);
+  let education = "";
+  if (profile.education.length > 0) {
+    const eduLines: string[] = [String.raw`\resumeSubHeadingListStart`];
+    for (const ed of profile.education) {
+      eduLines.push(String.raw`  \resumeSubheading`);
+      eduLines.push(String.raw`    {${latexEscape(ed.school)}}{${latexEscape(ed.location ?? "")}}`);
+      // A degree shows when it ends (graduation), not the whole span.
+      eduLines.push(String.raw`    {${latexEscape(ed.degree ?? "")}}{${latexEscape((ed.end || ed.start || "").trim())}}`);
+      const details = ed.details.map((d) => d.trim()).filter(Boolean);
+      if (details.length > 0) {
+        eduLines.push(String.raw`  \vspace{3pt}`);
+        eduLines.push(""); // a paragraph break, so the line doesn't start with a space
+        eduLines.push(String.raw`  {\small ${details.map(inlineMarkup).join(String.raw` \\ `)}\par}`);
       }
-      L();
     }
-    L(String.raw`\resumeSubHeadingListEnd`);
-    L();
+    eduLines.push(String.raw`\resumeSubHeadingListEnd`);
+    education = eduLines.join("\n");
   }
 
+  let experienceItems = "";
+  let experience = "";
+  if (exp.length > 0) {
+    const itemLines: string[] = [];
+    for (const e of exp) {
+      itemLines.push(String.raw`  \resumeSubheading`);
+      itemLines.push(String.raw`    {${latexEscape(e.company)}}{${latexEscape(e.location ?? "")}}`);
+      itemLines.push(String.raw`    {${latexEscape(e.title)}}{${latexEscape(dateRange(e.start, e.end))}}`);
+      const bullets = experienceBulletsById[e.id] ?? e.bullets;
+      if (bullets.length > 0) {
+        itemLines.push(String.raw`  \resumeItemListStart`);
+        for (const b of bullets) itemLines.push(`    \\resumeItem{${bulletTex(b)}}`);
+        itemLines.push(String.raw`  \resumeItemListEnd`);
+      }
+      itemLines.push("");
+    }
+    experienceItems = itemLines.join("\n").replace(/\n$/, "");
+    experience = `${String.raw`\resumeSubHeadingListStart`}\n${itemLines.join("\n")}${String.raw`\resumeSubHeadingListEnd`}`;
+  }
+
+  let projectItems = "";
+  let projects = "";
   if (proj.length > 0) {
-    L(String.raw`\section{Projects}`);
-    L(String.raw`\resumeSubHeadingListStart`);
+    const itemLines: string[] = [];
     for (const p of proj) {
       const tech = latexEscape(p.tech.join(", "));
       const url = p.link?.trim() ? normalizeUrl(p.link) : "";
@@ -319,34 +326,121 @@ export function renderJakeResumeTex(args: {
         tech ? String.raw`\textit{${tech}}` : "",
         url ? String.raw`\href{${latexEscape(url)}}{\underline{${linkLabel(url)}}}` : "",
       ].filter(Boolean).join(" $|$ ");
-      L(String.raw`  \resumeProjectHeading`);
-      L(String.raw`    {${left}}{${latexEscape(dateRange(p.start, p.end))}}`);
+      itemLines.push(String.raw`  \resumeProjectHeading`);
+      itemLines.push(String.raw`    {${left}}{${latexEscape(dateRange(p.start, p.end))}}`);
       const bullets = projectBulletsById[p.id] ?? p.bullets;
       if (bullets.length > 0) {
-        L(String.raw`  \resumeItemListStart`);
-        for (const b of bullets) L(`    \\resumeItem{${bulletTex(b)}}`);
-        L(String.raw`  \resumeItemListEnd`);
+        itemLines.push(String.raw`  \resumeItemListStart`);
+        for (const b of bullets) itemLines.push(`    \\resumeItem{${bulletTex(b)}}`);
+        itemLines.push(String.raw`  \resumeItemListEnd`);
       }
-      L();
+      itemLines.push("");
     }
-    L(String.raw`\resumeSubHeadingListEnd`);
-    L();
+    projectItems = itemLines.join("\n").replace(/\n$/, "");
+    projects = `${String.raw`\resumeSubHeadingListStart`}\n${itemLines.join("\n")}${String.raw`\resumeSubHeadingListEnd`}`;
   }
 
-  if (skillRows.length > 0) {
+  const skills = skillRows.length > 0
+    ? `${String.raw`{\small`}\n${skillRows.map((row) => `  ${row.label ? String.raw`\textbf{${latexEscape(row.label)}:} ` : ""}${latexEscape(row.line)}`).join(" \\\\\n")}\n${String.raw`\par}`}`
+    : "";
+
+  const achievementList = achievementLines(profile);
+  const achievements = achievementList.length > 0
+    ? `${String.raw`{\small`}\n${achievementList.map((l) => `  ${l}`).join(" \\\\\n")}\n${String.raw`\par}`}`
+    : "";
+
+  return {
+    name: latexEscape(profile.name || "Your Name"),
+    contact: joinWithBars(contactParts),
+    summary: (profile.summary ?? "").trim() ? latexEscape(profile.summary!.trim()) : "",
+    education,
+    experience,
+    experienceItems,
+    projects,
+    projectItems,
+    skills,
+    achievements,
+  };
+}
+
+/** Jake template source with {{...}} placeholders so custom spacing/macros keep profile & Customize entries synced. */
+export function renderJakeTokenizedSource(profile?: Pick<Profile, "education" | "experience" | "projects" | "skills" | "skillCategories" | "achievements">): string {
+  const lines = [...jakePreambleLines(0), "", String.raw`\begin{document}`, ""];
+  const L = (t = "") => lines.push(t);
+  L(String.raw`% Live placeholders below (use the token chips above to insert)`);
+  L(String.raw`% pull directly from your Profile and Customize edits. Edit \titlespacing* above or add \vspace{6pt} between sections freely.`);
+  L(String.raw`{\centering`);
+  L(String.raw`  {\fontsize{20}{22}\selectfont \textbf{\scshape {{NAME}}}\par}`);
+  L(String.raw`  \vspace{2pt}`);
+  L(String.raw`  {\small {{CONTACT}}\par}`);
+  L(String.raw`}`);
+  L(String.raw`\vspace{-2pt}`);
+  L();
+  if (!profile || profile.education.length > 0) {
+    L(String.raw`\section{Education}`);
+    L("{{EDUCATION}}");
+    L();
+  }
+  L(String.raw`\section{Experience}`);
+  L("{{EXPERIENCE}}");
+  L();
+  if (!profile || profile.projects.length > 0) {
+    L(String.raw`\section{Projects}`);
+    L("{{PROJECTS}}");
+    L();
+  }
+  if (!profile || profileSkillDisplayRows(profile as Profile).length > 0) {
     L(String.raw`\section{Technical Skills}`);
-    L(String.raw`{\small`);
-    L(skillRows.map((row) => `  ${row.label ? String.raw`\textbf{${latexEscape(row.label)}:} ` : ""}${latexEscape(row.line)}`).join(" \\\\\n"));
-    L(String.raw`\par}`);
+    L("{{SKILLS}}");
     L();
   }
-
-  const achievements = achievementLines(profile);
-  if (achievements.length > 0) {
+  if (profile && achievementLines(profile).length > 0) {
     L(String.raw`\section{Achievements}`);
-    L(String.raw`{\small`);
-    L(achievements.map((l) => `  ${l}`).join(" \\\\\n"));
-    L(String.raw`\par}`);
+    L("{{ACHIEVEMENTS}}");
+    L();
+  }
+  L(String.raw`\end{document}`);
+  L("");
+  return lines.join("\n");
+}
+
+export function renderJakeResumeTex(args: JakeRenderArgs) {
+  const parts = renderJakeParts(args);
+  const lines = [...jakePreambleLines(args.density ?? 0), "", String.raw`\begin{document}`, ""];
+  const L = (t = "") => lines.push(t);
+
+  // ----------HEADING----------
+  L(String.raw`{\centering`);
+  L(String.raw`  {\fontsize{20}{22}\selectfont \textbf{\scshape ${parts.name}}\par}`);
+  L(String.raw`  \vspace{2pt}`);
+  if (parts.contact) L(String.raw`  {\small ${parts.contact}\par}`);
+  L(String.raw`}`);
+  L(String.raw`\vspace{-2pt}`);
+  L();
+
+  if (parts.education) {
+    L(String.raw`\section{Education}`);
+    L(parts.education);
+    L();
+  }
+  if (parts.experience) {
+    L(String.raw`\section{Experience}`);
+    L(parts.experience);
+    L();
+  }
+  if (parts.projects) {
+    L(String.raw`\section{Projects}`);
+    L(parts.projects);
+    L();
+  }
+  if (parts.skills) {
+    L(String.raw`\section{Technical Skills}`);
+    L(parts.skills);
+    L();
+  }
+  if (parts.achievements) {
+    L(String.raw`\section{Achievements}`);
+    L(parts.achievements);
     L();
   }
 

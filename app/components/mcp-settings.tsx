@@ -122,7 +122,7 @@ export function McpSettings() {
           <div className="min-w-0 flex-1 basis-80">
             <p className="text-sm font-medium">Local bridge (desktop apps + your browser)</p>
             <p className="mt-1 text-xs leading-relaxed text-muted">
-              For Claude Desktop, Claude Code, Cursor and other apps on this computer. It works through the Tailr Chrome extension, so it can use your Tailr data and the API keys stored in this browser, find jobs, read job pages and fill application forms. It submits only if you turn that on in the extension. It needs Node.js 20 or newer. Run this in Terminal:
+              For Claude Desktop, Claude Code, Cursor and other apps on this computer. It works through the Tailr Chrome extension, so it can use your Tailr data and device API keys, find jobs, prepare multiple applications in parallel (<code className="font-mono">/apply</code>), and fill forms ready to review. Install needs Node.js 20+ and automatically configures Claude Desktop, Claude Code, and Cursor:
             </p>
             <div className="mt-3">
               {url ? (
@@ -132,7 +132,7 @@ export function McpSettings() {
               )}
             </div>
             <p className="mt-2 text-xs leading-relaxed text-muted">
-              The Tailr sidebar shows this command with your extension&apos;s id filled in (Settings → AI apps). Install prints what to add to your AI app. AI apps can only use job pages, plus sites you allow in the sidebar.
+              Open the Tailr sidebar (<strong className="font-medium text-foreground">Settings → AI apps</strong>) to copy this command with your extension&apos;s ID already filled in and check your live bridge connection. AI apps can only use job pages, plus sites you allow in the sidebar.
             </p>
           </div>
         </div>

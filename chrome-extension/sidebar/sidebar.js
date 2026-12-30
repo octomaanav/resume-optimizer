@@ -81,6 +81,7 @@ async function init() {
   renderAll();
 
   requestCachedScrape().catch(() => {});
+  renderBatchBoard().catch(() => {});
   await checkSession({ sync: false });
   connectAndSync({ silent: true }).catch(() => {});
   watchSession();
@@ -201,7 +202,7 @@ function renderJobBar() {
 /** The stored answer for a field and where it came from (saved answer or profile), or null. */
 const answerSource = (field) =>
   TailrAnswers.explain(field, {
-    profile: state.settings.profile,
+    profile: effectiveProfile(),
     docs: state.settings.applicationAnswerDocs,
     site: state.scraped?.site,
     url: state.scraped?.url,
@@ -510,8 +511,8 @@ async function deleteSavedAnswer(doc, btn, selector) {
 
 const MAX_FILL_PASSES = 4;
 const SYNC_WAIT_MS = 2000;
-/** Autofill re-syncs first only if the last sync is older than this. */
-const AUTOFILL_FRESH_SYNC_MS = 20_000;
+/** Autofill re-syncs first when the last sync is older than this so new uploads take effect right away. */
+const AUTOFILL_FRESH_SYNC_MS = 3_000;
 
 /** Fill answers on the page and record what actually happened to each one. */
 async function fillOnPage(answers) {
@@ -544,12 +545,12 @@ async function handleHeroAutofill() {
   let sectionEntries = null;
   let tracker = null;
   try {
-    // Start the résumé PDF now; it is usually ready (or stored) before it's needed.
-    if ((state.scraped?.resumeFileInputs || []).some((i) => !i.attached)) savedResumePdf(primaryResume());
-    // Pick up answers saved in the app a moment ago; offline, use the last sync.
+    // Sync first so a newly uploaded Word PDF or primary-resume switch takes effect immediately.
     if (Date.now() - state.lastSyncAt > AUTOFILL_FRESH_SYNC_MS) {
       await Promise.race([connectAndSync({ silent: true }).catch(() => {}), new Promise((r) => setTimeout(r, SYNC_WAIT_MS))]);
     }
+    // Start the primary résumé PDF after sync; usually ready (or stored) before it's needed.
+    if ((state.scraped?.resumeFileInputs || []).some((i) => !i.attached)) savedResumePdf(primaryResume());
     // Answers can reveal more questions, so look again until nothing new appears.
     for (let pass = 0; pass < MAX_FILL_PASSES && !failure && !state.stopRequested; pass++) {
       if (!(await rescan())) return;
@@ -569,10 +570,11 @@ async function handleHeroAutofill() {
           if (!(await rescan())) return;
         }
       }
-      // Then education, websites and skills, entry by entry the same way.
-      if (pass === 0 && !state.stopRequested && state.settings.profile) {
+      // Then education, websites and skills, entry by entry from the active primary résumé.
+      const sectionProfile = effectiveProfile();
+      if (pass === 0 && !state.stopRequested && sectionProfile) {
         setText("autofill-progress-text", "Filling education, websites and skills…");
-        const more = await sendToContent({ type: "FILL_PROFILE_SECTIONS", profile: state.settings.profile }).catch(() => null);
+        const more = await sendToContent({ type: "FILL_PROFILE_SECTIONS", profile: sectionProfile }).catch(() => null);
         if (more && (more.education || more.websites || more.skills)) {
           sectionEntries = more;
           if (!(await rescan())) return;
@@ -640,9 +642,9 @@ function handleStop() {
   setText("autofill-progress-text", "Stopping…");
 }
 
-/** Profile jobs as an application lists them: newest first. */
+/** Active résumé jobs as an application lists them: newest first. */
 function experiencesNewestFirst() {
-  return [...(state.settings.profile?.experience || [])].sort((a, b) => entryRecency(b) - entryRecency(a));
+  return [...(effectiveProfile()?.experience || [])].sort((a, b) => entryRecency(b) - entryRecency(a));
 }
 
 async function handleFillWorkExperience() {
@@ -705,7 +707,7 @@ function untailoredResume(profile) {
 /** Exactly what the tailored PDF contains, when there is one. */
 function tailoredResume() {
   const r = state.lastResumeOptimize;
-  const profile = r?.profile || state.settings.profile;
+  const profile = r?.profile || effectiveProfile();
   if (!r || !profile) return null;
   const pick = (entries, ids, kind, rewritten) => (ids || [])
     .map((id) => (entries || []).find((e) => e.id === id))
@@ -716,9 +718,9 @@ function tailoredResume() {
     pick(profile.projects, r.selectedProjectIds, "projects", r.projectBulletsById));
 }
 
-/** Scores for this job: the whole profile, an untailored résumé and the tailored one. */
+/** Scores for this job: the active primary résumé/profile, an untailored version and the tailored one. */
 function keywordScores(jd) {
-  const profile = state.settings.profile;
+  const profile = effectiveProfile();
   const match = (p) => TailrKeywords.matchJdKeywords(jd, p);
   const full = match(profile);
   if (!profile || full.score === null) return { full };
@@ -821,7 +823,9 @@ const DEFAULT_STANDALONE_PROFILE = {
   education: [], experience: [], projects: [], skills: [], skillCategories: [],
 };
 
-const hasProfile = () => Boolean(state.settings.profile?.name?.trim());
+const effectiveProfile = () => TailrResumeProfile.effectiveProfileForResume(state.settings.profile, primaryResume());
+
+const hasProfile = () => Boolean(effectiveProfile()?.name?.trim());
 
 function normalizeOllamaBaseUrl(url) {
   return (url || "http://127.0.0.1:11434").trim().replace(/\/$/, "").replace(/^http:\/\/localhost/i, "http://127.0.0.1");
@@ -892,7 +896,7 @@ function renderConnectionNotice() {
   const signedOut = state.session.status === "signed-out";
   $("signed-out").classList.toggle("hidden", !signedOut);
   $("signed-out-sub").textContent = hasProfile()
-    ? `Autofill keeps using the profile from your last sync (${state.settings.profile.name}). Sign in to refresh it and save answers.`
+    ? `Autofill keeps using the profile from your last sync (${effectiveProfile()?.name || state.settings.profile?.name}). Sign in to refresh it and save answers.`
     : "Sign in to Tailr to sync your profile, then autofill can use it.";
   $("not-connected").classList.toggle("hidden", signedOut || hasProfile() || state.view === "settings");
 }
@@ -1029,7 +1033,7 @@ async function connectAndSync({ silent }) {
   renderProfile();
   renderAttachChoice();
   if (!silent || state.session.status !== "signed-in") checkSession({ sync: false }).catch(() => {});
-  setConnectStatus(hasProfile() ? `Connected as ${state.settings.profile.name}.` : "Connected, but your Tailr profile has no name yet. Fill it in, then refresh.", hasProfile() ? "ok" : "bad");
+  setConnectStatus(hasProfile() ? `Connected as ${effectiveProfile()?.name || state.settings.profile?.name}.` : "Connected, but your Tailr profile has no name yet. Fill it in, then refresh.", hasProfile() ? "ok" : "bad");
   return true;
 }
 
@@ -1058,7 +1062,11 @@ function showView(view) {
 
 function bindEvents() {
   on("btn-close-overlay", "click", () => window.parent.postMessage({ type: "RO_CLOSE" }, "*"));
-  on("btn-toggle-view", "click", () => showView(state.view === "settings" ? state.lastTab : "settings"));
+  on("btn-toggle-view", "click", () => {
+    const next = state.view === "settings" ? state.lastTab : "settings";
+    showView(next);
+    if (next === "settings") renderBridgeStatus().catch(() => {});
+  });
   on("btn-open-settings", "click", () => showView("settings"));
   on("btn-sign-in", "click", openSignIn);
   on("account", "click", () => (state.session.status === "signed-out" ? openSignIn() : showView("settings")));
@@ -1131,7 +1139,19 @@ function bindEvents() {
   }));
   chrome.storage.onChanged.addListener((changes, area) => {
     if (area === "local" && (changes.mcpApplications || changes.mcpAllowSubmit)) renderApplying().catch(() => {});
+    if (area === "local" && changes.mcpBatchRun) renderBatchBoard().catch(() => {});
   });
+  on("btn-batch-clear", "click", safeAsync(async () => {
+    await chrome.storage.local.remove("mcpBatchRun");
+    await renderBatchBoard();
+  }));
+  on("batch-list", "click", safeAsync(async (e) => {
+    const row = e.target.closest("[data-tab-id]");
+    const tabId = Number(row?.dataset.tabId);
+    if (Number.isInteger(tabId) && tabId > 0) {
+      await chrome.tabs.update(tabId, { active: true }).catch(() => {});
+    }
+  }));
   on("mcp-any-tab", "change", safeAsync(async (e) => {
     await chrome.storage.local.set({ mcpAnyTab: e.target.checked });
     toast(e.target.checked ? "AI apps can use any tab" : "AI apps can use job pages only");
@@ -1165,7 +1185,86 @@ async function renderAiAppSites() {
   if (any) any.checked = mcpAnyTab === true;
   const cmd = $("mcp-setup-cmd");
   if (cmd) cmd.value = bridgeSetupCommand();
-  await renderApplying();
+  await Promise.all([renderApplying(), renderBridgeStatus()]);
+}
+
+const BATCH_STAGE_LABEL = {
+  queued: "Queued",
+  opening: "Opening",
+  applying: "Clicking Apply",
+  autofilling: "Autofilling",
+  tailoring: "Tailoring",
+  building_pdf: "Building PDF",
+  attaching: "Attaching",
+  ready: "Ready",
+  already_applied: "Already applied",
+  failed: "Failed",
+};
+const BATCH_ACTIVE_STAGES = new Set(["queued", "opening", "applying", "autofilling", "tailoring", "building_pdf", "attaching"]);
+
+async function renderBatchBoard() {
+  const board = $("batch-board");
+  const list = $("batch-list");
+  if (!board || !list) return;
+  const { mcpBatchRun } = await chrome.storage.local.get("mcpBatchRun");
+  const items = Array.isArray(mcpBatchRun?.items) ? mcpBatchRun.items : [];
+  board.classList.toggle("hidden", !items.length);
+  if (!items.length) return;
+
+  const ready = items.filter((i) => i.stage === "ready" || i.stage === "already_applied").length;
+  const active = items.some((i) => BATCH_ACTIVE_STAGES.has(i.stage));
+  const secs = mcpBatchRun.finishedAt && mcpBatchRun.startedAt
+    ? `${Math.max(1, Math.round((mcpBatchRun.finishedAt - mcpBatchRun.startedAt) / 1000))}s`
+    : "";
+  setText("batch-summary", active ? `${ready} of ${items.length} ready…` : `${ready} of ${items.length} ready${secs ? ` · ${secs}` : ""}`);
+
+  list.innerHTML = items.map((item) => {
+    const isActive = BATCH_ACTIVE_STAGES.has(item.stage);
+    const pillClass = item.stage === "ready" ? "ready" : item.stage === "failed" ? "failed" : isActive ? "active" : "";
+    const pillBody = isActive
+      ? `<span class="spinner" aria-hidden="true"></span>${esc(BATCH_STAGE_LABEL[item.stage] || item.stage)}`
+      : item.stage === "ready"
+        ? `${icon("check")}${esc(BATCH_STAGE_LABEL.ready)}`
+        : esc(BATCH_STAGE_LABEL[item.stage] || item.stage);
+    const details = item.stage === "failed"
+      ? item.error || "Could not prepare"
+      : [
+          item.company || "",
+          item.fieldsFilled ? `${item.fieldsFilled} filled` : "",
+          item.resumeTailored ? "tailored PDF" : item.resumeAttached ? "primary PDF" : "",
+          item.openCount ? `${item.openCount} open` : "",
+        ].filter(Boolean).join(" · ");
+    const tabAttr = item.tabId ? ` data-tab-id="${esc(item.tabId)}" title="Switch to tab"` : ` data-tab-id=""`;
+    return `<li><button type="button" class="row batch-row"${tabAttr}>` +
+      `<div class="row-text"><div class="row-label">${esc(item.title || item.url)}</div>` +
+      `${details ? `<div class="row-value">${esc(details)}</div>` : ""}</div>` +
+      `<span class="batch-pill ${pillClass}">${pillBody}</span></button></li>`;
+  }).join("");
+}
+
+async function renderBridgeStatus() {
+  const box = $("mcp-bridge-status");
+  if (!box) return;
+  const info = await sendToBackground({ type: "MCP_BRIDGE_STATUS" }).catch(() => null);
+  const extVer = info?.extensionVersion || chrome.runtime.getManifest().version;
+  if (info?.connected) {
+    if (info.hostVersion) {
+      box.dataset.state = "connected";
+      setText("mcp-bridge-line", `Claude bridge connected · v${info.hostVersion}`);
+      const apps = info.configuredApps?.length ? `Configured: ${info.configuredApps.join(", ")}. ` : "";
+      setText("mcp-bridge-sub", `${apps}Extension v${extVer}. Ready for /apply.`);
+    } else {
+      box.dataset.state = "outdated";
+      setText("mcp-bridge-line", `Bridge connected (update available)`);
+      setText("mcp-bridge-sub", `Extension is v${extVer}. Re-run the setup command below to get the latest bridge tools & /apply prompt.`);
+    }
+  } else {
+    box.dataset.state = "disconnected";
+    setText("mcp-bridge-line", `Claude bridge not connected · Extension v${extVer}`);
+    setText("mcp-bridge-sub", info?.lastError
+      ? `Not connected (${info.lastError}). Run the one-step command below in Terminal, then reload this extension.`
+      : "Open Set up the bridge below and run the command once in Terminal to connect Claude Desktop or Claude Code.");
+  }
 }
 
 const SUBMIT_LIMIT_DEFAULT = 15;
@@ -1241,7 +1340,7 @@ const copyBtn = (cls, html, text) =>
   `<button type="button" class="copy ${cls}" data-copy="${esc(String(text).replace(/\*\*/g, ""))}" title="Copy">${html}${icon("copy")}</button>`;
 
 function renderProfile() {
-  const p = state.settings.profile;
+  const p = effectiveProfile();
   const connected = hasProfile();
   setText("prof-name", connected ? p.name : "No profile yet");
   if (!connected) {
@@ -1393,7 +1492,7 @@ async function handleWriteCoverLetter() {
   try {
     const response = await sendToBackground({
       type: "GENERATE_COVER_LETTER",
-      payload: { jd, profile: state.settings.profile, settings: state.settings, coverLetterTemplate: state.settings.coverLetterTemplate },
+      payload: { jd, profile: effectiveProfile(), settings: state.settings, coverLetterTemplate: state.settings.coverLetterTemplate },
     });
     if (!response || response.error || !response.outputMarkdown) {
       showError(response?.error || "Couldn't write the cover letter. Try again.");
@@ -1427,7 +1526,7 @@ async function handleAttachCoverLetter() {
     if (state.coverLetterPdf?.text !== text) {
       const built = await sendToBackground({
         type: "BUILD_COVER_LETTER_PDF",
-        payload: { appUrl: state.settings.appUrl, profile: state.settings.profile, letter: text },
+        payload: { appUrl: state.settings.appUrl, profile: effectiveProfile(), letter: text },
       });
       if (!built?.pdfBase64) { showError(built?.error || "Couldn't make the cover letter PDF."); return; }
       state.coverLetterPdf = { text, ...built };
@@ -1450,12 +1549,10 @@ async function handleAttachCoverLetter() {
 
 /**
  * The résumé autofill attaches: the one marked primary in the app, else the
- * most recently edited. Mirrors app/lib/primary-resume.ts.
+ * most recently edited. Shared with the service worker via TailrResumeProfile.
  */
 function primaryResume() {
-  const list = state.settings.resumes || [];
-  return list.find((r) => r.id === state.settings.primaryResumeId) ||
-    [...list].sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0))[0] || null;
+  return TailrResumeProfile.primaryResume(state.settings.resumes, state.settings.primaryResumeId);
 }
 
 function renderAttachChoice() {
@@ -1482,14 +1579,15 @@ function textHash(text) {
  */
 function savedResumePdf(doc) {
   if (!doc) return Promise.resolve({ error: "No saved résumé." });
-  const key = `${doc.id}:${doc.updatedAt}:${textHash(JSON.stringify(state.settings.profile || {}))}`;
+  const eff = effectiveProfile();
+  const key = `${doc.id}:${doc.updatedAt}:${doc.uploadedPdf?.uploadedAt || 0}:${textHash(JSON.stringify(eff || {}))}`;
   if (!state.savedResumePdfs.has(key)) {
     const build = chrome.storage.local.get(RESUME_PDF_STORE).catch(() => ({})).then((stored) => {
       const kept = stored?.[RESUME_PDF_STORE];
       if (kept?.key === key && kept.pdfBase64) return { pdfBase64: kept.pdfBase64, filename: kept.filename };
       return sendToBackground({
         type: "BUILD_RESUME_PDF",
-        payload: { appUrl: state.settings.appUrl, profile: state.settings.profile, resumeDoc: doc },
+        payload: { appUrl: state.settings.appUrl, profile: eff, resumeDoc: doc },
       }).then((built) => {
         if (built?.pdfBase64) {
           chrome.storage.local.set({ [RESUME_PDF_STORE]: { key, pdfBase64: built.pdfBase64, filename: built.filename } }).catch(() => {});
@@ -1571,7 +1669,10 @@ function tailoringBase() {
   if (!doc) return null;
   const upload = doc.uploadedPdf && doc.uploadedPdf.active !== false ? doc.uploadedPdf : null;
   const wording = upload?.wording;
-  if (!wording) return { template: doc.template || "jake", overrides: doc.overrides || undefined };
+  const custom = doc.latexMode === "custom" && /\{\{(?:NAME|CONTACT|SUMMARY|EDUCATION|EXPERIENCE|EXPERIENCE_ITEMS|PROJECTS|PROJECTS_ITEMS|SKILLS|ACHIEVEMENTS)\}\}/.test(doc.customLatex || "")
+    ? { latexMode: "custom", customLatex: doc.customLatex }
+    : {};
+  if (!wording) return { template: doc.template || "jake", overrides: doc.overrides || undefined, ...custom };
   const own = doc.overrides || {};
   const merge = (a = {}, b = {}) => {
     const out = { ...a };
@@ -1580,6 +1681,7 @@ function tailoringBase() {
   };
   return {
     template: doc.template || "jake",
+    ...custom,
     overrides: {
       profileHeader: wording.profileHeader ? { ...own.profileHeader, ...wording.profileHeader } : own.profileHeader,
       experience: merge(own.experience, wording.experience),
@@ -1611,7 +1713,7 @@ async function handleTailorResume() {
   try {
     const response = await sendToBackground({
       type: "OPTIMIZE_RESUME",
-      payload: { jd, profile: state.settings.profile, settings: state.settings, base: tailoringBase() },
+      payload: { jd, profile: effectiveProfile(), settings: state.settings, base: tailoringBase() },
     });
     if (!response || response.error) {
       showError(response?.error || "Tailoring failed. Try again.");

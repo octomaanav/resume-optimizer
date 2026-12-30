@@ -444,3 +444,32 @@ textarea.input { resize: vertical; line-height: 1.5; }
 .app-status { flex: none; padding: 1px 8px; border-radius: 999px; border: 1px solid var(--border); font-size: 11px; font-weight: 550; color: var(--muted); white-space: nowrap; }
 .app-status.submitted { color: var(--good); background: var(--good-light); border-color: var(--good-line); }
 .app-status.not_submitted { color: var(--danger); background: var(--danger-light); border-color: color-mix(in srgb, var(--danger) 25%, transparent); }
+
+/* ── Batch progress & bridge health ─────────────────── */
+#batch-board .group-head { align-items: center; }
+#batch-board .group-note { flex: 1; }
+#batch-list { list-style: none; }
+.batch-row { justify-content: space-between; align-items: center; transition: background-color 0.12s; }
+.batch-row[data-tab-id]:not([data-tab-id=""]):hover { background: var(--sunken); }
+.batch-pill {
+  display: inline-flex; align-items: center; gap: 5px; flex: none;
+  padding: 2px 8px; border-radius: 999px; border: 1px solid var(--border);
+  font-size: 11px; font-weight: 550; color: var(--muted); white-space: nowrap;
+}
+.batch-pill.active { color: var(--fg); background: var(--sunken); }
+.batch-pill.ready { color: var(--good); background: var(--good-light); border-color: var(--good-line); }
+.batch-pill.failed { color: var(--danger); background: var(--danger-light); border-color: color-mix(in srgb, var(--danger) 25%, transparent); }
+.batch-pill .icon { width: 12px; height: 12px; }
+.batch-pill .spinner { width: 10px; height: 10px; }
+
+.bridge-status {
+  display: flex; align-items: flex-start; gap: 8px;
+  padding: 8px 10px; border: 1px solid var(--border); border-radius: var(--radius-sm);
+  background: var(--sunken); font-size: 12px;
+}
+.bridge-dot { flex: none; width: 7px; height: 7px; margin-top: 5px; border-radius: 50%; background: var(--faint); }
+.bridge-status[data-state="connected"] .bridge-dot { background: var(--good); box-shadow: 0 0 0 3px var(--good-light); }
+.bridge-status[data-state="outdated"] .bridge-dot { background: var(--warn); box-shadow: 0 0 0 3px color-mix(in srgb, var(--warn) 22%, transparent); }
+.bridge-status[data-state="disconnected"] .bridge-dot { background: var(--faint); }
+.bridge-status-text { min-width: 0; flex: 1; }
+#mcp-bridge-line { font-weight: 600; color: var(--fg); }

@@ -5,6 +5,7 @@ import { usePathname } from "next/navigation";
 import { useSession } from "next-auth/react";
 import {
   ArrowUpRight,
+  CirclePlay,
   FileText,
   FolderOpen,
   Home,
@@ -21,6 +22,7 @@ import {
 import { AuthHeader } from "./components/auth-header";
 import { NavLinkPending } from "./components/nav-link-pending";
 import { ThemeToggle } from "./components/theme-toggle";
+import { ProductTour, openProductTour } from "./components/tour/product-tour";
 import { Mark } from "./components/brand";
 import { WorkspaceProvider, useWorkspace } from "./lib/workspace-context";
 import { isWorkspaceEmpty } from "./lib/workspace-empty";
@@ -146,6 +148,16 @@ function ShellBody({ children }: { children: React.ReactNode }) {
       <div className="workspace-body">
         <header className="workspace-topbar">
           <span className="min-w-0 flex-1 truncate text-sm font-medium">{titleFor(pathname)}</span>
+          <button
+            type="button"
+            onClick={() => openProductTour()}
+            aria-label="Take the tour"
+            title="A quick tour of every feature"
+            className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-md border border-border px-2.5 text-[13px] text-muted transition-colors hover:bg-surface-sunken hover:text-foreground"
+          >
+            <CirclePlay size={14} className="shrink-0" />
+            <span className="hidden sm:inline">Tour</span>
+          </button>
           <a
             href={feedbackMailto(pathname)}
             aria-label="Send feedback"
@@ -166,6 +178,7 @@ function ShellBody({ children }: { children: React.ReactNode }) {
           </div>
         </main>
       </div>
+      <ProductTour />
     </div>
   );
 }

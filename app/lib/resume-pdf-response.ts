@@ -1,8 +1,8 @@
-import { compileIsolatedLatex, compileTrustedTemplateLatex, LatexCompileError } from "@/app/lib/latex-compiler";
+import { compileIsolatedLatex, compileTrustedTemplateLatex, latexCompilerConcurrency, LatexCompileError } from "@/app/lib/latex-compiler";
 import { NextResponse } from "next/server";
 import { z } from "zod";
 
-import { RESUME_TEMPLATE_IDS } from "@/app/lib/resume-templates";
+import { hasTemplateTokens, resolveCustomLatex, RESUME_TEMPLATE_IDS } from "@/app/lib/resume-templates";
 import { ProfileSchema, type Profile } from "@/app/lib/profile-model";
 import { ResumeDocSchema, ResumeOverridesSchema, type ResumeDoc } from "@/app/lib/document-schemas";
 import { mergeProfileForResume } from "@/app/lib/merge-profile-for-resume";
@@ -28,10 +28,15 @@ export const ResumePdfBodySchema = z.object({
    */
   resumeDoc: ResumeDocSchema.optional(),
   /**
-   * When tailoring: the base résumé's template and own edits. Unlike
-   * `resumeDoc`, the entries and bullets sent above still decide what's shown.
+   * When tailoring: the base résumé's template, own edits, and optional live
+   * custom LaTeX template (when it uses {{...}} placeholders).
    */
-  base: z.object({ template: z.enum(RESUME_TEMPLATE_IDS).catch("jake"), overrides: ResumeOverridesSchema.optional() }).optional(),
+  base: z.object({
+    template: z.enum(RESUME_TEMPLATE_IDS).catch("jake"),
+    overrides: ResumeOverridesSchema.optional(),
+    latexMode: z.enum(["generated", "custom"]).optional(),
+    customLatex: z.string().max(1_500_000).optional(),
+  }).optional(),
 });
 
 /** "Manav Sharma" → "Manav_Sharma_Resume.pdf": the name a recruiter sees on the upload. */
@@ -83,9 +88,39 @@ export async function resumePdfResponse(json: unknown, owner?: string): Promise<
   }
 
   try {
-    // Hand-written LaTeX is compiled as written, like the app's Download PDF.
+    // Hand-written LaTeX compiles in the isolated sandbox; if it uses live
+    // {{...}} placeholders, plug in the profile/overrides/selection first.
     if (resumeDoc?.latexMode === "custom" && resumeDoc.customLatex.trim()) {
-      const bytes = await compileIsolatedLatex(resumeDoc.customLatex, owner);
+      const tex = resolveCustomLatex(resumeDoc.customLatex, template, {
+        profile,
+        experienceIds: selectedExperienceIds,
+        projectIds: selectedProjectIds,
+        subsetEnabled,
+        manualOrder,
+        title,
+        experienceBulletsById,
+        projectBulletsById,
+        highlightMetrics: true,
+      });
+      const bytes = await compileIsolatedLatex(tex, owner);
+      return new NextResponse(new Uint8Array(bytes), {
+        status: 200,
+        headers: { "Content-Type": "application/pdf", "Content-Disposition": `attachment; filename="${filename}"`, "X-Resume-Filename": filename },
+      });
+    }
+    if (!resumeDoc && base?.latexMode === "custom" && base.customLatex && hasTemplateTokens(base.customLatex)) {
+      const tex = resolveCustomLatex(base.customLatex, template, {
+        profile,
+        experienceIds: selectedExperienceIds,
+        projectIds: selectedProjectIds,
+        subsetEnabled,
+        manualOrder,
+        title,
+        experienceBulletsById,
+        projectBulletsById,
+        highlightMetrics: true,
+      });
+      const bytes = await compileIsolatedLatex(tex, owner);
       return new NextResponse(new Uint8Array(bytes), {
         status: 200,
         headers: { "Content-Type": "application/pdf", "Content-Disposition": `attachment; filename="${filename}"`, "X-Resume-Filename": filename },
@@ -105,6 +140,7 @@ export async function resumePdfResponse(json: unknown, owner?: string): Promise<
       compile: compileTrustedTemplateLatex,
       maxPages: 1,
       jd,
+      parallelProbe: latexCompilerConcurrency() > 1,
     });
 
     if (!fitted.fits) {

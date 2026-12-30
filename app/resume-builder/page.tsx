@@ -24,11 +24,12 @@ import {
   buttonPrimary,
   buttonSecondary,
 } from "../components/ui";
-import { activeUpload, readResumeUpload, titleFromFilename } from "../lib/resume-upload";
-import type { ResumeDoc } from "../lib/document-schemas";
+import { activeUpload, readResumeUpload, readUploadWording, titleFromFilename } from "../lib/resume-upload";
+import { isUploadedResumeDoc, type ResumeDoc } from "../lib/document-schemas";
 import { formatListTimestamp } from "../lib/format-date";
 import { RESUME_TEMPLATES, resumeTemplateMeta } from "../lib/resume-templates";
 import {
+  useHydratedProfile,
   useHydratedResumes,
   useHydratedSettings,
   useWorkspaceOptimizations,
@@ -36,6 +37,7 @@ import {
 import { primaryResume } from "../lib/primary-resume";
 
 export default function ResumeBuilderPage() {
+  const [profile] = useHydratedProfile();
   const [docs, setDocs, storageReady, persistResumes] = useHydratedResumes();
   const { resumeOptimizations } = useWorkspaceOptimizations();
   const [settings, setSettings, , persistSettings] = useHydratedSettings();
@@ -63,7 +65,10 @@ export default function ResumeBuilderPage() {
   const fileInput = useRef<HTMLInputElement>(null);
   const [uploadTarget, setUploadTarget] = useState<string | null>(null);
   const [uploadError, setUploadError] = useState<string | null>(null);
-  const [uploadNote, setUploadNote] = useState<string | null>(null);
+  const [uploadNote, setUploadNote] = useState<{ text: string; makePrimaryId?: string } | null>(null);
+
+  const uploadedDocs = useMemo(() => sorted.filter((d) => isUploadedResumeDoc(d)), [sorted]);
+  const builtDocs = useMemo(() => sorted.filter((d) => !isUploadedResumeDoc(d)), [sorted]);
 
   function chooseUpload(targetId: string | null) {
     setUploadTarget(targetId);
@@ -73,23 +78,32 @@ export default function ResumeBuilderPage() {
   }
 
   async function onUploadFile(file: File) {
-    const upload = await readResumeUpload(file);
-    if ("error" in upload) {
-      setUploadError(upload.error);
+    const raw = await readResumeUpload(file);
+    if ("error" in raw) {
+      setUploadError(raw.error);
       return;
     }
+    const upload = await readUploadWording(raw, profile);
     const now = Date.now();
     const existing = uploadTarget ? docs.find((d) => d.id === uploadTarget) : null;
     let next: ResumeDoc[];
     if (existing) {
-      next = docs.map((d) => (d.id === existing.id ? { ...d, uploadedPdf: upload, updatedAt: now } : d));
-      setUploadNote(`Updated "${existing.title}" with ${upload.filename}.`);
+      next = docs.map((d) =>
+        d.id === existing.id
+          ? { ...d, sourceType: "upload" as const, uploadedPdf: upload, updatedAt: now }
+          : d,
+      );
+      setUploadNote({
+        text: `Replaced "${existing.title}" with ${upload.filename}.`,
+        makePrimaryId: primary && primary.id !== existing.id ? existing.id : undefined,
+      });
     } else {
       const doc: ResumeDoc = {
         id: `res_${crypto.randomUUID()}`,
         title: titleFromFilename(upload.filename),
         createdAt: now,
         updatedAt: now,
+        sourceType: "upload",
         template: "jake",
         subsetEnabled: false,
         manualOrder: false,
@@ -99,7 +113,12 @@ export default function ResumeBuilderPage() {
         uploadedPdf: upload,
       };
       next = [...docs, doc];
-      setUploadNote(`Added "${doc.title}".${primary ? " Make it primary to have autofill attach it." : " Autofill will attach it."}`);
+      setUploadNote({
+        text: primary
+          ? `Added "${doc.title}". Make it primary to have autofill and tailoring use it.`
+          : `Added "${doc.title}". Autofill and tailoring will use it.`,
+        makePrimaryId: primary ? doc.id : undefined,
+      });
     }
     setDocs(next);
     try {
@@ -157,27 +176,145 @@ export default function ResumeBuilderPage() {
         }}
       />
       {uploadError && <p role="alert" className="text-sm text-danger">{uploadError}</p>}
-      {uploadNote && <p role="status" className="text-sm text-success">{uploadNote}</p>}
+      {uploadNote && (
+        <div role="status" className="flex flex-wrap items-center gap-3 text-sm text-success">
+          <span>{uploadNote.text}</span>
+          {uploadNote.makePrimaryId ? (
+            <button
+              type="button"
+              onClick={() => {
+                makePrimary(uploadNote.makePrimaryId!);
+                setUploadNote((prev) => (prev ? { text: "Set as primary résumé for autofill and tailoring." } : null));
+              }}
+              className="rounded-md border border-border bg-surface px-2.5 py-1 text-xs font-medium text-foreground hover:bg-surface-sunken"
+            >
+              Make primary now
+            </button>
+          ) : null}
+        </div>
+      )}
 
       <Bento>
-        {/* ── Your resumes ─────────────────────────────────────────────── */}
+        {/* ── Uploaded resumes (Word / external PDFs) ───────────────────── */}
         <Tile
           span={4}
-          title="Your resumes"
-          icon={<FileText size={15} />}
-          description="Base documents. Tailoring for a job never overwrites them. The extension attaches your primary résumé when it autofills an application."
+          title="Uploaded resumes (Word / PDF)"
+          icon={<Upload size={15} />}
+          description="External PDFs made in Word, Google Docs, or Canva. Tailr reads the jobs, skills, and education directly from the file so autofill and tailoring use what's inside it — separate from your LaTeX resumes."
         >
           <div className="mt-4">
-            {sorted.length === 0 ? (
+            {uploadedDocs.length === 0 ? (
+              <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-dashed border-border bg-surface-raised px-4 py-4 text-xs text-muted">
+                <span>Have a résumé exported as PDF from Word or Docs? Upload it here without mixing it with your profile or LaTeX drafts.</span>
+                <button type="button" onClick={() => chooseUpload(null)} className={buttonSecondary}>
+                  <Upload size={14} />
+                  Upload PDF
+                </button>
+              </div>
+            ) : (
+              <ul className="flex flex-col gap-2">
+                {uploadedDocs.map((doc) => {
+                  const upload = activeUpload(doc) ?? doc.uploadedPdf;
+                  const parsed = upload?.extractedProfile;
+                  const isPrimary = primary?.id === doc.id;
+                  const expCount = parsed?.experience.length ?? 0;
+                  const projCount = parsed?.projects.length ?? 0;
+                  return (
+                    <li
+                      key={doc.id}
+                      className="group flex flex-wrap items-center gap-3 rounded-lg border border-border bg-surface-raised px-3.5 py-3 transition-colors hover:border-border-hover"
+                    >
+                      <div className="min-w-0 flex-1">
+                        <div className="truncate text-sm font-medium" title={doc.title}>
+                          {doc.title}
+                        </div>
+                        <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[11px] text-faint">
+                          <span className="rounded bg-surface-sunken px-1.5 py-0.5 font-mono">Uploaded PDF</span>
+                          {isPrimary && (
+                            <span className="inline-flex items-center gap-1 rounded bg-accent px-1.5 py-0.5 font-medium text-on-accent">
+                              <Star size={10} fill="currentColor" aria-hidden />
+                              Primary
+                            </span>
+                          )}
+                          {parsed ? (
+                            <span>
+                              {expCount} {expCount === 1 ? "job" : "jobs"}
+                              {projCount ? ` · ${projCount} ${projCount === 1 ? "project" : "projects"}` : ""}
+                            </span>
+                          ) : null}
+                          <span>Updated {formatListTimestamp(doc.updatedAt)}</span>
+                        </div>
+                      </div>
+
+                      <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+                        {!isPrimary && (
+                          <button
+                            type="button"
+                            onClick={() => makePrimary(doc.id)}
+                            title="Attach and autofill using this uploaded résumé"
+                            className="inline-flex items-center gap-1 rounded-md border border-border px-2.5 py-1.5 text-xs transition-colors hover:bg-surface-sunken"
+                          >
+                            <Star size={12} aria-hidden />
+                            Make primary
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => chooseUpload(doc.id)}
+                          title="Replace with a newer version of this PDF"
+                          className="inline-flex items-center gap-1 rounded-md border border-border px-2.5 py-1.5 text-xs transition-colors hover:bg-surface-sunken"
+                        >
+                          <Upload size={12} aria-hidden />
+                          Replace PDF
+                        </button>
+                        <Link
+                          href={`/resumes/${doc.id}`}
+                          className="rounded-md border border-border px-2.5 py-1.5 text-xs transition-colors hover:bg-surface-sunken"
+                        >
+                          View &amp; details
+                        </Link>
+                        <Link
+                          href={`/optimize/resume?baseId=${encodeURIComponent(doc.id)}`}
+                          className="inline-flex items-center gap-1 rounded-md bg-accent-light px-2.5 py-1.5 text-xs font-medium text-accent-dark transition-colors hover:bg-accent hover:text-on-accent"
+                        >
+                          <AiMagicIcon size="sm" />
+                          Tailor
+                        </Link>
+                        <button
+                          type="button"
+                          onClick={() => remove(doc.id, doc.title)}
+                          aria-label={`Delete ${doc.title}`}
+                          className="rounded-md p-1.5 text-faint transition-colors hover:bg-danger-light hover:text-danger"
+                        >
+                          <Trash2 size={13} />
+                        </button>
+                      </div>
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+          </div>
+        </Tile>
+
+        {/* ── Built from scratch (LaTeX & Profile) ─────────────────────── */}
+        <Tile
+          span={4}
+          title="Built resumes (LaTeX & Profile)"
+          icon={<FileText size={15} />}
+          description="Created from scratch using your Tailr Profile, Customize overrides, and LaTeX templates. Separate from uploaded PDFs."
+        >
+          <div className="mt-4">
+            {builtDocs.length === 0 ? (
               <EmptyState
                 icon={<FileText size={22} />}
-                title="No resumes yet"
-                description="Create a base resume from your profile, or upload a PDF you already have with Upload résumé above."
-                action={{ href: "/resumes/new", label: "Create your first resume" }}
+                title="No LaTeX resumes yet"
+                description="Create a base resume from your profile with New resume above to pick sections, edit LaTeX, or switch templates."
+                action={{ href: "/resumes/new", label: "Create a LaTeX resume" }}
               />
             ) : (
               <ul className="flex flex-col gap-2">
-                {sorted.map((doc) => {
+                {builtDocs.map((doc) => {
                   const tpl = resumeTemplateMeta(doc.template);
                   const tailored = Boolean(resumeOptimizations?.[doc.id]);
                   const isPrimary = primary?.id === doc.id;
@@ -192,7 +329,7 @@ export default function ResumeBuilderPage() {
                         </div>
                         <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[11px] text-faint">
                           <span className="rounded bg-surface-sunken px-1.5 py-0.5 font-mono">
-                            {activeUpload(doc) ? "Uploaded PDF" : doc.latexMode === "custom" ? "Custom LaTeX" : tpl.label}
+                            {doc.latexMode === "custom" ? "Custom LaTeX" : tpl.label}
                           </span>
                           {isPrimary && (
                             <span className="inline-flex items-center gap-1 rounded bg-accent px-1.5 py-0.5 font-medium text-on-accent">
@@ -221,15 +358,6 @@ export default function ResumeBuilderPage() {
                             Make primary
                           </button>
                         )}
-                        <button
-                          type="button"
-                          onClick={() => chooseUpload(doc.id)}
-                          title={activeUpload(doc) ? "Upload a newer version of this PDF" : "Use a PDF you made instead of building this one"}
-                          className="inline-flex items-center gap-1 rounded-md border border-border px-2.5 py-1.5 text-xs transition-colors hover:bg-surface-sunken"
-                        >
-                          <Upload size={12} aria-hidden />
-                          {activeUpload(doc) ? "Replace PDF" : "Upload PDF"}
-                        </button>
                         <Link
                           href={`/resumes/${doc.id}`}
                           className="rounded-md border border-border px-2.5 py-1.5 text-xs transition-colors hover:bg-surface-sunken"
@@ -359,7 +487,7 @@ export default function ResumeBuilderPage() {
         >
           <div className="mt-4 grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
             {RESUME_TEMPLATES.map((t) => {
-              const used = sorted.filter(
+              const used = builtDocs.filter(
                 (d) => (d.template ?? "jake") === t.id && d.latexMode !== "custom",
               ).length;
               return (

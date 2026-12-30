@@ -1,9 +1,9 @@
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { createRequire } from 'node:module';
-import { existsSync, readdirSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
-import { homedir, platform, tmpdir } from 'node:os';
+import { cpus, homedir, platform, tmpdir, totalmem } from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { ProfileSchema } from './profile-model';
@@ -126,7 +126,7 @@ async function compileTrustedTemplateLatexInner(latex: string): Promise<Uint8Arr
   if (!binary) throw new LatexCompileError('LaTeX compiler is unavailable.', 503);
   const dir = await mkdtemp(path.join(tmpdir(), 'resume-template-'));
   const cacheParent = process.env.XDG_CACHE_HOME || (platform() === 'darwin' ? path.join(homedir(), 'Library/Caches') : path.join(homedir(), '.cache'));
-  const run = (download: boolean) => execute(binary, ['--untrusted', ...(download ? [] : ['--only-cached']), '--outdir', dir, path.join(dir, 'document.tex')], {
+  const run = (download: boolean) => execute(binary, ['--untrusted', ...(download ? [] : ['--only-cached', '--reruns=0']), '--outdir', dir, path.join(dir, 'document.tex')], {
     cwd: dir, timeout: download ? DOWNLOAD_TIMEOUT_MS : COMPILE_TIMEOUT_MS, killSignal: 'SIGKILL', maxBuffer: 1_000_000,
     env: { NODE_ENV: 'production', PATH: '/usr/bin:/bin', HOME: homedir(), XDG_CACHE_HOME: cacheParent, TECTONIC_UNTRUSTED_MODE: '1' },
   });
@@ -178,16 +178,52 @@ async function compileIsolatedWithRefill(latex: string): Promise<Uint8Array> {
   }
 }
 
-// One compiler at a time, with a small bounded queue, protects a free 512 MB host.
-const compilerGlobal = globalThis as typeof globalThis & { __resumePdfQueue?: { tail: Promise<void>; pending: number }; __compiledPdfCache?: Map<string, Uint8Array> };
+// Bounded worker pool: concurrency 1 on memory-capped 512 MB containers, up to 4 on
+// multi-core desktops/servers with ample RAM so batch PDFs compile in parallel.
+const MAX_QUEUED_COMPILES = 24;
+
+let cachedConcurrency: number | undefined;
+/** How many Tectonic compiles run concurrently on this host. */
+export function latexCompilerConcurrency(): number {
+  if (cachedConcurrency !== undefined) return cachedConcurrency;
+  const fromEnv = Number.parseInt(process.env.LATEX_COMPILER_CONCURRENCY ?? '', 10);
+  if (Number.isFinite(fromEnv) && fromEnv >= 1 && fromEnv <= 8) {
+    return (cachedConcurrency = fromEnv);
+  }
+  if (platform() === 'linux') {
+    try {
+      const limitText = readFileSync('/sys/fs/cgroup/memory.max', 'utf8').trim();
+      const limit = Number(limitText);
+      if (Number.isFinite(limit) && limit <= 1.5 * 1024 * 1024 * 1024) {
+        return (cachedConcurrency = 1);
+      }
+    } catch {
+      // Not cgroup v2 or unlimited; fall through to host RAM check.
+    }
+  }
+  if (totalmem() >= 4 * 1024 * 1024 * 1024) {
+    return (cachedConcurrency = Math.min(4, Math.max(2, Math.floor(cpus().length / 2))));
+  }
+  return (cachedConcurrency = 1);
+}
+
+type CompilerPool = { active: number; waiters: Array<() => void> };
+const compilerGlobal = globalThis as typeof globalThis & {
+  __resumePdfPool?: CompilerPool;
+  __compiledPdfCache?: Map<string, Uint8Array>;
+  __inFlightPdfBuilds?: Map<string, Promise<Uint8Array>>;
+};
+
 async function withCompilerSlot<T>(job: () => Promise<T>): Promise<T> {
-  const queue = compilerGlobal.__resumePdfQueue ??= { tail: Promise.resolve(), pending: 0 };
-  if (queue.pending >= 3) throw new LatexCompileError('PDF export is busy. Please try again shortly.', 429);
-  queue.pending++;
-  const before = queue.tail;
-  let release!: () => void;
-  queue.tail = new Promise<void>(resolve => { release = resolve; });
-  await before;
+  const pool = compilerGlobal.__resumePdfPool ??= { active: 0, waiters: [] };
+  const limit = latexCompilerConcurrency();
+  if (pool.active + pool.waiters.length >= MAX_QUEUED_COMPILES) {
+    throw new LatexCompileError('PDF export is busy. Please try again shortly.', 429);
+  }
+  if (pool.active >= limit) {
+    await new Promise<void>(resolve => pool.waiters.push(resolve));
+  }
+  pool.active++;
   try {
     if (platform() === "linux") {
       try {
@@ -199,8 +235,8 @@ async function withCompilerSlot<T>(job: () => Promise<T>): Promise<T> {
         // memory.current counts file cache too, which the kernel drops under
         // pressure; counting it would refuse builds that would fit.
         const reclaimable = Number(/^inactive_file (\d+)$/m.exec(statText)?.[1] ?? 0);
-        const limit = Number(limitText.trim()), used = Number(usedText.trim()) - reclaimable;
-        if (Number.isFinite(limit) && Number.isFinite(used) && limit - used < 256 * 1024 * 1024) {
+        const limitBytes = Number(limitText.trim()), used = Number(usedText.trim()) - reclaimable;
+        if (Number.isFinite(limitBytes) && Number.isFinite(used) && limitBytes - used < 256 * 1024 * 1024) {
           throw new LatexCompileError('PDF export needs more free server memory. Try again shortly, or download the .tex file and compile locally.', 503);
         }
       } catch (error) {
@@ -209,7 +245,11 @@ async function withCompilerSlot<T>(job: () => Promise<T>): Promise<T> {
       }
     }
     return await job();
-  } finally { queue.pending--; release(); }
+  } finally {
+    pool.active--;
+    const next = pool.waiters.shift();
+    if (next) next();
+  }
 }
 /**
  * Recently compiled documents by their source. The same résumé is compiled
@@ -217,9 +257,10 @@ async function withCompilerSlot<T>(job: () => Promise<T>): Promise<T> {
  * one-page fit), and each compile takes seconds; identical TeX gives the same
  * PDF, so it is built once. Small, so it never holds much memory.
  */
-const COMPILED_CACHE_SIZE = 32;
+const COMPILED_CACHE_SIZE = 64;
 const compiledCache = compilerGlobal.__compiledPdfCache ??= new Map<string, Uint8Array>();
-async function cachedCompile(kind: string, latex: string, compile: () => Promise<Uint8Array>): Promise<Uint8Array> {
+const inFlightCompiles = compilerGlobal.__inFlightPdfBuilds ??= new Map<string, Promise<Uint8Array>>();
+async function cachedCompile(kind: string, latex: string, compile: () => Promise<Uint8Array>, dedupeInFlight = false): Promise<Uint8Array> {
   const key = `${kind}:${createHash('sha256').update(latex).digest('hex')}`;
   const hit = compiledCache.get(key);
   if (hit) {
@@ -227,33 +268,67 @@ async function cachedCompile(kind: string, latex: string, compile: () => Promise
     compiledCache.set(key, hit); // most recently used last
     return hit.slice();
   }
-  const bytes = await compile();
-  compiledCache.set(key, bytes.slice());
-  while (compiledCache.size > COMPILED_CACHE_SIZE) compiledCache.delete(compiledCache.keys().next().value!);
-  return bytes;
+  if (dedupeInFlight) {
+    const existing = inFlightCompiles.get(key);
+    if (existing) return (await existing).slice();
+  }
+  const run = (async () => {
+    const bytes = await compile();
+    compiledCache.set(key, bytes.slice());
+    while (compiledCache.size > COMPILED_CACHE_SIZE) compiledCache.delete(compiledCache.keys().next().value!);
+    return bytes;
+  })();
+  if (dedupeInFlight) inFlightCompiles.set(key, run);
+  try {
+    return (await run).slice();
+  } finally {
+    if (dedupeInFlight) inFlightCompiles.delete(key);
+  }
 }
 
 /**
- * Accounts with a hand-written compile in progress. There is one compiler for
- * everyone, so one account sending TeX that never finishes could otherwise
- * fill the queue and block PDF export for every user; each gets one at a time.
+ * Per-account queue for hand-written TeX. Each account uses at most one worker
+ * slot at a time so one user can never starve the shared compiler pool, while
+ * batch runs (e.g. preparing 5 applications in parallel) queue cleanly instead
+ * of failing with 429.
  */
-const customCompilesInFlight = (globalThis as typeof globalThis & { __customLatexOwners?: Set<string> }).__customLatexOwners ??= new Set<string>();
+const MAX_OWNER_QUEUED_CUSTOM = 10;
+type CustomOwnerLane = { active: boolean; waiters: Array<() => void> };
+const customOwnerLanes = (globalThis as typeof globalThis & { __customOwnerLanes?: Map<string, CustomOwnerLane> }).__customOwnerLanes ??= new Map<string, CustomOwnerLane>();
 
-/** Compiles hand-written TeX in the sandbox. `owner` (the account) limits it to one compile at a time per account. */
+/** Compiles hand-written TeX in the sandbox. `owner` limits it to one active compile at a time per account (up to MAX_OWNER_QUEUED_CUSTOM queued). */
 export function compileIsolatedLatex(latex: string, owner?: string) {
   return cachedCompile('isolated', latex, async () => {
-    if (owner && customCompilesInFlight.has(owner)) {
-      throw new LatexCompileError('Your previous PDF is still building. Wait for it to finish, then try again.', 429);
+    let lane: CustomOwnerLane | undefined;
+    if (owner) {
+      lane = customOwnerLanes.get(owner);
+      if (!lane) {
+        lane = { active: false, waiters: [] };
+        customOwnerLanes.set(owner, lane);
+      }
+      if (lane.active || lane.waiters.length > 0) {
+        if (lane.waiters.length >= MAX_OWNER_QUEUED_CUSTOM - 1) {
+          throw new LatexCompileError('Your previous PDF is still building. Wait for it to finish, then try again.', 429);
+        }
+        await new Promise<void>((resolve) => lane!.waiters.push(resolve));
+      }
+      lane.active = true;
     }
-    if (owner) customCompilesInFlight.add(owner);
     try {
       return await withCompilerSlot(() => compileIsolatedWithRefill(latex));
     } finally {
-      if (owner) customCompilesInFlight.delete(owner);
+      if (owner && lane) {
+        const next = lane.waiters.shift();
+        if (next) {
+          next();
+        } else {
+          lane.active = false;
+          customOwnerLanes.delete(owner);
+        }
+      }
     }
-  });
+  }, true);
 }
 export function compileTrustedTemplateLatex(latex: string) {
-  return cachedCompile('trusted', latex, () => withCompilerSlot(() => compileTrustedTemplateLatexInner(latex)));
+  return cachedCompile('trusted', latex, () => withCompilerSlot(() => compileTrustedTemplateLatexInner(latex)), true);
 }

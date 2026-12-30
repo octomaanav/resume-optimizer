@@ -12,6 +12,12 @@ import { renderModernResumeTex } from "./modern";
 import type { ResumeRenderArgs } from "./shared";
 
 export type { ResumeRenderArgs } from "./shared";
+export {
+  hasTemplateTokens,
+  renderTokenizedTemplate,
+  resolveCustomLatex,
+  TEMPLATE_TOKENS,
+} from "./custom";
 
 export const RESUME_TEMPLATE_IDS = [
   "jake",

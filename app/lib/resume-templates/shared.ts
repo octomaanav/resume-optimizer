@@ -11,6 +11,7 @@ import {
   latexBullet,
   latexEscape,
   normalizeUrl,
+  type ResumeTexParts,
 } from "../jake-latex";
 import type { Profile } from "../profile-model";
 import { profileSkillDisplayRows } from "../profile-skills";
@@ -20,7 +21,7 @@ import {
 } from "../resume-filter";
 import { experienceSortKey, projectSortKey } from "../sort-profile";
 
-export { achievementLines, joinNonEmpty, latexBullet, latexEscape, normalizeUrl };
+export { achievementLines, joinNonEmpty, latexBullet, latexEscape, normalizeUrl, type ResumeTexParts };
 
 export type ResumeRenderArgs = {
   profile: Profile;
@@ -145,3 +146,96 @@ export const ATS_UNICODE_PREAMBLE = [
   String.raw`  \pdfgentounicode=1`,
   String.raw`\fi`,
 ];
+
+export type EntryTemplateStyle = {
+  contactSeparator: string;
+  locationFirst?: boolean;
+  maxLinks: number;
+  wrapSmallBody?: boolean;
+  skillRowEnd: string;
+  achievementJoin: string;
+};
+
+/** Renders shared body sections for entry-based templates (modern, compact, classic). */
+export function renderEntryParts(args: ResumeRenderArgs, style: EntryTemplateStyle): ResumeTexParts {
+  const r = prepareResume(args);
+
+  const contact: string[] = [];
+  if (style.locationFirst && r.location) contact.push(latexEscape(r.location));
+  if (r.phone) contact.push(latexEscape(r.phone));
+  if (r.email) contact.push(hrefTex(`mailto:${r.email}`, r.email));
+  if (!style.locationFirst && r.location) contact.push(latexEscape(r.location));
+  for (const l of r.links.slice(0, style.maxLinks)) contact.push(hrefTex(l.url, l.label));
+
+  const expLines: string[] = [];
+  for (const e of r.experience) {
+    expLines.push(
+      String.raw`\entry{${latexEscape(e.company)}}{${latexEscape(
+        joinNonEmpty([e.start, e.end]),
+      )}}{${latexEscape(e.title ?? "")}}{${latexEscape(e.location ?? "")}}`,
+    );
+    const bs = r.bulletsFor("experience", e.id, e.bullets);
+    if (bs.length) {
+      expLines.push(String.raw`\bullets`);
+      for (const b of bs) expLines.push(String.raw`  \item ${r.bullet(b)}`);
+      expLines.push(String.raw`\bulletsend`);
+    }
+  }
+
+  const projLines: string[] = [];
+  for (const pr of r.projects) {
+    const name = pr.link ? hrefTex(pr.link, pr.name || "Project") : latexEscape(pr.name || "Project");
+    projLines.push(
+      String.raw`\entry{${name}}{${latexEscape(
+        joinNonEmpty([pr.start, pr.end]),
+      )}}{${latexEscape((pr.tech ?? []).join(", "))}}{${latexEscape(pr.role ?? "")}}`,
+    );
+    const bs = r.bulletsFor("project", pr.id, pr.bullets);
+    if (bs.length) {
+      projLines.push(String.raw`\bullets`);
+      for (const b of bs) projLines.push(String.raw`  \item ${r.bullet(b)}`);
+      projLines.push(String.raw`\bulletsend`);
+    }
+  }
+
+  const eduLines: string[] = [];
+  for (const ed of r.profile.education) {
+    eduLines.push(
+      String.raw`\entry{${latexEscape(ed.school)}}{${latexEscape(
+        joinNonEmpty([ed.start, ed.end]),
+      )}}{${latexEscape(ed.degree ?? "")}}{${latexEscape(ed.location ?? "")}}`,
+    );
+    if (ed.details.length) {
+      eduLines.push(String.raw`\bullets`);
+      for (const d of ed.details) eduLines.push(String.raw`  \item ${latexEscape(d)}`);
+      eduLines.push(String.raw`\bulletsend`);
+    }
+  }
+
+  const rawSummary = r.profile.summary?.trim() ? latexEscape(r.profile.summary.trim()) : "";
+  const summary = rawSummary && style.wrapSmallBody ? String.raw`{\small ${rawSummary}}` : rawSummary;
+
+  const skills = r.skillRows
+    .map((row) => String.raw`\textbf{${latexEscape(row.label)}:} ${latexEscape(row.line)}${style.skillRowEnd}`)
+    .join("\n");
+
+  const ach = achievementLines(r.profile);
+  const achievements = ach.length
+    ? (style.wrapSmallBody ? String.raw`{\small ${ach.join(style.achievementJoin)}}` : ach.join(style.achievementJoin))
+    : "";
+
+  const experience = expLines.join("\n");
+  const projects = projLines.join("\n");
+  return {
+    name: latexEscape(r.profile.name || "Your Name"),
+    contact: contact.join(style.contactSeparator),
+    summary,
+    education: eduLines.join("\n"),
+    experience,
+    experienceItems: experience,
+    projects,
+    projectItems: projects,
+    skills,
+    achievements,
+  };
+}

@@ -1048,6 +1048,28 @@ test("Settings → AI apps: allow this site for AI apps, remove it, and copy the
   await expect(panel.locator("#mcp-applications a").nth(1)).toHaveAttribute("href", "#");
   await panel.locator("#mcp-applications").scrollIntoViewIfNeeded();
   await shot(page, "settings-applying");
+
+  // Bridge status renders cleanly when disconnected, and batch progress board shows live rows.
+  await expect(panel.locator("#mcp-bridge-status")).toHaveAttribute("data-state", "disconnected");
+  await expect(panel.locator("#mcp-bridge-line")).toContainText("Claude bridge not connected");
+  await panel.locator("#btn-toggle-view").click();
+  await session.worker.evaluate(() => (globalThis as any).chrome.storage.local.set({ // eslint-disable-line @typescript-eslint/no-explicit-any
+    mcpBatchRun: {
+      id: "batch-1",
+      startedAt: Date.now() - 4000,
+      finishedAt: Date.now(),
+      total: 2,
+      items: [
+        { index: 0, url: "https://boards.greenhouse.io/acme/jobs/1", tabId: 0, title: "Backend Engineer", company: "Acme", stage: "ready", fieldsFilled: 10, openCount: 1, resumeAttached: "Resume.pdf", resumeTailored: true, error: "" },
+        { index: 1, url: "https://jobs.lever.co/beta/2", tabId: 0, title: "Platform Engineer", company: "Beta", stage: "tailoring", fieldsFilled: 8, openCount: 0, resumeAttached: "", resumeTailored: false, error: "" },
+      ],
+    },
+  }));
+  await expectSoon(panel.locator("#batch-board")).toBeVisible();
+  await expect(panel.locator("#batch-list .batch-row")).toHaveCount(2);
+  await expect(panel.locator("#batch-summary")).toContainText("1 of 2 ready");
+  await panel.locator("#btn-batch-clear").click();
+  await expect(panel.locator("#batch-board")).toBeHidden();
   await session.context.close();
 });
 

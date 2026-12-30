@@ -98,6 +98,8 @@ export const ResumeDocSchema = z.object({
   title: z.string().trim().min(1),
   createdAt: z.number(),
   updatedAt: z.number(),
+  /** Explicitly separates uploaded PDFs from resumes created & edited inside Tailr. */
+  sourceType: z.enum(["built", "upload"]).optional(),
   /** Built-in template id (see app/lib/resume-templates). Unknown ids fall back to "jake". */
   template: z
     .enum(RESUME_TEMPLATE_IDS)
@@ -136,6 +138,14 @@ export const ResumeDocSchema = z.object({
     wording: ResumeOverridesSchema.optional(),
     /** `profileEntryKey()` of the profile `wording` was read against; read again when it changes. */
     wordingFor: z.string().max(40).optional(),
+    /**
+     * Standalone parsed profile entries extracted from this uploaded PDF (Word,
+     * Google Docs, etc.). Keeps uploaded resumes independent of any older
+     * profile or built resume, including brand-new jobs and skills.
+     */
+    extractedProfile: ProfileSchema.optional(),
+    /** True when the user edited the extracted details in the app (skip overwriting on auto-reread). */
+    editedManually: z.boolean().optional(),
   }).optional(),
   defaults: z
     .object({
@@ -291,6 +301,12 @@ export type ApplicationAnswerOptimization = z.infer<
   typeof ApplicationAnswerOptimizationSchema
 >;
 
+export function isUploadedResumeDoc(
+  doc: Pick<ResumeDoc, "sourceType" | "uploadedPdf"> | null | undefined,
+): boolean {
+  return Boolean(doc && (doc.sourceType === "upload" || (doc.uploadedPdf && doc.uploadedPdf.active !== false)));
+}
+
 export function createResumeDraft(
   title: string,
   opts?: {
@@ -305,6 +321,7 @@ export function createResumeDraft(
     title,
     createdAt: now,
     updatedAt: now,
+    sourceType: "built",
     template: "jake",
     subsetEnabled: opts?.subsetEnabled ?? false,
     latexMode: "generated",

@@ -185,25 +185,35 @@ Next.js 16 App Router application (React 19, Tailwind CSS v4) for creating and A
 
 - Four built-in LaTeX templates (`jake`, `modern`, `compact`, `classic`) live in
   `app/lib/resume-templates/`; the registry there drives the schema enum, the
-  picker and the PDF routes. `latexMode: "custom"` uses hand-written `.tex`
-  instead, seeded from `BLANK_LATEX_STARTER`.
+  picker and the PDF routes. `latexMode: "custom"` allows direct read/write LaTeX
+  editing (`BLANK_LATEX_STARTER` or tokenized templates via
+  `renderTokenizedTemplate()` in `app/lib/resume-templates/custom.ts`). Live
+  `{{...}}` placeholders (`{{NAME}}`, `{{CONTACT}}`, `{{EDUCATION}}`,
+  `{{EXPERIENCE}}`, `{{EXPERIENCE_ITEMS}}`, `{{PROJECTS}}`,
+  `{{PROJECTS_ITEMS}}`, `{{SKILLS}}`, `{{ACHIEVEMENTS}}`, `{{SUMMARY}}`,
+  expanded by `resolveCustomLatex()`, ignoring `%` comments) let users edit
+  spacing/macros while keeping profile entries, Customize overrides, and
+  tailored bullets synced automatically.
 - `manualOrder` on a resume makes `defaults.experienceIds`/`projectIds` order
   authoritative; otherwise rows sort newest-first by date.
-- A résumé can also use an uploaded PDF (`uploadedPdf` on the doc, max 2 MB,
-  `app/lib/resume-upload.ts`): Upload résumé / Upload PDF on the Resume page,
-  and the "Upload PDF" tab beside Preview/Customize/LaTeX in the editor
-  (`uploaded-resume.tsx`). While `active` (`activeUpload()`), Preview, Download
-  and `/api/extension/resume-pdf` use the file as-is; switching to "built"
-  keeps the upload but builds from the profile again. A file can't be
-  rewritten, so `WorkspaceProvider` reads each active upload once
-  (`readUploadWording()`, pdf.js via `unpdf`) and `wordingFromResumeText()` in
-  `resume-text-import.ts` stores the PDF's wording per profile entry in
-  `uploadedPdf.wording`; `resumeOverridesFor()` puts it on top of the résumé's
-  overrides, so tailoring (app, sidebar `tailoringBase()`, MCP) starts from the
-  upload's text, not older profile bullets.
+- Uploaded PDFs (`sourceType: "upload"`, `uploadedPdf` on the doc, max 2 MB,
+  `app/lib/resume-upload.ts`) are separated from built LaTeX resumes on
+  `/resume-builder` and `/resumes/[id]` (`UploadedResumeView` in
+  `uploaded-resume.tsx`, vs built resumes' Preview/Customize/LaTeX tabs). While
+  `active`, `/api/extension/resume-pdf` and extension autofill serve the PDF
+  bytes as-is. `uploadedPdfText()` reconstructs Word/Docs layout lines using
+  X/Y item positions (`unpdf`) and `readUploadWording()` populates both
+  `uploadedPdf.extractedProfile` (standalone Profile entries parsed via
+  `parseResumeTextToProfile()`) and `uploadedPdf.wording`; `mergeProfileForResume()`
+  and `chrome-extension/sidebar/resume-profile.js` (`effectiveProfileForResume()`)
+  resolve whichever primary resume is active (Word upload or built LaTeX) so
+  extension autofill, keyword scoring, and tailoring use that primary resume's
+  own entries without leaking older profile entries. `fitResumeToPageLimit()`
+  raises `maxIterations` to 24 and (when `jd` is non-empty via `allowEntryTrim`)
+  trims excess project/trailing entries instead of failing with 422.
 - Per-resume overrides (`ResumeOverrides` in `document-schemas.ts`) allow customizing text for a specific resume without editing the global profile.
 - Subset selection: resumes can include only specific experience/project entries from the profile (`subsetEnabled` + ID lists).
-- PDF compilation via `node-latex-compiler` at `/api/latex/pdf`.
+- PDF compilation via `node-latex-compiler` at `/api/latex/pdf` (`compileIsolatedLatex()` in the OS sandbox, queueing per-account builds up to `MAX_OWNER_QUEUED_CUSTOM` at 1 active per account) and `/api/extension/resume-pdf` (`compileTrustedTemplateLatex()` with `--reruns=0`, in-flight deduping, and bounded parallel worker pool `latexCompilerConcurrency()`, up to 4 on >= 4 GiB hosts unless Linux cgroup `<= 1.5 GiB`; `fitResumeToPageLimit()` uses `parallelProbe` when concurrency > 1).
 
 ### Chrome extension
 
@@ -297,10 +307,15 @@ Next.js 16 App Router application (React 19, Tailwind CSS v4) for creating and A
   `app/components/mcp-settings.tsx`. With cloud workspaces turned off for the
   deployment, data tools return an explanation instead of data.
 - Local bridge: `mcp-bridge/tailr-mcp.mjs` (MCP over stdio, a Native
-  Messaging host, and `install`/`status`). It only carries messages to
-  `chrome-extension/mcp-bridge.js`, which runs the browser tools (read page,
-  autofill, fill, attach; never submit) and sends app tools to
-  `/api/mcp/extension` with the browser workspace and the device AI keys.
+  Messaging host, `install`/`status`, and `/apply` prompt from
+  `mcp-bridge/prompts.mjs`, which is also registered on `app/api/mcp/route.ts`).
+  It only carries messages to
+  `chrome-extension/mcp-bridge.js`, which runs the browser tools (`prepare_applications`
+  batch workflow + live `mcpBatchRun` sidebar board `#batch-board`, read page,
+  autofill, fill, attach; `submit_application`) and sends app tools to
+  `/api/mcp/extension` with the cached browser workspace (`workspaceForTools()`,
+  30s TTL, invalidated on writes) and the device AI keys. `getBridgeStatus()` /
+  `#mcp-bridge-status` reports connection health and version checks in Settings → AI apps.
 - Browser tools reach only job pages (`tabAllowed()` in mcp-bridge.js: job
   board/ATS hosts, jobs/apply paths, ATS markup) plus sites the user allowed in
   the sidebar (Settings → AI apps, `mcpAllowedSites` / `mcpAnyTab` in
@@ -309,14 +324,20 @@ Next.js 16 App Router application (React 19, Tailwind CSS v4) for creating and A
   `APP_TAB_IDLE_MS`). `tailr_status` asks the extension (`app_status`) each time.
 - `npm run build` first runs `scripts/build-mcp-bridge.mjs`, which bundles the
   bridge with its SDK into `public/tailr-mcp.mjs` (generated, not committed);
-  the app serves it at `/tailr-mcp.mjs` and the sidebar shows the one-line
-  install. Install copies a downloaded bridge into `~/.tailr` and writes
-  launchers there that find another Node 20+ if the recorded one disappears.
-- End to end (local bridge): `find_jobs` (app, `app/lib/mcp/job-search.ts`:
+  the app serves it at `/tailr-mcp.mjs` and the sidebar/dashboard show the
+  one-line install. `install` copies a downloaded bridge into `~/.tailr`, writes
+  launchers there that find another Node 20+ if the recorded one disappears, and
+  auto-configures Claude Desktop, Claude Code (`claude mcp add` / `~/.claude.json`),
+  and Cursor (`~/.cursor/mcp.json`) unless `TAILR_HOME` is set or `--no-ai-apps` is passed.
+- End to end (local bridge): `find_jobs` (`boards` optional, falling back to
+  saved `jobDiscovery.sources` in `app/lib/mcp/tools.ts`, backed by `app/lib/mcp/job-search.ts`:
   public Greenhouse / Lever / Ashby board JSON, ranked by keyword match to the
-  profile) → `open_job_page` → `click_page_action` (Apply / Next; refuses
-  Submit) → `autofill_application` → `tailor_and_attach_resume` →
-  `submit_application` → `list_applications`. Buttons are found and classified
+  profile) → `prepare_applications({ urls, jobDetails })` (opens up to 10 tabs in
+  parallel, clicks Apply, autofills stored answers + profile sections, tailors
+  every résumé in parallel and attaches the PDFs, leaving only openQuestions for
+  `answer_question` + `fill_fields`), or single-page step by step (`open_job_page`
+  → `click_page_action` → `autofill_application` → `tailor_and_attach_resume` →
+  `submit_application` → `list_applications`). Buttons are found and classified
   navigate/submit by `collectActions()` / `isSubmitAction()` in content.js,
   confirmations by `pageStatus()`. `submit_application` is the only path that
   presses Submit: it needs `mcpAllowSubmit` (sidebar: Settings → Applying for
@@ -339,6 +360,13 @@ Next.js 16 App Router application (React 19, Tailwind CSS v4) for creating and A
   bottom. Below `md` it becomes a scrolling bottom bar. A brand-new visitor at
   `/` gets the marketing landing page (`app/components/landing/`) instead.
   Shared layout primitives are in `app/components/ui`.
+- Product tour: `app/components/tour/` (`ProductTour`, mounted in the shell;
+  "Tour" in the top bar or `openProductTour()` opens it). Chapters and copy
+  are `TOUR_STEPS` in `tour-steps.ts`; each has an animated mock screen in
+  `tour-scenes.tsx` (HTML/CSS, em-sized to the stage, replayed every
+  `SCENE_LOOP_MS`; resting styles are the last frame, so reduced motion shows
+  it finished). It opens once per browser (`tailr-tour-seen:v1`), never under
+  `navigator.webdriver`. Keep the copy in step with the features it describes.
 - Look: zinc neutrals with one indigo accent (`--accent` #5e6ad2) in
   `app/globals.css`; keep colour for the primary action, the current page and
   focus. Inter is the UI font. The Chrome Web Store link is

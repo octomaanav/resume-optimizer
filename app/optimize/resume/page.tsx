@@ -7,7 +7,7 @@ import { buildAiHeaders } from "../../lib/ai-client";
 import type { ResumeDoc } from "../../lib/document-schemas";
 import type { Profile } from "../../lib/profile-model";
 import { mergeProfileForResume } from "../../lib/merge-profile-for-resume";
-import { renderResumeTex } from "../../lib/resume-templates";
+import { hasTemplateTokens, renderResumeTex, resolveCustomLatex } from "../../lib/resume-templates";
 import { compileGeneratedResume } from "../../lib/resume-pdf-client";
 import { JakeResumePreview } from "../../resumes/[id]/jake-preview";
 import {
@@ -463,7 +463,7 @@ function OptimizeResumeInner() {
   const outputLatex = useMemo(() => {
     const hasPick =
       selectedExperienceIds.length > 0 || selectedProjectIds.length > 0;
-    return renderResumeTex(baseDoc?.template ?? "jake", {
+    const renderArgs = {
       profile: resumeProfile,
       experienceIds: selectedExperienceIds,
       projectIds: selectedProjectIds,
@@ -472,13 +472,16 @@ function OptimizeResumeInner() {
       experienceBulletsById,
       projectBulletsById,
       highlightMetrics: true,
-    });
+    };
+    if (baseDoc?.latexMode === "custom" && hasTemplateTokens(baseDoc.customLatex)) {
+      return resolveCustomLatex(baseDoc.customLatex, baseDoc.template ?? "jake", renderArgs);
+    }
+    return renderResumeTex(baseDoc?.template ?? "jake", renderArgs);
   }, [
     resumeProfile,
     selectedExperienceIds,
     selectedProjectIds,
-    baseDoc?.title,
-    baseDoc?.template,
+    baseDoc,
     experienceBulletsById,
     projectBulletsById,
   ]);
@@ -753,6 +756,16 @@ function OptimizeResumeInner() {
         title: baseDoc?.title ?? "resume",
         experienceBulletsById,
         projectBulletsById,
+        ...(baseDoc?.latexMode === "custom" && hasTemplateTokens(baseDoc.customLatex)
+          ? {
+              base: {
+                template: baseDoc.template ?? "jake",
+                overrides: baseDoc.overrides,
+                latexMode: baseDoc.latexMode,
+                customLatex: baseDoc.customLatex,
+              },
+            }
+          : {}),
       });
 
       const blob = new Blob([new Uint8Array(fitted.pdfBytes)], {

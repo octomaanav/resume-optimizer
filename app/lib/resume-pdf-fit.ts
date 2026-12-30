@@ -42,6 +42,14 @@ export interface FitResumeParams {
    * last one, so the page keeps the evidence the job asks for.
    */
   jd?: string;
+  /** When true (and template has density steps), compile tighter densities concurrently after a first-page overflow. */
+  parallelProbe?: boolean;
+  /**
+   * When true, after all excess bullets are trimmed, drop the weakest trailing
+   * project / oldest experience / summary so a tailored PDF still fits one page
+   * instead of failing with 422. Defaults to true when `jd` is non-empty.
+   */
+  allowEntryTrim?: boolean;
 }
 
 export interface FitResumeResult {
@@ -82,8 +90,10 @@ export async function fitResumeToPageLimit(
     highlightMetrics = false,
     compile,
     maxPages = 1,
-    maxIterations = 12,
+    maxIterations = 24,
     jd = "",
+    parallelProbe = false,
+    allowEntryTrim = Boolean(params.jd?.trim()),
   } = params;
 
   const rawExp = resumeFilteredExperience(
@@ -120,6 +130,10 @@ export async function fitResumeToPageLimit(
     ...exp.map((e, i) => ({ kind: "exp" as const, id: e.id, rank: i })),
     ...proj.map((p, i) => ({ kind: "proj" as const, id: p.id, rank: i })),
   ];
+  const activeExpIds = exp.map((e) => e.id);
+  const activeProjIds = proj.map((p) => p.id);
+  let trimSummary = false;
+  let forceSubset = subsetEnabled;
 
   // Job keywords as match patterns; empty when not tailoring.
   const jdPatterns = jd.trim()
@@ -189,18 +203,20 @@ export async function fitResumeToPageLimit(
   let lastPages = Number.POSITIVE_INFINITY;
 
   for (let attempt = 0; attempt < maxIterations; attempt++) {
-    const latex = renderResumeTex(template, {
-      profile,
-      experienceIds,
-      projectIds,
-      subsetEnabled,
+    const activeProfile = trimSummary ? { ...profile, summary: "", achievements: "" } : profile;
+    const renderAt = (d: number) => renderResumeTex(template, {
+      profile: activeProfile,
+      experienceIds: forceSubset ? activeExpIds : experienceIds,
+      projectIds: forceSubset ? activeProjIds : projectIds,
+      subsetEnabled: forceSubset,
       manualOrder,
       title,
       experienceBulletsById: workingExp,
       projectBulletsById: workingProj,
       highlightMetrics,
-      density,
+      density: d,
     });
+    const latex = renderAt(density);
 
     const pdfBytes = await compile(latex);
     const pages = await countPdfPages(pdfBytes);
@@ -214,15 +230,54 @@ export async function fitResumeToPageLimit(
     }
 
     if (attempt === maxIterations - 1) break;
-    if (density < maxDensity) {
+    if (density === 0 && maxDensity > 0 && parallelProbe) {
+      const levels = Array.from({ length: maxDensity }, (_, i) => i + 1);
+      const probes = await Promise.all(levels.map(async (d) => {
+        const tex = renderAt(d);
+        const bytes = await compile(tex);
+        return { d, tex, bytes, pages: await countPdfPages(bytes) };
+      }));
+      const winner = probes.find((p) => p.pages <= maxPages);
+      if (winner) {
+        return { latex: winner.tex, pdfBytes: winner.bytes, pages: winner.pages, bulletsDropped, fits: true, keptBullets: { experience: workingExp, projects: workingProj } };
+      }
+      const densest = probes[probes.length - 1];
+      density = maxDensity;
+      lastLatex = densest.tex;
+      lastBytes = densest.bytes;
+      lastPages = densest.pages;
+    } else if (density < maxDensity) {
       density++;
       continue;
     }
     if (!dropOneBullet()) {
+      if (allowEntryTrim) {
+        if (!trimSummary && (activeProfile.summary?.trim() || activeProfile.achievements?.trim())) {
+          trimSummary = true;
+          continue;
+        }
+        if (activeProjIds.length > 0) {
+          const dropped = activeProjIds.pop()!;
+          delete workingProj[dropped];
+          forceSubset = true;
+          continue;
+        }
+        if (activeExpIds.length > 1) {
+          const dropped = activeExpIds.pop()!;
+          delete workingExp[dropped];
+          forceSubset = true;
+          continue;
+        }
+      }
       // Nothing left to trim — return the best (smallest) attempt we have.
       break;
     }
     bulletsDropped++;
+    // When 2+ full pages over, dropping 2 bullets per step halves round-trips
+    // while keeping single-bullet precision once down to the final page overflow.
+    if (pages >= maxPages + 2 && dropOneBullet()) {
+      bulletsDropped++;
+    }
   }
 
   return {

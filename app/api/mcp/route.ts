@@ -5,6 +5,7 @@
  */
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
+import { z } from "zod";
 
 import { MCP_RATE_LIMIT } from "@/app/lib/constants";
 import { remoteSource } from "@/app/lib/mcp/data-source";
@@ -12,6 +13,7 @@ import { PUBLIC_CORS, publicOrigin } from "@/app/lib/mcp/oauth";
 import { authenticateBearer, type McpAuth } from "@/app/lib/mcp/tokens";
 import { runTool, SERVER_INSTRUCTIONS, toolAnnotations, toolsFor, type ToolContext } from "@/app/lib/mcp/tools";
 import { rateLimit } from "@/app/lib/rate-limit";
+import { APPLY_PROMPT_META, buildApplyPromptResult } from "@/mcp-bridge/prompts.mjs";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -44,7 +46,7 @@ function unauthorized(req: Request, hadToken: boolean) {
 }
 
 function buildServer(auth: McpAuth, ctx: ToolContext) {
-  const server = new McpServer({ name: "tailr", title: "TailR", version: "1.0.0" }, { instructions: SERVER_INSTRUCTIONS, capabilities: { tools: {} } });
+  const server = new McpServer({ name: "tailr", title: "TailR", version: "1.0.0" }, { instructions: SERVER_INSTRUCTIONS, capabilities: { tools: {}, prompts: {} } });
   for (const def of toolsFor(auth.scopes)) {
     server.registerTool(
       def.name,
@@ -53,6 +55,18 @@ function buildServer(auth: McpAuth, ctx: ToolContext) {
       async (args: unknown) => (await runTool(def.name, args, ctx)) as never,
     );
   }
+  server.registerPrompt(
+    APPLY_PROMPT_META.name,
+    {
+      title: APPLY_PROMPT_META.title,
+      description: APPLY_PROMPT_META.description,
+      argsSchema: {
+        query: z.string().optional().describe(APPLY_PROMPT_META.arguments[0].description),
+        count: z.string().optional().describe(APPLY_PROMPT_META.arguments[1].description),
+      },
+    },
+    async (args) => buildApplyPromptResult(args, { hasBrowserTools: false }) as never,
+  );
   return server;
 }
 

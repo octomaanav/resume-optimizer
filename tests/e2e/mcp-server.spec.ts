@@ -75,6 +75,10 @@ test("personal tokens: made only from TailR's own pages, scoped tool list", asyn
   expect(names).toEqual(expect.arrayContaining(["get_profile", "check_answer", "save_answer", "build_resume_pdf"]));
   expect(names).not.toContain("tailor_resume"); // no "ai" scope
   expect((await call("tailor_resume", { jd: "x" })).isError).toBe(true);
+  const prompts = (await rpc(token, "prompts/list")).body.result.prompts as Array<{ name: string }>;
+  expect(prompts.map((p) => p.name)).toContain("apply");
+  const applyPrompt = (await rpc(token, "prompts/get", { name: "apply", arguments: { query: "backend", count: "5" } })).body.result;
+  expect(applyPrompt.messages[0].content.text).toContain("Prepare 5 high-fit job applications");
 });
 
 test("tools that need no stored data", async () => {
