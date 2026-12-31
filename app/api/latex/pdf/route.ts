@@ -51,7 +51,7 @@ export async function POST(req: Request) {
   }
 
   try {
-    const pdfBytes = await compileIsolatedLatex(latex, userId);
+    const pdfBytes = await compileIsolatedLatex(latex, userId, req.signal);
 
     return new NextResponse(new Uint8Array(pdfBytes), {
       status: 200,
@@ -61,6 +61,9 @@ export async function POST(req: Request) {
       },
     });
   } catch (e) {
+    if (typeof e === "object" && e !== null && (e as { name?: unknown }).name === "AbortError") {
+      return new NextResponse(null, { status: 499 });
+    }
     const message = e instanceof LatexCompileError ? e.message : "Compilation error";
     return NextResponse.json({ error: message }, { status: e instanceof LatexCompileError ? e.status : 500 });
   }

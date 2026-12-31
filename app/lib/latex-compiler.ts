@@ -260,7 +260,33 @@ async function withCompilerSlot<T>(job: () => Promise<T>): Promise<T> {
 const COMPILED_CACHE_SIZE = 64;
 const compiledCache = compilerGlobal.__compiledPdfCache ??= new Map<string, Uint8Array>();
 const inFlightCompiles = compilerGlobal.__inFlightPdfBuilds ??= new Map<string, Promise<Uint8Array>>();
-async function cachedCompile(kind: string, latex: string, compile: () => Promise<Uint8Array>, dedupeInFlight = false): Promise<Uint8Array> {
+
+function abortCompileError(): Error {
+  const err = new Error('PDF compilation aborted.');
+  err.name = 'AbortError';
+  return err;
+}
+
+function raceAbort<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
+  if (!signal) return promise;
+  if (signal.aborted) return Promise.reject(abortCompileError());
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => reject(abortCompileError());
+    signal.addEventListener('abort', onAbort, { once: true });
+    promise.then(
+      (val) => { signal.removeEventListener('abort', onAbort); resolve(val); },
+      (err) => { signal.removeEventListener('abort', onAbort); reject(err); },
+    );
+  });
+}
+
+async function cachedCompile(
+  kind: string,
+  latex: string,
+  compile: () => Promise<Uint8Array>,
+  dedupeInFlight = false,
+  signal?: AbortSignal,
+): Promise<Uint8Array> {
   const key = `${kind}:${createHash('sha256').update(latex).digest('hex')}`;
   const hit = compiledCache.get(key);
   if (hit) {
@@ -268,9 +294,10 @@ async function cachedCompile(kind: string, latex: string, compile: () => Promise
     compiledCache.set(key, hit); // most recently used last
     return hit.slice();
   }
+  if (signal?.aborted) throw abortCompileError();
   if (dedupeInFlight) {
     const existing = inFlightCompiles.get(key);
-    if (existing) return (await existing).slice();
+    if (existing) return (await raceAbort(existing, signal)).slice();
   }
   const run = (async () => {
     const bytes = await compile();
@@ -280,7 +307,7 @@ async function cachedCompile(kind: string, latex: string, compile: () => Promise
   })();
   if (dedupeInFlight) inFlightCompiles.set(key, run);
   try {
-    return (await run).slice();
+    return (await raceAbort(run, signal)).slice();
   } finally {
     if (dedupeInFlight) inFlightCompiles.delete(key);
   }
@@ -297,7 +324,7 @@ type CustomOwnerLane = { active: boolean; waiters: Array<() => void> };
 const customOwnerLanes = (globalThis as typeof globalThis & { __customOwnerLanes?: Map<string, CustomOwnerLane> }).__customOwnerLanes ??= new Map<string, CustomOwnerLane>();
 
 /** Compiles hand-written TeX in the sandbox. `owner` limits it to one active compile at a time per account (up to MAX_OWNER_QUEUED_CUSTOM queued). */
-export function compileIsolatedLatex(latex: string, owner?: string) {
+export function compileIsolatedLatex(latex: string, owner?: string, signal?: AbortSignal) {
   return cachedCompile('isolated', latex, async () => {
     let lane: CustomOwnerLane | undefined;
     if (owner) {
@@ -327,8 +354,8 @@ export function compileIsolatedLatex(latex: string, owner?: string) {
         }
       }
     }
-  }, true);
+  }, true, signal);
 }
-export function compileTrustedTemplateLatex(latex: string) {
-  return cachedCompile('trusted', latex, () => withCompilerSlot(() => compileTrustedTemplateLatexInner(latex)), true);
+export function compileTrustedTemplateLatex(latex: string, signal?: AbortSignal) {
+  return cachedCompile('trusted', latex, () => withCompilerSlot(() => compileTrustedTemplateLatexInner(latex)), true, signal);
 }

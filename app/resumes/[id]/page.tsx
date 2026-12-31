@@ -40,7 +40,11 @@ import { ResumeCustomizePanel } from "./resume-customize-panel";
 import { UploadedResumeView } from "./uploaded-resume";
 
 /** Wait after the last edit before rebuilding the preview PDF. */
-const PREVIEW_DEBOUNCE_MS = 700;
+const PREVIEW_DEBOUNCE_MS = 350;
+
+function isAbortError(error: unknown): boolean {
+  return typeof error === "object" && error !== null && (error as { name?: unknown }).name === "AbortError";
+}
 
 function downloadText(filename: string, text: string) {
   const blob = new Blob([text], { type: "text/plain;charset=utf-8" });
@@ -159,7 +163,10 @@ export default function ResumeDetailPage() {
   );
   const [customLatexDraft, setCustomLatexDraft] = useState("");
   const [showResolvedTex, setShowResolvedTex] = useState(false);
+  const [latexCodeOpen, setLatexCodeOpen] = useState(false);
   const latexTextareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const lastLatexDocIdRef = useRef<string | null>(null);
+  const previewCacheRef = useRef<Map<string, { bytes: Uint8Array; bulletsDropped: number }>>(new Map());
 
   const [pdfBusy, setPdfBusy] = useState(false);
   const [pdfError, setPdfError] = useState<string | null>(null);
@@ -187,6 +194,10 @@ export default function ResumeDetailPage() {
     if (lastHydrateKey.current === key) return;
     lastHydrateKey.current = key;
     hydrateFromDoc(doc);
+    if (lastLatexDocIdRef.current !== doc.id) {
+      lastLatexDocIdRef.current = doc.id;
+      setLatexCodeOpen((doc.latexMode ?? "generated") === "custom");
+    }
   }, [doc, hydrateFromDoc]);
 
   useEffect(() => {
@@ -298,6 +309,7 @@ export default function ResumeDetailPage() {
   ]);
 
   function insertLatexToken(token: string) {
+    setLatexCodeOpen(true);
     const el = latexTextareaRef.current;
     if (!el) {
       setCustomLatexDraft((prev) => `${prev}${prev.endsWith("\n") || !prev ? "" : "\n"}${token}`);
@@ -332,11 +344,12 @@ export default function ResumeDetailPage() {
     setPdfObjectUrl(next);
   }
 
-  async function compileLatexViaApi(tex: string): Promise<Uint8Array> {
+  async function compileLatexViaApi(tex: string, signal?: AbortSignal): Promise<Uint8Array> {
     const res = await fetch("/api/latex/pdf", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ latex: tex }),
+      ...(signal ? { signal } : {}),
     });
     const ct = res.headers.get("content-type") ?? "";
     if (!res.ok) {
@@ -358,12 +371,12 @@ export default function ResumeDetailPage() {
    * hand-edited LaTeX is compiled as-is — we can't safely trim raw text the
    * user wrote themselves.
    */
-  async function buildFittedPdf(): Promise<{
+  async function buildFittedPdf(signal?: AbortSignal): Promise<{
     bytes: Uint8Array;
     bulletsDropped: number;
   }> {
     if (latexMode === "custom" && effectiveLatex.trim()) {
-      const bytes = await compileLatexViaApi(effectiveLatex);
+      const bytes = await compileLatexViaApi(effectiveLatex, signal);
       return { bytes, bulletsDropped: 0 };
     }
     const fitted = await compileGeneratedResume({
@@ -374,7 +387,7 @@ export default function ResumeDetailPage() {
       manualOrder,
       template: templateId,
       title: title.trim() || doc?.title,
-    });
+    }, signal);
     return { bytes: fitted.pdfBytes, bulletsDropped: fitted.bulletsDropped };
   }
 
@@ -436,30 +449,62 @@ export default function ResumeDetailPage() {
   // drifted from it (fonts, spacing, bold numbers, bullets the one-page fit
   // drops), so it only stands in while the first build runs or if one fails.
   const isUploaded = isUploadedResumeDoc(doc);
+  const previewCacheKey = useMemo(
+    () =>
+      !doc || isUploaded || !effectiveLatex.trim()
+        ? ""
+        : `${latexMode}:${templateId}:${title.trim() || doc.title}:${effectiveLatex}`,
+    [doc, isUploaded, latexMode, templateId, title, effectiveLatex],
+  );
+
   const buildRef = useRef(buildFittedPdf);
   useEffect(() => { buildRef.current = buildFittedPdf; });
   const [previewBusy, setPreviewBusy] = useState(false);
   const [previewError, setPreviewError] = useState<string | null>(null);
   const [previewTrimmed, setPreviewTrimmed] = useState(0);
+  const [builtPreviewKey, setBuiltPreviewKey] = useState("");
   useEffect(() => {
     if (isUploaded || view !== "preview" || !effectiveLatex.trim()) return;
-    let stale = false;
+    const controller = new AbortController();
+    const cached = previewCacheKey ? previewCacheRef.current.get(previewCacheKey) : undefined;
     const timer = setTimeout(async () => {
+      if (cached) {
+        if (controller.signal.aborted) return;
+        replacePdfUrl(URL.createObjectURL(new Blob([new Uint8Array(cached.bytes)], { type: "application/pdf" })));
+        setPreviewTrimmed(cached.bulletsDropped);
+        setPreviewError(null);
+        setBuiltPreviewKey(previewCacheKey);
+        setPreviewBusy(false);
+        return;
+      }
       setPreviewBusy(true);
+      setPreviewError(null);
       try {
-        const { bytes, bulletsDropped } = await buildRef.current();
-        if (stale) return;
+        const { bytes, bulletsDropped } = await buildRef.current(controller.signal);
+        if (controller.signal.aborted) return;
+        if (previewCacheKey) {
+          const cache = previewCacheRef.current;
+          cache.delete(previewCacheKey);
+          cache.set(previewCacheKey, { bytes, bulletsDropped });
+          if (cache.size > 16) cache.delete(cache.keys().next().value!);
+        }
         replacePdfUrl(URL.createObjectURL(new Blob([new Uint8Array(bytes)], { type: "application/pdf" })));
         setPreviewTrimmed(bulletsDropped);
         setPreviewError(null);
+        setBuiltPreviewKey(previewCacheKey);
       } catch (e) {
-        if (!stale) setPreviewError(e instanceof Error ? e.message : "Could not build the PDF preview.");
+        if (!controller.signal.aborted && !isAbortError(e)) {
+          setPreviewError(e instanceof Error ? e.message : "Could not build the PDF preview.");
+        }
       } finally {
-        if (!stale) setPreviewBusy(false);
+        if (!controller.signal.aborted) setPreviewBusy(false);
       }
-    }, PREVIEW_DEBOUNCE_MS);
-    return () => { stale = true; clearTimeout(timer); };
-  }, [isUploaded, view, effectiveLatex]);
+    }, cached ? 0 : PREVIEW_DEBOUNCE_MS);
+    return () => {
+      controller.abort();
+      clearTimeout(timer);
+    };
+  }, [isUploaded, view, effectiveLatex, previewCacheKey]);
 
   function selectAllProfileEntries() {
     setSelExp(profile.experience.map((e) => e.id));
@@ -855,7 +900,7 @@ export default function ResumeDetailPage() {
               <div className="flex flex-wrap items-baseline justify-between gap-2">
                 <div className="text-sm font-semibold">Preview</div>
                 <div className="text-xs text-muted" aria-live="polite">
-                  {previewBusy ? "Updating PDF…" : previewTrimmed > 0
+                  {previewBusy || (Boolean(previewCacheKey) && builtPreviewKey !== previewCacheKey && !previewError) ? "Updating PDF…" : previewTrimmed > 0
                     ? `${previewTrimmed} bullet${previewTrimmed === 1 ? "" : "s"} left out to fit one page`
                     : pdfObjectUrl ? "Exactly what Download PDF gives you" : ""}
                 </div>
@@ -940,6 +985,7 @@ export default function ResumeDetailPage() {
                   type="button"
                   onClick={() => {
                     setLatexMode("custom");
+                    setLatexCodeOpen(true);
                     if (!customLatexDraft.trim()) {
                       setCustomLatexDraft(generatedLatex);
                     }
@@ -1010,6 +1056,7 @@ export default function ResumeDetailPage() {
                       onClick={() => {
                         setCustomLatexDraft(renderTokenizedTemplate(templateId, displayProfile));
                         setLatexMode("custom");
+                        setLatexCodeOpen(true);
                       }}
                       className="rounded-lg border border-border px-2.5 py-1 text-xs font-medium transition-colors hover:bg-surface-sunken"
                     >
@@ -1022,18 +1069,22 @@ export default function ResumeDetailPage() {
                   <div className="flex flex-wrap gap-2">
                     <button
                       type="button"
-                      onClick={() =>
+                      onClick={() => {
+                        setLatexCodeOpen(true);
                         setCustomLatexDraft(
                           renderTokenizedTemplate(templateId, displayProfile),
-                        )
-                      }
+                        );
+                      }}
                       className="rounded-lg border border-border px-2 py-1 text-xs transition-colors hover:bg-surface-sunken"
                     >
                       Start from {RESUME_TEMPLATES.find((t) => t.id === templateId)?.label ?? "template"} (live profile)
                     </button>
                     <button
                       type="button"
-                      onClick={() => setCustomLatexDraft(generatedLatex)}
+                      onClick={() => {
+                        setLatexCodeOpen(true);
+                        setCustomLatexDraft(generatedLatex);
+                      }}
                       className="rounded-lg border border-border px-2 py-1 text-xs transition-colors hover:bg-surface-sunken"
                     >
                       Start from {RESUME_TEMPLATES.find((t) => t.id === templateId)?.label ?? "template"}
@@ -1050,6 +1101,7 @@ export default function ResumeDetailPage() {
                         ) {
                           return;
                         }
+                        setLatexCodeOpen(true);
                         setCustomLatexDraft(BLANK_LATEX_STARTER);
                       }}
                       className="rounded-lg border border-border px-2 py-1 text-xs transition-colors hover:bg-surface-sunken"
@@ -1083,6 +1135,7 @@ export default function ResumeDetailPage() {
                           updatedAt: Date.now(),
                         });
                         setLatexMode("generated");
+                        setLatexCodeOpen(false);
                       }}
                       className="rounded-lg border border-border px-2 py-1 text-xs"
                     >
@@ -1120,19 +1173,56 @@ export default function ResumeDetailPage() {
                 </p>
               ) : null}
 
-              <textarea
-                ref={latexTextareaRef}
-                value={latexMode === "custom" ? customLatexDraft : generatedLatex}
-                onChange={(e) => {
-                  if (latexMode === "generated") {
-                    setLatexMode("custom");
-                  }
-                  setCustomLatexDraft(e.target.value);
-                }}
-                spellCheck={false}
-                rows={22}
-                className="min-h-[280px] w-full rounded-lg border border-border bg-surface px-3 py-2 font-mono text-xs outline-none focus:border-accent"
-              />
+              <div className="overflow-hidden rounded-lg border border-border bg-surface-raised">
+                <button
+                  type="button"
+                  aria-expanded={latexCodeOpen}
+                  aria-controls="resume-latex-code-panel"
+                  onClick={() => setLatexCodeOpen((v) => !v)}
+                  className="flex w-full items-center justify-between gap-2 px-3 py-2.5 text-left text-xs transition-colors hover:bg-surface-sunken"
+                >
+                  <span className="flex items-center gap-2 font-medium text-foreground">
+                    <span
+                      aria-hidden="true"
+                      className={cx(
+                        "inline-block text-[11px] text-muted transition-transform",
+                        latexCodeOpen && "rotate-90",
+                      )}
+                    >
+                      ▸
+                    </span>
+                    <span>LaTeX code</span>
+                    <span className="font-normal text-muted">
+                      ({(latexMode === "custom" ? customLatexDraft : generatedLatex).split("\n").length} lines ·{" "}
+                      {latexMode === "custom" ? "custom" : "template"})
+                    </span>
+                  </span>
+                  <span className="text-[11px] font-medium text-muted">
+                    {latexCodeOpen ? "Collapse" : "Expand"}
+                  </span>
+                </button>
+                {latexCodeOpen ? (
+                  <div
+                    id="resume-latex-code-panel"
+                    className="border-t border-border bg-surface p-2"
+                  >
+                    <textarea
+                      ref={latexTextareaRef}
+                      aria-label="LaTeX code"
+                      value={latexMode === "custom" ? customLatexDraft : generatedLatex}
+                      onChange={(e) => {
+                        if (latexMode === "generated") {
+                          setLatexMode("custom");
+                        }
+                        setCustomLatexDraft(e.target.value);
+                      }}
+                      spellCheck={false}
+                      rows={22}
+                      className="min-h-[280px] w-full rounded-md border border-border bg-surface px-3 py-2 font-mono text-xs outline-none focus:border-accent"
+                    />
+                  </div>
+                ) : null}
+              </div>
 
               {customHasTokens ? (
                 <details className="rounded-lg border border-border p-3 text-xs">

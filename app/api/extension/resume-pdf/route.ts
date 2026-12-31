@@ -15,5 +15,5 @@ export async function POST(req: Request) {
   } catch {
     return NextResponse.json({ error: "Invalid JSON body" }, { status: 400 });
   }
-  return resumePdfResponse(json, userId);
+  return resumePdfResponse(json, userId, req.signal);
 }

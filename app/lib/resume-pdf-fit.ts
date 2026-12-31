@@ -44,6 +44,8 @@ export interface FitResumeParams {
   jd?: string;
   /** When true (and template has density steps), compile tighter densities concurrently after a first-page overflow. */
   parallelProbe?: boolean;
+  /** Optional abort signal to cancel pending compile steps when superseded. */
+  signal?: AbortSignal;
   /**
    * When true, after all excess bullets are trimmed, drop the weakest trailing
    * project / oldest experience / summary so a tailored PDF still fits one page
@@ -93,6 +95,7 @@ export async function fitResumeToPageLimit(
     maxIterations = 24,
     jd = "",
     parallelProbe = false,
+    signal,
     allowEntryTrim = Boolean(params.jd?.trim()),
   } = params;
 
@@ -134,9 +137,6 @@ export async function fitResumeToPageLimit(
   ];
   const activeExpIds = exp.map((e) => e.id);
   const activeProjIds = proj.map((p) => p.id);
-  let trimSummary = false;
-  let trimmedEntries = false;
-  let forceSubset = subsetEnabled;
 
   // Job keywords as match patterns; empty when not tailoring.
   const jdPatterns = jd.trim()
@@ -195,154 +195,237 @@ export async function fitResumeToPageLimit(
     return true;
   }
 
-  // Before cutting bullets, try slightly smaller bullet text (Jake only): a
-  // page that's a few lines over keeps every bullet.
-  const maxDensity = template === "jake" ? JAKE_ITEM_FONTS.length - 1 : 0;
-  let density = 0;
+  const cloneBulletsRecord = (src: Record<string, string[]>) =>
+    Object.fromEntries(Object.entries(src).map(([k, v]) => [k, [...v]]));
 
-  let bulletsDropped = 0;
-  let lastLatex = "";
-  let lastBytes: Uint8Array = new Uint8Array();
-  let lastPages = Number.POSITIVE_INFINITY;
-  // Tightest compilation with zero dropped bullets, used as the multi-page
-  // fallback if one page still overflows after trimming.
-  let bestFull: { latex: string; pdfBytes: Uint8Array; pages: number } | null = null;
-
-  for (let attempt = 0; attempt < maxIterations; attempt++) {
-    const activeProfile = trimSummary ? { ...profile, summary: "", achievements: "" } : profile;
-    const renderAt = (d: number) => renderResumeTex(template, {
-      profile: activeProfile,
-      experienceIds: forceSubset ? activeExpIds : experienceIds,
-      projectIds: forceSubset ? activeProjIds : projectIds,
-      subsetEnabled: forceSubset,
-      manualOrder,
-      title,
-      experienceBulletsById: workingExp,
-      projectBulletsById: workingProj,
-      highlightMetrics,
-      density: d,
-    });
-    const latex = renderAt(density);
-
-    const pdfBytes = await compile(latex);
-    const pages = await countPdfPages(pdfBytes);
-
-    lastLatex = latex;
-    lastBytes = pdfBytes;
-    lastPages = pages;
-    if (bulletsDropped === 0 && !trimmedEntries && !trimSummary) {
-      bestFull = { latex, pdfBytes, pages };
-    }
-
-    if (pages <= maxPages) {
-      return { latex, pdfBytes, pages, bulletsDropped, fits: true, keptBullets: { experience: workingExp, projects: workingProj } };
-    }
-
-    if (attempt === maxIterations - 1) break;
-    if (density === 0 && maxDensity > 0 && parallelProbe) {
-      const levels = Array.from({ length: maxDensity }, (_, i) => i + 1);
-      const probes = await Promise.all(levels.map(async (d) => {
-        const tex = renderAt(d);
-        const bytes = await compile(tex);
-        return { d, tex, bytes, pages: await countPdfPages(bytes) };
-      }));
-      const winner = probes.find((p) => p.pages <= maxPages);
-      if (winner) {
-        return { latex: winner.tex, pdfBytes: winner.bytes, pages: winner.pages, bulletsDropped, fits: true, keptBullets: { experience: workingExp, projects: workingProj } };
-      }
-      const densest = probes[probes.length - 1];
-      density = maxDensity;
-      lastLatex = densest.tex;
-      lastBytes = densest.bytes;
-      lastPages = densest.pages;
-      if (bulletsDropped === 0 && !trimmedEntries && !trimSummary) {
-        bestFull = { latex: densest.tex, pdfBytes: densest.bytes, pages: densest.pages };
-      }
-    } else if (density < maxDensity) {
-      density++;
-      continue;
-    }
-    if (bulletsDropped === 0 && !trimmedEntries && !trimSummary && bestFull) {
-      // Probe the leanest possible layout once; if even that still overflows,
-      // skip per-bullet recompiles and keep the full multi-page resume intact.
-      const probeTex = allowEntryTrim
-        ? renderResumeTex(template, {
-            profile: { ...profile, summary: "", achievements: "" },
-            experienceIds: activeExpIds.slice(0, 1),
-            projectIds: [],
-            subsetEnabled: true,
-            manualOrder,
-            title,
-            experienceBulletsById: Object.fromEntries(activeExpIds.slice(0, 1).map((id) => [id, []])),
-            projectBulletsById: {},
-            highlightMetrics,
-            density: maxDensity,
-          })
-        : renderResumeTex(template, {
-            profile,
-            experienceIds,
-            projectIds,
-            subsetEnabled,
-            manualOrder,
-            title,
-            experienceBulletsById: Object.fromEntries(Object.keys(workingExp).map((id) => [id, []])),
-            projectBulletsById: Object.fromEntries(Object.keys(workingProj).map((id) => [id, []])),
-            highlightMetrics,
-            density: maxDensity,
-          });
-      if ((await countPdfPages(await compile(probeTex))) > maxPages) {
-        break;
-      }
-    }
-    if (!dropOneBullet()) {
-      if (allowEntryTrim) {
-        if (!trimSummary && (activeProfile.summary?.trim() || activeProfile.achievements?.trim())) {
-          trimSummary = true;
-          continue;
-        }
-        if (activeProjIds.length > 0) {
-          const dropped = activeProjIds.pop()!;
-          delete workingProj[dropped];
-          forceSubset = true;
-          trimmedEntries = true;
-          continue;
-        }
-        if (activeExpIds.length > 1) {
-          const dropped = activeExpIds.pop()!;
-          delete workingExp[dropped];
-          forceSubset = true;
-          trimmedEntries = true;
-          continue;
-        }
-      }
-      // Nothing left to trim — return the best (smallest) attempt we have.
-      break;
-    }
-    bulletsDropped++;
-    // When 2+ full pages over, dropping 2 bullets per step halves round-trips
-    // while keeping single-bullet precision once down to the final page overflow.
-    if (pages >= maxPages + 2 && dropOneBullet()) {
-      bulletsDropped++;
-    }
+  function createAbortError(): Error {
+    const err = new Error("PDF fitting aborted.");
+    err.name = "AbortError";
+    return err;
   }
 
-  if (bestFull && lastPages > maxPages) {
+  function buildVariant(
+    expMap: Record<string, string[]>,
+    projMap: Record<string, string[]>,
+    densityLevel: number,
+    options?: {
+      expIds?: string[];
+      projIds?: string[];
+      subset?: boolean;
+      stripSummary?: boolean;
+    },
+  ) {
+    const stripSummary = options?.stripSummary ?? false;
+    return renderResumeTex(template, {
+      profile: stripSummary ? { ...profile, summary: "", achievements: "" } : profile,
+      experienceIds: options?.expIds ?? experienceIds,
+      projectIds: options?.projIds ?? projectIds,
+      subsetEnabled: options?.subset ?? subsetEnabled,
+      manualOrder,
+      title,
+      experienceBulletsById: expMap,
+      projectBulletsById: projMap,
+      highlightMetrics,
+      density: densityLevel,
+    });
+  }
+
+  let compiles = 0;
+  async function measureVariant(latex: string) {
+    if (signal?.aborted) throw createAbortError();
+    compiles++;
+    const pdfBytes = await compile(latex);
+    if (signal?.aborted) throw createAbortError();
+    return { latex, pdfBytes, pages: await countPdfPages(pdfBytes) };
+  }
+
+  function fallbackResult(best: { latex: string; pdfBytes: Uint8Array; pages: number }): FitResumeResult {
     return {
-      latex: bestFull.latex,
-      pdfBytes: bestFull.pdfBytes,
-      pages: bestFull.pages,
+      latex: best.latex,
+      pdfBytes: best.pdfBytes,
+      pages: best.pages,
       bulletsDropped: 0,
       fits: false,
       keptBullets: { experience: initialExp, projects: initialProj },
     };
   }
 
-  return {
-    latex: lastLatex,
-    pdfBytes: lastBytes,
-    pages: lastPages,
-    bulletsDropped,
-    fits: lastPages <= maxPages,
-    keptBullets: { experience: workingExp, projects: workingProj },
-  };
+  // Before cutting bullets, try slightly smaller bullet text (Jake only): a
+  // page that's a few lines over keeps every bullet.
+  const maxDensity = template === "jake" ? JAKE_ITEM_FONTS.length - 1 : 0;
+
+  const first = await measureVariant(buildVariant(workingExp, workingProj, 0));
+  if (first.pages <= maxPages) {
+    return {
+      latex: first.latex,
+      pdfBytes: first.pdfBytes,
+      pages: first.pages,
+      bulletsDropped: 0,
+      fits: true,
+      keptBullets: { experience: cloneBulletsRecord(workingExp), projects: cloneBulletsRecord(workingProj) },
+    };
+  }
+  let bestFull = first;
+  if (compiles >= maxIterations) return fallbackResult(bestFull);
+
+  if (maxDensity > 0) {
+    if (parallelProbe) {
+      if (signal?.aborted) throw createAbortError();
+      const levels = Array.from({ length: maxDensity }, (_, i) => i + 1);
+      compiles += 1;
+      const probes = await Promise.all(levels.map(async (d) => {
+        const tex = buildVariant(workingExp, workingProj, d);
+        const bytes = await compile(tex);
+        return { d, latex: tex, pdfBytes: bytes, pages: await countPdfPages(bytes) };
+      }));
+      if (signal?.aborted) throw createAbortError();
+      const winner = probes.find((p) => p.pages <= maxPages);
+      if (winner) {
+        return {
+          latex: winner.latex,
+          pdfBytes: winner.pdfBytes,
+          pages: winner.pages,
+          bulletsDropped: 0,
+          fits: true,
+          keptBullets: { experience: cloneBulletsRecord(workingExp), projects: cloneBulletsRecord(workingProj) },
+        };
+      }
+      bestFull = probes[probes.length - 1]!;
+    } else {
+      // Probe the tightest spacing first: if it still overflows, skip intermediate densities.
+      const dense = await measureVariant(buildVariant(workingExp, workingProj, maxDensity));
+      if (dense.pages <= maxPages) {
+        let winner = dense;
+        let lo = 1;
+        let hi = maxDensity - 1;
+        while (lo <= hi && compiles < maxIterations) {
+          const mid = Math.floor((lo + hi) / 2);
+          const probe = await measureVariant(buildVariant(workingExp, workingProj, mid));
+          if (probe.pages <= maxPages) {
+            winner = probe;
+            hi = mid - 1;
+          } else {
+            lo = mid + 1;
+          }
+        }
+        return {
+          latex: winner.latex,
+          pdfBytes: winner.pdfBytes,
+          pages: winner.pages,
+          bulletsDropped: 0,
+          fits: true,
+          keptBullets: { experience: cloneBulletsRecord(workingExp), projects: cloneBulletsRecord(workingProj) },
+        };
+      }
+      bestFull = dense;
+    }
+  }
+
+  if (compiles >= maxIterations) return fallbackResult(bestFull);
+
+  // Precompute the deterministic bullet-drop sequence in memory so we can
+  // binary-search the minimum dropped count in O(log N) Tectonic runs.
+  const snapshots: Array<{ exp: Record<string, string[]>; proj: Record<string, string[]> }> = [];
+  while (dropOneBullet()) {
+    snapshots.push({ exp: cloneBulletsRecord(workingExp), proj: cloneBulletsRecord(workingProj) });
+  }
+
+  async function findMinimumDroppedBullets(
+    initialWinner: { k: number; latex: string; pdfBytes: Uint8Array; pages: number },
+  ): Promise<FitResumeResult> {
+    let winner = initialWinner;
+    let lo = 1;
+    let hi = snapshots.length - 1;
+    while (lo <= hi && compiles < maxIterations) {
+      const mid = Math.floor((lo + hi) / 2);
+      const snap = snapshots[mid - 1]!;
+      const probe = await measureVariant(buildVariant(snap.exp, snap.proj, maxDensity));
+      if (probe.pages <= maxPages) {
+        winner = { k: mid, ...probe };
+        hi = mid - 1;
+      } else {
+        lo = mid + 1;
+      }
+    }
+    const chosen = snapshots[winner.k - 1]!;
+    return {
+      latex: winner.latex,
+      pdfBytes: winner.pdfBytes,
+      pages: winner.pages,
+      bulletsDropped: winner.k,
+      fits: true,
+      keptBullets: { experience: chosen.exp, projects: chosen.proj },
+    };
+  }
+
+  if (!allowEntryTrim) {
+    if (snapshots.length === 0) return fallbackResult(bestFull);
+    const lastSnap = snapshots[snapshots.length - 1]!;
+    const probeZero = await measureVariant(buildVariant(lastSnap.exp, lastSnap.proj, maxDensity));
+    if (probeZero.pages > maxPages) return fallbackResult(bestFull);
+    return findMinimumDroppedBullets({ k: snapshots.length, ...probeZero });
+  }
+
+  // Tailored resumes may also drop summary/trailing entries: verify the leanest
+  // skeleton fits before running bullet or entry trimming.
+  const floorTex = renderResumeTex(template, {
+    profile: { ...profile, summary: "", achievements: "" },
+    experienceIds: activeExpIds.slice(0, 1),
+    projectIds: [],
+    subsetEnabled: true,
+    manualOrder,
+    title,
+    experienceBulletsById: Object.fromEntries(activeExpIds.slice(0, 1).map((id) => [id, []])),
+    projectBulletsById: {},
+    highlightMetrics,
+    density: maxDensity,
+  });
+  const floorRes = await measureVariant(floorTex);
+  if (floorRes.pages > maxPages) return fallbackResult(bestFull);
+
+  if (snapshots.length > 0 && compiles < maxIterations) {
+    const lastSnap = snapshots[snapshots.length - 1]!;
+    const probeZero = await measureVariant(buildVariant(lastSnap.exp, lastSnap.proj, maxDensity));
+    if (probeZero.pages <= maxPages) {
+      return findMinimumDroppedBullets({ k: snapshots.length, ...probeZero });
+    }
+  }
+
+  let trimSummary = false;
+  let forceSubset = subsetEnabled;
+  const expIds = [...activeExpIds];
+  const projIds = [...activeProjIds];
+  while (compiles < maxIterations) {
+    if (!trimSummary && (profile.summary?.trim() || profile.achievements?.trim())) {
+      trimSummary = true;
+    } else if (projIds.length > 0) {
+      const dropped = projIds.pop()!;
+      delete workingProj[dropped];
+      forceSubset = true;
+    } else if (expIds.length > 1) {
+      const dropped = expIds.pop()!;
+      delete workingExp[dropped];
+      forceSubset = true;
+    } else {
+      break;
+    }
+    const probe = await measureVariant(buildVariant(workingExp, workingProj, maxDensity, {
+      expIds: forceSubset ? expIds : experienceIds,
+      projIds: forceSubset ? projIds : projectIds,
+      subset: forceSubset,
+      stripSummary: trimSummary,
+    }));
+    if (probe.pages <= maxPages) {
+      return {
+        latex: probe.latex,
+        pdfBytes: probe.pdfBytes,
+        pages: probe.pages,
+        bulletsDropped: snapshots.length,
+        fits: true,
+        keptBullets: { experience: cloneBulletsRecord(workingExp), projects: cloneBulletsRecord(workingProj) },
+      };
+    }
+  }
+
+  return fallbackResult(bestFull);
 }

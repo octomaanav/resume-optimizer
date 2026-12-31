@@ -51,7 +51,7 @@ export function resumeFilename(profile: Pick<Profile, "name">) {
  * /api/extension/resume-pdf and the MCP tools.
  */
 /** `owner` is the signed-in account; it limits hand-written LaTeX to one compile at a time per account. */
-export async function resumePdfResponse(json: unknown, owner?: string): Promise<NextResponse> {
+export async function resumePdfResponse(json: unknown, owner?: string, signal?: AbortSignal): Promise<NextResponse> {
   const parsed = ResumePdfBodySchema.safeParse(json);
   if (!parsed.success) {
     return NextResponse.json(
@@ -102,7 +102,7 @@ export async function resumePdfResponse(json: unknown, owner?: string): Promise<
         projectBulletsById,
         highlightMetrics: true,
       });
-      const bytes = await compileIsolatedLatex(tex, owner);
+      const bytes = await compileIsolatedLatex(tex, owner, signal);
       return new NextResponse(new Uint8Array(bytes), {
         status: 200,
         headers: { "Content-Type": "application/pdf", "Content-Disposition": `attachment; filename="${filename}"`, "X-Resume-Filename": filename },
@@ -120,7 +120,7 @@ export async function resumePdfResponse(json: unknown, owner?: string): Promise<
         projectBulletsById,
         highlightMetrics: true,
       });
-      const bytes = await compileIsolatedLatex(tex, owner);
+      const bytes = await compileIsolatedLatex(tex, owner, signal);
       return new NextResponse(new Uint8Array(bytes), {
         status: 200,
         headers: { "Content-Type": "application/pdf", "Content-Disposition": `attachment; filename="${filename}"`, "X-Resume-Filename": filename },
@@ -137,10 +137,11 @@ export async function resumePdfResponse(json: unknown, owner?: string): Promise<
       experienceBulletsById,
       projectBulletsById,
       highlightMetrics: true,
-      compile: compileTrustedTemplateLatex,
+      compile: (tex) => compileTrustedTemplateLatex(tex, signal),
       maxPages: 1,
       jd,
       parallelProbe: latexCompilerConcurrency() > 1,
+      signal,
     });
 
     return new NextResponse(new Uint8Array(fitted.pdfBytes), {
@@ -156,6 +157,9 @@ export async function resumePdfResponse(json: unknown, owner?: string): Promise<
       },
     });
   } catch (e) {
+    if (typeof e === "object" && e !== null && (e as { name?: unknown }).name === "AbortError") {
+      return new NextResponse(null, { status: 499 });
+    }
     if (e instanceof LatexCompileError) {
       return NextResponse.json(
         { error: e.message },

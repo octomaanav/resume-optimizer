@@ -102,13 +102,20 @@ test("03 customize changes only this resume and its TeX", async ({ page }) => {
   await expect.poll(async () => (await workspace()).resumes[0].overrides?.profileHeader?.name).toBe("Resume Specific Name");
   expect((await (await api.get("/api/database/profiles/me")).json()).profile.name).toBe(profile.name);
   await page.getByRole("button", { name: "LaTeX", exact: true }).click();
+  await expect(page.getByRole("button", { name: /LaTeX code/i })).toHaveAttribute("aria-expanded", "false");
+  await expect(page.locator("textarea")).toHaveCount(0);
+  await page.getByRole("button", { name: /LaTeX code/i }).click();
+  await expect(page.getByRole("button", { name: /LaTeX code/i })).toHaveAttribute("aria-expanded", "true");
   await expect(page.locator("textarea")).toHaveValue(/Boston, MA/);
   await expect(page.locator("textarea")).not.toHaveValue(/Company 1/);
+  await page.getByRole("button", { name: /LaTeX code/i }).click();
+  await expect(page.locator("textarea")).toHaveCount(0);
 });
 test("04 custom LaTeX compiles and restores generated mode", async ({ page }) => {
   await page.goto(`/resumes/${resumeId}`);
   await page.getByRole("button", { name: "LaTeX", exact: true }).click();
   await page.getByRole("button", { name: "Custom document", exact: true }).click();
+  await expect(page.getByRole("button", { name: /LaTeX code/i })).toHaveAttribute("aria-expanded", "true");
   const tex = String.raw`\documentclass{article}\begin{document}Audit custom document\end{document}`;
   await page.locator("textarea").fill(tex);
   await page.getByRole("button", { name: "Save custom LaTeX", exact: true }).click();
@@ -116,6 +123,8 @@ test("04 custom LaTeX compiles and restores generated mode", async ({ page }) =>
   await page.reload();
   await page.getByRole("button", { name: "LaTeX", exact: true }).click();
   await expect(page.locator("textarea")).toHaveValue(tex);
+  await page.getByRole("button", { name: /LaTeX code/i }).click();
+  await expect(page.locator("textarea")).toHaveCount(0);
   await page.getByRole("button", { name: "Compile preview (PDF)", exact: true }).click();
   await expect(page.getByTitle("LaTeX PDF preview")).toBeVisible({ timeout: 120_000 });
   await page.getByRole("button", { name: "Use generated again", exact: true }).click();
@@ -255,6 +264,7 @@ test("16 strict empty selection and date order survive profile reordering", asyn
   await page.getByRole("button", { name: "Save profile selection", exact: true }).click();
   await expect.poll(async () => (await workspace()).resumes[0].defaults.experienceIds.length).toBe(2);
   await page.getByRole("button", { name: "LaTeX", exact: true }).click();
+  await page.getByRole("button", { name: /LaTeX code/i }).click();
   const tex = await page.locator("textarea").inputValue();
   expect(tex.indexOf("Company 17")).toBeLessThan(tex.indexOf("Company 2"));
   await page.getByRole("button", { name: "Clear all", exact: true }).click();
@@ -263,6 +273,7 @@ test("16 strict empty selection and date order survive profile reordering", asyn
   await expect(page.locator("textarea")).not.toHaveValue(/Company \d|Project \d/);
   await page.reload();
   await page.getByRole("button", { name: "LaTeX", exact: true }).click();
+  await page.getByRole("button", { name: /LaTeX code/i }).click();
   await expect(page.locator("textarea")).not.toHaveValue(/Company \d|Project \d/);
 });
 test("17 another tab's changes refresh when this tab becomes visible", async ({ page, context }) => {

@@ -1,4 +1,5 @@
 import { test, expect } from "@playwright/test";
+import { PDFDocument } from "pdf-lib";
 import { compile } from "node-latex-compiler";
 import { fitResumeToPageLimit } from "../../app/lib/resume-pdf-fit";
 import { renderJakeResumeTex } from "../../app/lib/jake-latex";
@@ -64,6 +65,63 @@ test("resumes that exceed one page preserve all bullets cleanly across multiple 
   expect(result.keptBullets.experience.e1).toHaveLength(3);
   expect(result.keptBullets.experience.e2).toHaveLength(3);
   expect(result.keptBullets.projects.p1).toHaveLength(3);
+});
+
+async function makeBlankPdf(pages: number): Promise<Uint8Array> {
+  const doc = await PDFDocument.create();
+  for (let i = 0; i < pages; i++) doc.addPage();
+  return new Uint8Array(await doc.save());
+}
+
+test("binary searches bullet drops in O(log N) compiles and aborts cleanly on signal", async () => {
+  const onePage = await makeBlankPdf(1);
+  const twoPages = await makeBlankPdf(2);
+
+  // 4 experiences * 3 bullets + 2 projects * 3 bullets = 18 bullets.
+  // Require keeping at most 8 bullets (so exact minimum dropped = 10).
+  let compileCount = 0;
+  const mockCompile = async (tex: string) => {
+    compileCount++;
+    const renderedBullets = (tex.match(/\\resumeItem\{/g) ?? []).length;
+    return renderedBullets <= 8 ? onePage : twoPages;
+  };
+
+  const result = await fitResumeToPageLimit({
+    profile,
+    experienceIds: ["e1", "e2", "e3", "e4"],
+    projectIds: ["p1", "p2"],
+    subsetEnabled: true,
+    template: "jake",
+    compile: mockCompile,
+    maxPages: 1,
+    parallelProbe: false,
+  });
+
+  expect(result.fits).toBe(true);
+  expect(result.pages).toBe(1);
+  expect(result.bulletsDropped).toBe(10);
+  // 1 (density 0) + 1 (maxDensity jump) + 1 (0-bullet probe) + ceil(log2(17)) (<= 5) = <= 8 compiles.
+  expect(compileCount).toBeLessThanOrEqual(8);
+
+  const ac = new AbortController();
+  let abortedCompileCount = 0;
+  await expect(
+    fitResumeToPageLimit({
+      profile,
+      experienceIds: ["e1", "e2", "e3", "e4"],
+      projectIds: ["p1", "p2"],
+      subsetEnabled: true,
+      template: "jake",
+      signal: ac.signal,
+      compile: async () => {
+        abortedCompileCount++;
+        ac.abort();
+        return twoPages;
+      },
+      maxPages: 1,
+    }),
+  ).rejects.toMatchObject({ name: "AbortError" });
+  expect(abortedCompileCount).toBe(1);
 });
 
 test("the city stays in the header only while the contact line fits on one line", () => {

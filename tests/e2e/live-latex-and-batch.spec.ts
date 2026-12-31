@@ -128,13 +128,52 @@ test.describe("LaTeX editor read+write, parallel PDFs, and live placeholders aga
     }
   });
 
+  test("Pick from profile debounces rapid toggles and reuses cached PDFs on toggle back", async ({ page, context }) => {
+    test.setTimeout(120_000);
+    await context.addCookies(cookies);
+
+    let pdfRequests = 0;
+    page.on("request", (req) => {
+      if (req.url().includes("/api/extension/resume-pdf")) pdfRequests++;
+    });
+
+    await page.goto(`/resumes/${resumeId}`);
+    await expect(page.getByTitle("Resume PDF preview")).toBeVisible({ timeout: 60_000 });
+    await expect(page.getByText("Updating PDF…")).toHaveCount(0, { timeout: 60_000 });
+
+    await page.getByLabel("Pick from profile (strict selection)").check();
+    await expect(page.getByText("Updating PDF…")).toHaveCount(0, { timeout: 60_000 });
+
+    // Record baseline request count after strict selection settles, then uncheck two entries rapidly.
+    const boxes = page.getByRole("button", { name: "Save profile selection", exact: true }).locator("..").locator("ul input[type='checkbox']");
+    const beforeRapid = pdfRequests;
+    await boxes.nth(0).uncheck();
+    await boxes.nth(1).uncheck();
+    await expect(page.getByText("Updating PDF…")).toBeVisible();
+    await expect(page.getByText("Updating PDF…")).toHaveCount(0, { timeout: 60_000 });
+    expect(pdfRequests - beforeRapid).toBe(1);
+
+    // Re-checking both entries returns to the previously built selection via client cache (0 new compiles).
+    const beforeRestore = pdfRequests;
+    await boxes.nth(0).check();
+    await boxes.nth(1).check();
+    await page.waitForTimeout(500);
+    await expect(page.getByText("Updating PDF…")).toHaveCount(0);
+    expect(pdfRequests).toBe(beforeRestore);
+
+    // Verify no abort error surfaced during rapid updates.
+    await expect(page.getByText(/The PDF preview failed/i)).toHaveCount(0);
+  });
+
   test("textarea is directly editable and live placeholders sync with Customize edits", async ({ page, context }) => {
     test.setTimeout(120_000);
     await context.addCookies(cookies);
     await page.goto(`/resumes/${resumeId}`);
     await page.getByRole("button", { name: "LaTeX", exact: true }).click();
 
-    // Not readOnly: clicking Customize spacing & keep profile synced loads {{EXPERIENCE}} template.
+    // Collapsed by default in template mode; expanding reveals editable textarea,
+    // and Customize spacing & keep profile synced opens custom mode with {{EXPERIENCE}} tokens.
+    await page.getByRole("button", { name: /LaTeX code/i }).click();
     const textarea = page.locator("textarea");
     await expect(textarea).not.toHaveAttribute("readonly", "");
     await page.getByRole("button", { name: /Customize spacing & keep profile synced/i }).click();
