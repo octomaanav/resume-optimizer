@@ -124,6 +124,8 @@ export async function fitResumeToPageLimit(
   for (const p of proj) {
     workingProj[p.id] = [...(projectBulletsById[p.id] ?? p.bullets)];
   }
+  const initialExp = Object.fromEntries(Object.entries(workingExp).map(([id, b]) => [id, [...b]]));
+  const initialProj = Object.fromEntries(Object.entries(workingProj).map(([id, b]) => [id, [...b]]));
 
   // Lower priority = later in the recency-sorted list = trimmed first on ties.
   const priority: Array<{ kind: "exp" | "proj"; id: string; rank: number }> = [
@@ -133,6 +135,7 @@ export async function fitResumeToPageLimit(
   const activeExpIds = exp.map((e) => e.id);
   const activeProjIds = proj.map((p) => p.id);
   let trimSummary = false;
+  let trimmedEntries = false;
   let forceSubset = subsetEnabled;
 
   // Job keywords as match patterns; empty when not tailoring.
@@ -201,6 +204,9 @@ export async function fitResumeToPageLimit(
   let lastLatex = "";
   let lastBytes: Uint8Array = new Uint8Array();
   let lastPages = Number.POSITIVE_INFINITY;
+  // Tightest compilation with zero dropped bullets, used as the multi-page
+  // fallback if one page still overflows after trimming.
+  let bestFull: { latex: string; pdfBytes: Uint8Array; pages: number } | null = null;
 
   for (let attempt = 0; attempt < maxIterations; attempt++) {
     const activeProfile = trimSummary ? { ...profile, summary: "", achievements: "" } : profile;
@@ -224,6 +230,9 @@ export async function fitResumeToPageLimit(
     lastLatex = latex;
     lastBytes = pdfBytes;
     lastPages = pages;
+    if (bulletsDropped === 0 && !trimmedEntries && !trimSummary) {
+      bestFull = { latex, pdfBytes, pages };
+    }
 
     if (pages <= maxPages) {
       return { latex, pdfBytes, pages, bulletsDropped, fits: true, keptBullets: { experience: workingExp, projects: workingProj } };
@@ -246,9 +255,44 @@ export async function fitResumeToPageLimit(
       lastLatex = densest.tex;
       lastBytes = densest.bytes;
       lastPages = densest.pages;
+      if (bulletsDropped === 0 && !trimmedEntries && !trimSummary) {
+        bestFull = { latex: densest.tex, pdfBytes: densest.bytes, pages: densest.pages };
+      }
     } else if (density < maxDensity) {
       density++;
       continue;
+    }
+    if (bulletsDropped === 0 && !trimmedEntries && !trimSummary && bestFull) {
+      // Probe the leanest possible layout once; if even that still overflows,
+      // skip per-bullet recompiles and keep the full multi-page resume intact.
+      const probeTex = allowEntryTrim
+        ? renderResumeTex(template, {
+            profile: { ...profile, summary: "", achievements: "" },
+            experienceIds: activeExpIds.slice(0, 1),
+            projectIds: [],
+            subsetEnabled: true,
+            manualOrder,
+            title,
+            experienceBulletsById: Object.fromEntries(activeExpIds.slice(0, 1).map((id) => [id, []])),
+            projectBulletsById: {},
+            highlightMetrics,
+            density: maxDensity,
+          })
+        : renderResumeTex(template, {
+            profile,
+            experienceIds,
+            projectIds,
+            subsetEnabled,
+            manualOrder,
+            title,
+            experienceBulletsById: Object.fromEntries(Object.keys(workingExp).map((id) => [id, []])),
+            projectBulletsById: Object.fromEntries(Object.keys(workingProj).map((id) => [id, []])),
+            highlightMetrics,
+            density: maxDensity,
+          });
+      if ((await countPdfPages(await compile(probeTex))) > maxPages) {
+        break;
+      }
     }
     if (!dropOneBullet()) {
       if (allowEntryTrim) {
@@ -260,12 +304,14 @@ export async function fitResumeToPageLimit(
           const dropped = activeProjIds.pop()!;
           delete workingProj[dropped];
           forceSubset = true;
+          trimmedEntries = true;
           continue;
         }
         if (activeExpIds.length > 1) {
           const dropped = activeExpIds.pop()!;
           delete workingExp[dropped];
           forceSubset = true;
+          trimmedEntries = true;
           continue;
         }
       }
@@ -278,6 +324,17 @@ export async function fitResumeToPageLimit(
     if (pages >= maxPages + 2 && dropOneBullet()) {
       bulletsDropped++;
     }
+  }
+
+  if (bestFull && lastPages > maxPages) {
+    return {
+      latex: bestFull.latex,
+      pdfBytes: bestFull.pdfBytes,
+      pages: bestFull.pages,
+      bulletsDropped: 0,
+      fits: false,
+      keptBullets: { experience: initialExp, projects: initialProj },
+    };
   }
 
   return {

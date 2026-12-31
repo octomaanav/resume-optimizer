@@ -143,14 +143,6 @@ export async function resumePdfResponse(json: unknown, owner?: string): Promise<
       parallelProbe: latexCompilerConcurrency() > 1,
     });
 
-    if (!fitted.fits) {
-      return NextResponse.json({
-        error: "Resume cannot fit on one page. Select fewer entries or shorten the content.",
-        pages: fitted.pages,
-        bulletsDropped: fitted.bulletsDropped,
-      }, { status: 422 });
-    }
-
     return new NextResponse(new Uint8Array(fitted.pdfBytes), {
       status: 200,
       headers: {

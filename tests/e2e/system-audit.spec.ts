@@ -76,10 +76,13 @@ test('system 07 edits typed during profile save survive the response', async ({ 
   await expect(page.getByLabel('Name', { exact: true })).toHaveValue('Typed while saving');
 });
 
-test('system 08 unfit PDF returns explicit failure', async () => {
+test('system 08 multi-page resume succeeds cleanly with all bullets preserved instead of failing on one page', async () => {
   const education = Array.from({ length: 30 }, (_, i) => ({ id: `school-${i}`, school: `Synthetic School ${i}`, degree: 'Computer Science', details: ['A complete education detail that must not be silently removed.'] }));
   const response = await api.post('/api/extension/resume-pdf', { data: { profile: { ...profile, education } }, timeout: 120_000 });
-  expect(response.status()).toBe(422); expect((await response.json()).error).toMatch(/fit|page/i);
+  expect(response.status()).toBe(200);
+  expect(response.headers()['content-type']).toBe('application/pdf');
+  expect(Number(response.headers()['x-resume-pages'])).toBeGreaterThan(1);
+  expect(response.headers()['x-resume-bullets-trimmed']).toBe('0');
 });
 
 test('system 09 duplicate profile IDs are rejected', async () => {

@@ -47,6 +47,25 @@ test("a page that's still too full after smaller type loses bullets, not the pag
   expect(result.bulletsDropped).toBeGreaterThan(0);
 });
 
+test("resumes that exceed one page preserve all bullets cleanly across multiple pages", async () => {
+  test.setTimeout(180_000);
+  const education = Array.from({ length: 30 }, (_, i) => ({
+    id: `u${i}`, school: `Example University ${i}`, degree: "Bachelor of Science in Computer Science",
+    start: "2022-09", end: "2026-05", details: ["Relevant Coursework: Data Structures, Algorithms"],
+  }));
+  const result = await fitResumeToPageLimit({
+    profile: ProfileSchema.parse({ ...profile, education }),
+    experienceIds: ["e1", "e2"], projectIds: ["p1"], subsetEnabled: true,
+    template: "jake", compile: pdf, maxPages: 1,
+  });
+  expect(result.fits).toBe(false);
+  expect(result.pages).toBeGreaterThan(1);
+  expect(result.bulletsDropped).toBe(0);
+  expect(result.keptBullets.experience.e1).toHaveLength(3);
+  expect(result.keptBullets.experience.e2).toHaveLength(3);
+  expect(result.keptBullets.projects.p1).toHaveLength(3);
+});
+
 test("the city stays in the header only while the contact line fits on one line", () => {
   const short = renderJakeResumeTex({ profile });
   expect(short).toContain("Springfield, IL");
