@@ -14,6 +14,7 @@ import {
 import { AiMagicIcon } from "../../components/ai-magic-icon";
 import { OptimizationModal } from "../../components/optimization-modal";
 import { AiErrorMessage } from "@/app/components/ai-error-message";
+import { JdKeywordMatchCard } from "../../components/jd-keyword-match-card";
 
 /** A job description handed over by the extension, kept until a letter is picked. */
 const PENDING_JD_KEY = "tailr:pending-cover-letter-jd";
@@ -337,6 +338,8 @@ function OptimizeCoverLetterInner() {
           placeholder="Paste the JD here…"
         />
       </label>
+
+      <JdKeywordMatchCard jd={jd} profile={profile} />
 
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="text-sm font-semibold">Tailored output (Markdown)</div>

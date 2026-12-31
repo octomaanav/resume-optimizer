@@ -402,3 +402,21 @@ test("22 experience essays discard invented scaling and hardware outcomes", asyn
   expect(groundExperienceAnswer(answer, "Describe a technical challenge.", candidate, "", "", 20)).toBeNull();
   expect(groundExperienceAnswer("I want to explore better caching policies.", "What would you like to learn?", candidate)).toBe("I want to explore better caching policies.");
 });
+
+test("23 optimize resume and cover letter show live keyword match and missing keywords", async ({ page }) => {
+  await page.goto(`/optimize/resume?baseId=${resumeId}`);
+  await page.getByPlaceholder("Paste the JD…").fill(
+    "Requirements:\n- Build web apps with TypeScript, Kubernetes, and Terraform.",
+  );
+  await expect(page.getByText("Matched in your profile")).toBeVisible();
+  await expect(page.getByText("Missing from your profile")).toBeVisible();
+  await expect(page.getByText("TypeScript", { exact: true })).toBeVisible();
+  await expect(page.getByText("Kubernetes", { exact: true })).toBeVisible();
+  await expect(page.getByText(/33% · Low match/)).toBeVisible();
+
+  await patch({ coverLetters: [{ id: "audit-kw-cover", title: "Audit letter", templateMarkdown: "Hello.", createdAt: now, updatedAt: now }] });
+  await page.goto("/optimize/cover-letter?baseId=audit-kw-cover");
+  await page.getByPlaceholder("Paste the JD here…").fill("Requirements: TypeScript, Kubernetes, Terraform.");
+  await expect(page.getByText(/33% · Low match/)).toBeVisible();
+  await expect(page.getByText("Missing from your profile")).toBeVisible();
+});

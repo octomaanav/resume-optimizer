@@ -19,6 +19,7 @@ import {
 import { AiMagicIcon } from "../../components/ai-magic-icon";
 import { OptimizationModal } from "../../components/optimization-modal";
 import { AiErrorMessage } from "@/app/components/ai-error-message";
+import { JdKeywordMatchCard } from "../../components/jd-keyword-match-card";
 
 function downloadText(filename: string, text: string) {
   const blob = new Blob([text], { type: "text/plain;charset=utf-8" });
@@ -459,6 +460,46 @@ function OptimizeResumeInner() {
       setStep(hasOverrides ? 3 : 2);
     }
   }, [storageReady, baseId, resumeOptimizations]);
+
+  const { tailoredMatchProfile, beforeBulletsMatchProfile } = useMemo(() => {
+    const hasSelection = selectedExperienceIds.length > 0 || selectedProjectIds.length > 0;
+    if (!hasSelection) {
+      return { tailoredMatchProfile: null, beforeBulletsMatchProfile: null };
+    }
+    const expSet = new Set(selectedExperienceIds);
+    const projSet = new Set(selectedProjectIds);
+    const selectedExps = resumeProfile.experience.filter((e) => expSet.has(e.id));
+    const selectedProjs = resumeProfile.projects.filter((p) => projSet.has(p.id));
+    const hasBulletOverrides =
+      Object.keys(experienceBulletsById).length > 0 ||
+      Object.keys(projectBulletsById).length > 0;
+    const before: Profile = {
+      ...resumeProfile,
+      experience: selectedExps,
+      projects: selectedProjs,
+    };
+    const tailored: Profile = {
+      ...resumeProfile,
+      experience: selectedExps.map((e) => ({
+        ...e,
+        bullets: experienceBulletsById[e.id] ?? e.bullets,
+      })),
+      projects: selectedProjs.map((p) => ({
+        ...p,
+        bullets: projectBulletsById[p.id] ?? p.bullets,
+      })),
+    };
+    return {
+      tailoredMatchProfile: tailored,
+      beforeBulletsMatchProfile: hasBulletOverrides ? before : null,
+    };
+  }, [
+    resumeProfile,
+    selectedExperienceIds,
+    selectedProjectIds,
+    experienceBulletsById,
+    projectBulletsById,
+  ]);
 
   const outputLatex = useMemo(() => {
     const hasPick =
@@ -906,6 +947,12 @@ function OptimizeResumeInner() {
           rows={step === 1 ? 12 : 5}
           className="w-full rounded-md border border-border bg-surface px-3 py-2 text-sm leading-relaxed outline-none focus:border-accent"
           placeholder="Paste the JD…"
+        />
+        <JdKeywordMatchCard
+          jd={jd}
+          profile={resumeProfile}
+          tailoredProfile={tailoredMatchProfile}
+          beforeTailoringProfile={beforeBulletsMatchProfile}
         />
       </section>
 
