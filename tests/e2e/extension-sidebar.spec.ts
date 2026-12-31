@@ -1102,3 +1102,103 @@ test("the sidebar notices when the app is signed out, and picks up a sign-in mad
     await shot(page, "signed-in-settings");
   } finally { await session.context.close(); }
 });
+
+test("required questions are listed before optional ones", async () => {
+  const session = await launch();
+  try {
+    // Optional questions first on the page; the sidebar puts the required ones on top.
+    const html = `<!doctype html><meta charset="utf-8"><title>Apply</title><form id="application_form" onsubmit="event.preventDefault()">
+      <label for="hear">How did you hear about us?</label><input id="hear">
+      <label for="pronouns-x">Anything else we should know?</label><textarea id="pronouns-x"></textarea>
+      <label for="start">Earliest start date *</label><input id="start">
+      <label for="reloc">Are you open to relocating to Denver? *</label><input id="reloc" required></form>`;
+    const { panel } = await openOn(session, `${SITE}/jobs/40/apply`, html);
+    const labels = panel.locator("#af-questions-list > .field-item .row-label");
+    await expectSoon(labels).toHaveText(["Earliest start date", "Are you open to relocating to Denver?", "How did you hear about us?", "Anything else we should know?"]);
+    await expect(panel.locator("#af-questions-list > .rows-group")).toHaveText(["Required", "Optional"]);
+  } finally { await session.context.close(); }
+});
+
+test("Workday skills are really picked: the click goes to the option inside the row", async () => {
+  const session = await launch();
+  try {
+    // Shaped like Workday: the search box sits in a multiselect container with
+    // the chosen pills; the results pop up at the end of <body>, and each
+    // row (role=option) only reacts to clicks on its label or checkbox.
+    const html = `<!doctype html><meta charset="utf-8"><title>My Experience</title><form onsubmit="event.preventDefault()">
+      <label for="city">City</label><input id="city">
+      <div role="group" id="skills"><h3>Skills</h3><label for="sk">Type to Add Skills</label>
+        <div data-automation-id="multiselectInputContainer"><ul data-automation-id="selectedItemList" id="pills"></ul>
+        <input id="sk" type="text" data-automation-id="searchBox"></div></div></form>
+      <script>
+        const catalog = ["TypeScript", "Python", "SQL", "Java", "JavaScript", "React", "Docker", "Amazon Web Services (AWS)", "Linux"];
+        const sk = document.getElementById("sk");
+        let popup = null;
+        sk.addEventListener("keydown", (e) => {
+          if (e.key === "Escape") { popup?.remove(); popup = null; return; }
+          if (e.key !== "Enter") return;
+          e.preventDefault();
+          popup?.remove();
+          popup = document.createElement("div");
+          popup.setAttribute("data-automation-id", "activeListContainer");
+          popup.setAttribute("role", "listbox");
+          const q = sk.value.toLowerCase();
+          popup.innerHTML = catalog.filter((c) => q && c.toLowerCase().includes(q)).map((c) =>
+            '<div role="option" data-automation-id="menuItem" aria-selected="false"><div data-automation-id="promptLeafNode">' +
+            '<div data-automation-id="checkboxPanel"><input type="checkbox" tabindex="-1"></div>' +
+            '<div data-automation-id="promptOption" data-automation-label="' + c + '">' + c + '</div></div></div>').join("");
+          for (const leaf of popup.querySelectorAll('[data-automation-id="promptLeafNode"]')) {
+            leaf.addEventListener("click", () => {
+              const name = leaf.querySelector('[data-automation-id="promptOption"]').textContent;
+              const row = leaf.parentElement;
+              if (row.getAttribute("aria-selected") === "true") return;
+              row.setAttribute("aria-selected", "true");
+              leaf.querySelector("input").checked = true;
+              document.getElementById("pills").insertAdjacentHTML("beforeend",
+                '<li data-automation-id="selectedItem" title="' + name + '"><div>' + name + '</div><button type="button" aria-label="Delete ' + name + '">×</button></li>');
+            });
+          }
+          document.body.appendChild(popup);
+        });
+      </script>`;
+    const { page, panel } = await openOn(session, `${SITE}/jobs/41/apply`, html);
+    await expectSoon(panel.locator("#btn-hero-autofill")).toBeEnabled();
+    await panel.locator("#btn-hero-autofill").click();
+    await expect(panel.locator("#autofill-result")).toContainText("8 skills", { timeout: 60_000 });
+    const pills = (await page.locator('[data-automation-id="selectedItem"]').evaluateAll((els) => els.map((e) => e.getAttribute("title")))).sort();
+    expect(pills).toEqual(["Amazon Web Services (AWS)", "Docker", "Java", "Linux", "Python", "React", "SQL", "TypeScript"].sort());
+
+    // A second run adds nothing and unticks nothing.
+    await panel.locator("#btn-hero-autofill").click();
+    await expectSoon(panel.locator("#btn-hero-autofill")).toBeEnabled();
+    await expect(page.locator('[data-automation-id="selectedItem"]')).toHaveCount(8);
+  } finally { await session.context.close(); }
+});
+
+test("the footer presses the form's Next button, and never Submit", async () => {
+  const session = await launch();
+  try {
+    // A two-step form that swaps its content in place, like Workday.
+    const html = `<!doctype html><meta charset="utf-8"><title>Application</title><form id="application_form" onsubmit="event.preventDefault(); window.submitted = true">
+      <div id="step"><label for="city">Current city *</label><input id="city"></div>
+      <div class="footer"><button type="button" id="back">Back</button><button type="button" id="next" data-automation-id="pageFooterNextButton">Save and Continue</button></div></form>
+      <script>
+        document.getElementById("next").onclick = () => {
+          document.getElementById("step").innerHTML = '<label for="visa">Will you need visa sponsorship? *</label><input id="visa">';
+          document.querySelector(".footer").innerHTML = '<button type="submit" id="submit">Submit</button>';
+        };
+      </script>`;
+    const { page, panel } = await openOn(session, `${SITE}/jobs/42/apply`, html);
+    const next = panel.locator("#btn-next-page");
+    await expectSoon(next).toBeVisible();
+    await expect(next).toHaveText("Save and Continue");
+    await next.click();
+    await expectSoon(panel.locator("#af-questions-list")).toContainText("Will you need visa sponsorship?");
+    await expect(page.locator("#visa")).toBeVisible();
+
+    // Last step: only Submit is left, and that's the applicant's click.
+    await expectSoon(next).toBeHidden();
+    await expect(panel.locator("#page-nav-note")).toContainText("press Submit on the page");
+    expect(await page.evaluate(() => (window as unknown as { submitted?: boolean }).submitted)).toBeFalsy();
+  } finally { await session.context.close(); }
+});

@@ -290,6 +290,15 @@
     </section>
   </main>
 
+  <!-- The page's own Next/Continue button, pressed from here, so the panel never has to be moved out of the way. -->
+  <footer id="page-nav" class="page-nav hidden">
+    <span id="page-nav-note" class="page-nav-note"></span>
+    <button id="btn-next-page" class="btn btn-primary btn-sm" type="button">
+      <span id="btn-next-page-text">Next page</span>
+      <svg class="icon page-nav-chevron"><use href="#i-chevron"/></svg>
+    </button>
+  </footer>
+
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
 
   <script src="../config.js"></script>

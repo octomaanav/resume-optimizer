@@ -473,3 +473,11 @@ textarea.input { resize: vertical; line-height: 1.5; }
 .bridge-status[data-state="disconnected"] .bridge-dot { background: var(--faint); }
 .bridge-status-text { min-width: 0; flex: 1; }
 #mcp-bridge-line { font-weight: 600; color: var(--fg); }
+
+/* ── Page navigation (footer) ─────────────────────────── */
+.page-nav { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 9px 14px; border-top: 1px solid var(--border); background: var(--surface); }
+.page-nav-note { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); font-size: 12px; }
+.page-nav .btn { flex-shrink: 0; }
+
+/* Required questions first; optional ones under their own heading. */
+.rows-group { padding: 7px 12px 6px; background: var(--sunken); color: var(--muted); font-size: 11px; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; }

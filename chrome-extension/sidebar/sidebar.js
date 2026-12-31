@@ -17,6 +17,7 @@ const VIEWS = ["autofill", "keywords", "profile", "settings"];
 const state = {
   view: "autofill",
   lastTab: "autofill",          // where the settings button returns to
+  nextAction: null,             // the page's Next/Continue button (footer)
   settings: {
     appUrl: DEFAULT_APP_URL,
     aiProvider: "ollama",
@@ -140,6 +141,7 @@ function applyScrape(payload) {
   state.scraped = next;
 
   renderJobBar();
+  schedulePageNav();
   if (!previous || !sameJob || Boolean(previous.jd) !== Boolean(next.jd) || fieldSignature(previous.fields) !== fieldSignature(next.fields)) renderFields();
   if (!previous || !sameJob || previous.jd !== next.jd) renderKeywords();
   updateResumeAttachHint();
@@ -197,6 +199,71 @@ function renderJobBar() {
   setText("job-card-sub", detected ? host : "Open a job posting or application, then re-scan");
 }
 
+// ─── Next page ────────────────────────────────────────────────────────────────
+
+/*
+ * Multi-step forms (Workday, iCIMS, SuccessFactors) put Next at the bottom,
+ * often under this panel. The footer presses the page's own Next/Continue
+ * button. It never presses Submit: that stays the applicant's click.
+ */
+const NEXT_RANK = [
+  [/^(next|continue|save (and|&) (continue|next)|proceed)\b/i, 3],
+  [/^review\b/i, 2],
+  [/^(easy apply|apply|i'?m interested|start)\b/i, 1],
+];
+const nextRank = (text) => NEXT_RANK.find(([re]) => re.test(text))?.[1] || 0;
+let pageNavTimer = 0;
+let pageNavBusy = false;
+
+function schedulePageNav(delay = 300) {
+  clearTimeout(pageNavTimer);
+  pageNavTimer = setTimeout(() => refreshPageNav().catch(() => {}), delay);
+}
+
+async function refreshPageNav() {
+  if (pageNavBusy) return;
+  const response = await sendToContent({ type: "PAGE_ACTIONS" });
+  const actions = response?.actions || [];
+  const next = actions
+    .filter((a) => a.kind === "navigate" && nextRank(a.text))
+    .sort((a, b) => nextRank(b.text) - nextRank(a.text))[0];
+  const submit = actions.find((a) => a.kind === "submit");
+  state.nextAction = next || null;
+  const bar = $("page-nav");
+  bar.classList.toggle("hidden", !next && !submit);
+  $("btn-next-page").classList.toggle("hidden", !next);
+  setText("btn-next-page-text", next ? (next.text.length > 22 ? "Next page" : next.text) : "");
+  $("btn-next-page").disabled = Boolean(next?.disabled);
+  setText(
+    "page-nav-note",
+    next?.disabled ? "Fill the required fields first" : next ? "Go to the next step of this form" : "Last step: review it, then press Submit on the page",
+  );
+}
+
+async function handleNextPage() {
+  const next = state.nextAction;
+  if (!next || pageNavBusy) return;
+  clearMessages();
+  pageNavBusy = true;
+  const btn = $("btn-next-page");
+  btn.disabled = true;
+  try {
+    const out = await sendToContent({ type: "CLICK_ACTION", selector: next.selector, allowSubmit: false });
+    if (!out || out.error) {
+      showError(out?.error || "The page didn't respond. Reload it and try again.");
+      return;
+    }
+    toast(`Pressed “${out.text}”`);
+    // Let the next step render, then read it.
+    await new Promise((r) => setTimeout(r, 1500));
+    await rescan();
+  } finally {
+    pageNavBusy = false;
+    btn.disabled = false;
+    schedulePageNav(0);
+  }
+}
+
 // ─── Form fields ──────────────────────────────────────────────────────────────
 
 /** The stored answer for a field and where it came from (saved answer or profile), or null. */
@@ -242,11 +309,20 @@ function renderFields() {
       .join(", "),
   );
 
-  const readyHtml = ready.map((r, i) => readyRow(r, todo.length + i)).join("");
+  // Required questions first (stable, so the form's own order holds within each group).
+  const requiredFirst = (rows) => [...rows.filter((r) => r.field.required), ...rows.filter((r) => !r.field.required)];
+  const todoSorted = requiredFirst(todo);
+  const readySorted = requiredFirst(ready);
+  const readyHtml = readySorted.map((r, i) => readyRow(r, todoSorted.length + i)).join("");
   const editing = ready.some((r) => state.openDrawers.has(r.field.selector));
+  const required = todoSorted.filter((r) => r.field.required).length;
+  const grouped = required > 0 && required < todoSorted.length;
+  const todoHtml = todoSorted
+    .map((r, i) => `${grouped && i === 0 ? `<div class="rows-group">Required</div>` : ""}${grouped && i === required ? `<div class="rows-group">Optional</div>` : ""}${fieldRow(r, i)}`)
+    .join("");
 
   list.innerHTML =
-    todo.map(fieldRow).join("") +
+    todoHtml +
     (ready.length
       ? `<details ${todo.length && !editing ? "" : "open"}><summary>${filled === ready.length ? `${filled} filled` : `${ready.length} ready to fill`}</summary>${readyHtml}</details>`
       : "");
@@ -1082,6 +1158,7 @@ function bindEvents() {
 
   on("btn-questions-rescan", "click", safeAsync(handleRescan));
   on("btn-hero-autofill", "click", safeAsync(handleHeroAutofill));
+  on("btn-next-page", "click", safeAsync(handleNextPage));
   on("btn-stop-autofill", "click", handleStop);
   on("btn-fill-experience", "click", safeAsync(handleFillWorkExperience));
   on("af-questions-list", "click", handleFieldClick);

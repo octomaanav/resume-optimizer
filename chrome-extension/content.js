@@ -3295,7 +3295,24 @@ function isPickerControl(el) {
  * Search a typeahead for `value` and pick the option that matches. Workday
  * searches when you press Enter. Free text a picker won't accept is cleared.
  */
-async function fillPicker(el, value, { wait = 1500, skipIf = () => false } = {}) {
+/**
+ * The parts of one option row worth clicking, innermost first. Workday's
+ * multi-selects wrap each choice in a row (role=option) whose click handler
+ * sits on the label or checkbox inside, so a click on the row itself selects
+ * nothing.
+ */
+function optionClickTargets(option) {
+  const row = option.closest?.('[role="option"], [data-automation-id="menuItem"]') || option;
+  const inner = [
+    'input[type="checkbox"]',
+    '[data-automation-id="promptOption"]',
+    '[data-automation-id="promptLeafNode"]',
+    '[data-automation-id="checkboxPanel"]',
+  ].flatMap((sel) => [...row.querySelectorAll(sel)]);
+  return [...new Set([option, ...inner, row])].filter((el) => el && el.isConnected);
+}
+
+async function fillPicker(el, value, { wait = 1500, skipIf = () => false, picked } = {}) {
   if (el.tagName === "BUTTON") return (await fillDropdown({ el }, value).catch(() => skip("failed"))).ok;
   const before = new Set([...document.querySelectorAll(OPTION_SEL)].filter(isVisible));
   for (const query of new Set([value, value.split(/[,(]/)[0].trim()])) {
@@ -3307,10 +3324,23 @@ async function fillPicker(el, value, { wait = 1500, skipIf = () => false } = {})
     await sleep(150); // let the list finish rendering
     const choice = pickOption(openOptions(el, before), value);
     if (choice && skipIf(choice)) break; // already picked under that name
-    if (choice) {
+    if (choice && !picked) {
       safeClick(choice.el);
       await sleep(250);
       return true;
+    }
+    if (choice) {
+      // Multi-selects: count it only once the form shows it as chosen.
+      const row = choice.el.closest?.('[role="option"], [data-automation-id="menuItem"]') || choice.el;
+      // The row itself says it's ticked; another click would untick it.
+      const ticked = () => row.getAttribute("aria-selected") === "true" || row.getAttribute("aria-checked") === "true" || Boolean(row.querySelector('input[type="checkbox"]:checked'));
+      for (const target of optionClickTargets(choice.el)) {
+        safeClick(target);
+        if (await waitFor(() => picked(choice.text), 700, 70)) return true;
+        if (ticked()) return true;
+        if (!openOptions(el, before).length) break; // the list closed without taking it
+      }
+      break;
     }
   }
   setNativeValue(el, "");
@@ -3426,13 +3456,17 @@ function linkFitsBox(box, link) {
 
 /** Skills go into a multi-select typeahead one at a time, only ones it offers. */
 async function fillSkillsSection(section, skills) {
-  const input = [...section.querySelectorAll("input")].find((el) => isVisible(el) && /\bskills?\b|search/i.test(`${weLabel(el)} ${el.getAttribute("aria-label") || ""} ${el.placeholder || ""}`)) ||
+  const input = section.querySelector('[data-automation-id="multiselectInputContainer"] input, input[data-automation-id="searchBox"]') ||
+    [...section.querySelectorAll("input")].find((el) => isVisible(el) && /\bskills?\b|search/i.test(`${weLabel(el)} ${el.getAttribute("aria-label") || ""} ${el.placeholder || ""}`)) ||
     [...section.querySelectorAll('input[type="text"], input:not([type])')].find(isVisible);
   if (!input) return 0;
-  // What's already picked: the section's text outside the search box and its list.
+  // What's already picked: Workday's selected pills, else the section's text
+  // outside the search box and its list (which may be inside the section).
   const chosen = () => {
+    const pills = [...section.querySelectorAll('[data-automation-id="selectedItem"], [data-automation-id="selectedItemList"] li')];
+    if (pills.length) return ` ${pills.map((p) => (p.getAttribute("title") || p.innerText || p.textContent || "").trim()).join(" | ").replace(/\s+/g, " ").toLowerCase()} `.replace(/ \| /g, "  ");
     const copy = section.cloneNode(true);
-    copy.querySelectorAll('input, [role="listbox"], label').forEach((n) => n.remove());
+    copy.querySelectorAll('input, [role="listbox"], label, [data-automation-id="activeListContainer"]').forEach((n) => n.remove());
     return ` ${(copy.textContent || "").replace(/\s+/g, " ").toLowerCase()} `;
   };
   const has = (text) => chosen().includes(` ${text.toLowerCase()} `) || chosen().includes(`(${text.toLowerCase()})`);
@@ -3441,8 +3475,10 @@ async function fillSkillsSection(section, skills) {
   for (const skill of skills.slice(0, 20)) {
     if (run !== fillRun) break;
     if (has(skill)) continue;
-    if (await fillPicker(input, skill, { wait: 900, skipIf: (option) => has(option.text) })) added++;
+    if (await fillPicker(input, skill, { wait: 900, skipIf: (option) => has(option.text), picked: (text) => has(text) })) added++;
   }
+  // Close the list so the last pick is committed (Workday keeps it open while you search).
+  input.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", code: "Escape", keyCode: 27, bubbles: true }));
   input.blur();
   return added;
 }
