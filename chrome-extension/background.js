@@ -689,7 +689,7 @@ async function handleOptimizeResume({ jd, profile, settings, base }) {
   };
 }
 
-/** "Manav Sharma" → "Manav_Sharma_Resume.pdf", for an app too old to name the file itself. */
+/** "Alex Morgan" → "Alex_Morgan_Resume.pdf", for an app too old to name the file itself. */
 function resumeFilenameFor(profile) {
   const base = String(profile?.name || "").normalize("NFKD").replace(/[^\w\s-]/g, "").trim().replace(/\s+/g, "_");
   return base ? `${base}_Resume.pdf` : "Resume.pdf";

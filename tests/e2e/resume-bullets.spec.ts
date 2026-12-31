@@ -33,21 +33,21 @@ test("the output format asks only for the chosen entries, and requires each", ()
 
 const profile = ProfileSchema.parse({
   experience: [
-    { id: "web", company: "Club", title: "Web Lead", start: "Jan 2025", end: "Present", bullets: [
-      "Built a CMS using TypeScript, React and PostgreSQL for 700+ hackers, saving 100+ developer hours annually.",
-      "Developed a check-in system, cutting costs by $1,000+ and removing 100+ hours of manual check-ins.",
+    { id: "web", company: "Cedar Club", title: "Platform Lead", start: "Jan 2025", end: "Present", bullets: [
+      "Built a CMS using TypeScript, React and PostgreSQL for 450+ coordinators, saving 60+ developer hours annually.",
+      "Developed a ticketing pipeline, cutting costs by $1,200+ and removing 80+ hours of manual intake.",
     ] },
-    { id: "ta", company: "University", title: "Teaching Assistant", start: "Jan 2024", end: "Present", bullets: [
-      "Mentored 50+ students weekly in Java and Python.",
+    { id: "ta", company: "State University", title: "Lab Instructor", start: "Jan 2024", end: "Present", bullets: [
+      "Mentored 40+ learners weekly in Java and Python.",
     ] },
-    { id: "it", company: "University", title: "IT Consultant", start: "Jan 2023", end: "Dec 2023", bullets: [
-      "Removed malware and patched OS vulnerabilities on 200+ Windows and Linux devices.",
+    { id: "it", company: "State University", title: "Systems Technician", start: "Jan 2023", end: "Dec 2023", bullets: [
+      "Patched OS vulnerabilities on 150+ Windows and Linux workstations.",
     ] },
   ],
   projects: [
-    { id: "api", name: "Queue", tech: ["Node.js", "Redis", "Docker"], bullets: ["Cached hot PostgreSQL queries in Redis, cutting response time by 60%."] },
-    { id: "app", name: "Mesh", tech: ["React Native"], bullets: ["Built a React Native SOS app."] },
-    { id: "ml", name: "Proxy", tech: ["Python"], bullets: ["Routed prompts to smaller models with Python."] },
+    { id: "api", name: "CacheLayer", tech: ["Node.js", "Redis", "Docker"], bullets: ["Cached hot PostgreSQL queries in Redis, cutting response time by 60%."] },
+    { id: "app", name: "BeaconMesh", tech: ["React Native"], bullets: ["Built a React Native dispatch app."] },
+    { id: "ml", name: "ModelRouter", tech: ["Python"], bullets: ["Routed prompts to smaller models with Python."] },
   ],
 });
 
@@ -60,7 +60,7 @@ test("ranking prefers entries whose own text shows the job's skills", () => {
 });
 
 test("ranking uses plain word overlap when the job lists no skills", () => {
-  const jd = "Program Coordinator\n\nResponsibilities\n- Mentor students every week and run weekly sessions for students";
+  const jd = "Program Coordinator\n\nResponsibilities\n- Mentor learners every week and run weekly sessions for learners";
   expect(rankEntriesForJd(profile, jd, [], [], { experience: 1, projects: 1 }).experienceIds).toEqual(["ta"]);
 });
 
@@ -77,41 +77,41 @@ test("a product posting with no tool list picks shipped work and CS fundamentals
   ].join("\n");
   const shipped = ProfileSchema.parse({
     experience: [
-      { id: "ta", company: "University", title: "Teaching Assistant", start: "Jan 2024", end: "Present", bullets: [
-        "Mentored 50+ students weekly in data structures, algorithms, and Java." ] },
-      { id: "it", company: "University", title: "IT Consultant", start: "Jan 2024", end: "Present", bullets: [
-        "Improved system uptime for 300+ students by mitigating network threats on shared systems." ] },
+      { id: "ta", company: "State University", title: "Lab Instructor", start: "Jan 2024", end: "Present", bullets: [
+        "Mentored 40+ learners weekly in data structures, algorithms, and Java." ] },
+      { id: "it", company: "State University", title: "Systems Technician", start: "Jan 2024", end: "Present", bullets: [
+        "Improved system uptime for 250+ lab users by mitigating network threats on shared workstations." ] },
     ],
     projects: [
-      { id: "queue", name: "Queue", tech: ["Next.js"], start: "2024", end: "Present", bullets: [
-        "Built and deployed an office-hours queue serving 200+ students weekly, cutting wait handling time by 50%." ] },
-      { id: "proxy", name: "Proxy", tech: ["Python"], start: "2025", bullets: [
-        "Reduced token usage by 86% with a memory system that scores context per request and routes it to smaller models." ] },
+      { id: "roster", name: "ShiftRoster", tech: ["Next.js"], start: "2024", end: "Present", bullets: [
+        "Built and deployed a scheduling portal serving 250+ staff weekly, cutting handoff time by 50%." ] },
+      { id: "proxy", name: "CacheRouter", tech: ["Python"], start: "2025", bullets: [
+        "Reduced latency by 72% with a retrieval index that scores context per request and routes it to smaller models." ] },
     ],
   });
   const ranked = rankEntriesForJd(shipped, jd, [], [], { experience: 1, projects: 1 });
   expect(ranked.experienceIds).toEqual(["ta"]);
-  expect(ranked.projectIds).toEqual(["queue"]);
+  expect(ranked.projectIds).toEqual(["roster"]);
 });
 
 test("honest rewrites toward the job survive the fact check", () => {
   const jd = "Full Stack Engineer\nRequirements\n- TypeScript, React, PostgreSQL\n- Build web applications";
   const exp = { web: [
-    "Saved 100+ developer hours annually by building a TypeScript, React and PostgreSQL CMS web application for 700+ hackers",
-    "Cut costs by $1,000+ with a check-in system that removed 100+ hours of manual check-ins",
+    "Saved 60+ developer hours annually by building a TypeScript, React and PostgreSQL CMS web application for 450+ coordinators",
+    "Cut costs by $1,200+ with a ticketing pipeline that removed 80+ hours of manual intake",
   ] };
   expect(guardResumeBulletFacts(profile, exp, {}, jd)).toEqual([]);
-  expect(exp.web[0]).toMatch(/^Saved 100\+/);
+  expect(exp.web[0]).toMatch(/^Saved 60\+/);
 });
 
 test("the fact check rejects invented skills, results, changed numbers and dropped job skills", () => {
   const jd = "Engineer\nRequirements\n- Java\n- Kubernetes\n- Improve reliability";
   const exp = {
     web: [
-      "Built a Kubernetes CMS using TypeScript, React and PostgreSQL for 700+ hackers, saving 100+ developer hours annually",
-      "Developed a check-in system, cutting costs by $1,000+ and removing 100+ manual check-ins",
+      "Built a Kubernetes CMS using TypeScript, React and PostgreSQL for 450+ coordinators, saving 60+ developer hours annually",
+      "Developed a ticketing pipeline, cutting costs by $1,200+ and removing 80+ manual intake steps",
     ],
-    ta: ["Mentored 50+ students weekly in Python, improving reliability"],
+    ta: ["Mentored 40+ learners weekly in Python, improving reliability"],
   };
   const warnings = guardResumeBulletFacts(profile, exp, {}, jd);
   expect(warnings.map((w) => w.reason.split(";")[0])).toEqual([
@@ -125,8 +125,8 @@ test("the fact check rejects invented skills, results, changed numbers and dropp
 
 test("rewrites returned out of order are matched to their own source bullet", () => {
   const exp = { web: [
-    "Removed 100+ hours of manual check-ins with a check-in system, cutting costs by $1,000+",
-    "Saved 100+ developer hours annually with a TypeScript, React and PostgreSQL CMS for 700+ hackers",
+    "Removed 80+ hours of manual intake with a ticketing pipeline, cutting costs by $1,200+",
+    "Saved 60+ developer hours annually with a TypeScript, React and PostgreSQL CMS for 450+ coordinators",
   ] };
   expect(guardResumeBulletFacts(profile, exp, {}, "")).toEqual([]);
   expect(exp.web[0]).toMatch(/^Saved/);

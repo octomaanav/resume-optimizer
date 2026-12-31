@@ -373,7 +373,7 @@ export default function SettingsPage() {
               setSettings((s) => ({ ...s, personalContext: e.target.value }))
             }
             rows={17}
-            placeholder={`## What I care about\nAccessibility and sustainability — systems that act in the real world.\n\n## Project narratives\nUB Hacking CMS — the hard part wasn't building features, it was deciding what NOT to build.\n\n## What I want next\nBuilders who think differently, and a project that solves a real problem.`}
+            placeholder={`## What I care about\nReliable systems that save people time in everyday work.\n\n## Project narratives\nBilling migration — the hardest part wasn't adding features, it was keeping old clients working during the cutover.\n\n## What I want next\nA team that owns what it ships and measures real user impact.`}
             className={`${inputClass} mt-4 resize-y leading-relaxed`}
           />
         </Tile>

@@ -477,7 +477,7 @@ export default function ProfilePage() {
                 onChange={(e) =>
                   setProfile({ ...profile, location: e.target.value })
                 }
-                placeholder="Buffalo, NY, USA"
+                placeholder="City, State"
               />
             </Field>
             <Field label="Email">
@@ -514,7 +514,7 @@ export default function ProfilePage() {
                   setProfile({ ...profile, achievements: e.target.value })
                 }
                 rows={3}
-                placeholder={"**1st Place**, HackDuke | **Best Use of AI**, HackIllinois\nDean's List (7 semesters)"}
+                placeholder={"**Best Paper Award**, Systems Conf | **1st Place**, Civic Tech Challenge\nDean's Honor Roll (4 terms)"}
               />
               <p className="mt-1 text-xs text-muted">
                 Leave blank for no Achievements section. Each line prints as a line; wrap words in **double asterisks** to bold them, and put &quot; | &quot; between items.
@@ -689,7 +689,7 @@ export default function ProfilePage() {
                           next[idx] = { ...exp, location: e.target.value };
                           setProfile({ ...profile, experience: next });
                         }}
-                        placeholder="Buffalo, NY, USA"
+                        placeholder="City, State"
                       />
                     </Field>
                     <Field label="Type (e.g. Part-time / Internship)">
@@ -956,7 +956,7 @@ export default function ProfilePage() {
                           next[idx] = { ...proj, location: e.target.value };
                           setProfile({ ...profile, projects: next });
                         }}
-                        placeholder="Buffalo, NY, USA"
+                        placeholder="City, State"
                       />
                     </Field>
                     <Field label="Link (optional)">

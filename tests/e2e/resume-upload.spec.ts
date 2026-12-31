@@ -152,11 +152,11 @@ test("tailoring starts from an uploaded PDF's wording, not older profile text", 
         { id: "exp_acme", company: "Acme Corp", title: job.title, location: "Remote", start: "Jan 2024", end: "Present", bullets: job.bullets },
         { id: "exp_old", company: "Initech", title: "Intern", start: "Jun 2022", end: "Aug 2022", bullets: ["Fixed printer drivers for 30 office machines."] },
       ],
-      projects: [{ id: "proj_queue", name: "Queue Pal", tech: ["TypeScript", "Redis"], start: "2023", end: "2024", bullets: project }],
+      projects: [{ id: "proj_alert", name: "Alert Desk", tech: ["TypeScript", "Redis"], start: "2023", end: "2024", bullets: project }],
     });
     const edited = profileWith(
       { title: "Platform Engineer", bullets: ["Rebuilt the billing service in Go, cutting p99 latency by 35% for 2,000 merchants.", "Ran the on-call rotation for a team of six engineers."] },
-      ["Built a queue for office hours that serves 200 students each week with live wait times."],
+      ["Built an incident dashboard that tracks 200+ webhook alerts per day with live filtering."],
     );
     const editedDoc = { id: "res_tmp", title: "Tmp", createdAt: 1, updatedAt: 1, template: "jake", subsetEnabled: false, manualOrder: false, latexMode: "generated", customLatex: "", defaults: { experienceIds: [], projectIds: [] } };
     const built = await api.post("/api/extension/resume-pdf", { data: { profile: edited, resumeDoc: editedDoc } });
@@ -165,7 +165,7 @@ test("tailoring starts from an uploaded PDF's wording, not older profile text", 
 
     const older = profileWith(
       { title: "Software Engineer", bullets: ["Worked on billing.", "Helped with on-call."] },
-      ["Made a queue app."],
+      ["Made an alerts app."],
     );
     expect((await api.put("/api/database/profiles/me", { data: older })).ok()).toBeTruthy();
     await context.addCookies((await api.storageState()).cookies);
@@ -181,7 +181,7 @@ test("tailoring starts from an uploaded PDF's wording, not older profile text", 
     const doc = (await saved())!;
     expect(doc.uploadedPdf!.wording!.experience.exp_acme.title).toBe("Platform Engineer");
     expect(doc.uploadedPdf!.wording!.experience.exp_old.bullets).toEqual(["Fixed printer drivers for 30 office machines."]);
-    expect(doc.uploadedPdf!.wording!.projects.proj_queue.bullets).toEqual(edited.projects[0].bullets);
+    expect(doc.uploadedPdf!.wording!.projects.proj_alert.bullets).toEqual(edited.projects[0].bullets);
 
     const merged = mergeProfileForResume(ProfileSchema.parse(older), doc as never);
     expect(merged.experience.find((e) => e.id === "exp_acme")!.bullets).toEqual(edited.experience[0].bullets);

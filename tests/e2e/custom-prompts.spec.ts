@@ -5,30 +5,30 @@ import { instructionsFor, outputFormatFor, PROMPT_TASKS } from "../../app/lib/ai
 import { SettingsSchema } from "../../app/lib/document-schemas";
 
 // The answer a user flagged as AI-sounding: every fact is real, but it reads generated.
-const SLOP = `One thing my resume doesn't show well is how I pick problems. I usually start with something that frustrates me or the people around me, and the project becomes a way to fix it. As Web Lead for UB Hacking, that meant replacing a platform we rebuilt from scratch every year with a reusable system that now saves 100+ developer hours annually.
+const SLOP = `One thing my resume doesn't show well is how I pick problems. I usually start with something that frustrates me or the people around me, and the project becomes a way to fix it. As Platform Lead for Cedar Club, that meant replacing a portal we rebuilt from scratch every year with a reusable system that now saves 60+ engineering hours annually.
 
-Lately I've been more interested in AI systems that take action instead of just generating text. For Carbonproxy, a project that won 1st Place (Virtual Track) at HackDuke 2025, I built a vector-based memory system. Instead of sending the full conversation history, it retrieves relevance-scored context for each request, which cut token usage by about 86%.
+Lately I've been more interested in AI systems that take action instead of just generating text. For TraceCache, a project that won 1st Place (Systems Track) at RiverHack 2025, I built a vector-based retrieval index. Instead of scanning the full log archive, it loads scored context per query, which cut query latency by about 55%.
 
-I tend to favor reliable, maintainable solutions over clever ones, and I have a hard time walking away from a problem I haven't solved. I'm a CS student at the University at Buffalo, and I'm looking for an internship where I can learn how experienced engineers make those decisions on systems people actually depend on.`;
+I tend to favor reliable, maintainable solutions over clever ones, and I have a hard time walking away from a problem I haven't solved. I'm a CS student at State University, and I'm looking for an internship where I can learn how experienced engineers make those decisions on systems people actually depend on.`;
 
 test("AI-sounding phrasing is caught even when every fact is real", () => {
   const flagged = writingTells(polishAnswer(SLOP));
   const about = (start: string) => flagged.find((t) => t.sentence.startsWith(start))?.problem ?? "";
   expect(about("One thing my resume")).toContain("framing opener");
   expect(about("I usually start")).toContain("states a trait");
-  expect(about("For Carbonproxy")).toContain("award");
-  expect(about("Instead of sending")).toContain("contrast");
+  expect(about("For TraceCache")).toContain("award");
+  expect(about("Instead of scanning")).toContain("contrast");
   expect(about("I tend to favor")).toContain("states a trait");
   expect(about("I'm a CS student")).toContain("growth");
-  // "1st" and "2025" are not results; 100+ and 86% are.
+  // "1st" and "2025" are not results; 60+ and 55% are.
   expect(flagged.some((t) => /numbers in total/.test(t.problem))).toBe(false);
   // "actually" is dropped outright.
   expect(polishAnswer(SLOP)).toContain("systems people depend on");
 
-  const plain = "Every year UB Hacking's web team rebuilt the event platform from scratch, and every year the same bugs came back because nobody who'd fixed them was still around. When I became Web Lead I stopped the rebuild and spent most of the fall cutting features from the plan, since anything I added the next team would have to maintain. The system we ended up with has run the event for 700+ participants, and this year's team changed it instead of replacing it.";
+  const plain = "Every year Cedar Club's team rebuilt the scheduling portal from scratch, and every year the same bugs came back because nobody who'd fixed them was still around. When I became Platform Lead I stopped the rebuild and spent most of the fall cutting features from the plan, since anything I added the next team would have to maintain. The portal we ended up with has run logistics for 450+ coordinators, and this year's team extended it instead of replacing it.";
   expect(writingTells(plain)).toEqual([]);
   // An award is fine when the question asks about one.
-  expect(writingTells("Carbonproxy won 1st place at HackDuke.", { question: "What achievement are you proudest of?" })).toEqual([]);
+  expect(writingTells("TraceCache won 1st place at RiverHack.", { question: "What achievement are you proudest of?" })).toEqual([]);
 });
 
 test("a custom prompt replaces the built-in one, a skill is added on top, and the reply format always stays", () => {
@@ -82,10 +82,10 @@ async function signedIn(): Promise<APIRequestContext> {
 
 const profile = {
   name: "Alex Doe", skills: ["PostgreSQL"], education: [], projects: [],
-  experience: [{ id: "e1", company: "UB Hacking", title: "Web Lead", bullets: ["Built a registration system with TypeScript and PostgreSQL for 700+ participants"] }],
+  experience: [{ id: "e1", company: "Cedar Club", title: "Platform Lead", bullets: ["Built a volunteer scheduling portal with TypeScript and PostgreSQL for 450+ coordinators"] }],
 };
-const SLOPPY_ANSWER = "One thing my resume doesn't show is how I pick problems. I tend to favor reliable solutions over clever ones. At UB Hacking I built a registration system for 700+ participants.";
-const PLAIN_ANSWER = "At UB Hacking the registration tool fell over every year, so I rebuilt it as one system the next team could keep. It has run the event for 700+ participants.";
+const SLOPPY_ANSWER = "One thing my resume doesn't show is how I pick problems. I tend to favor reliable solutions over clever ones. At Cedar Club I built a scheduling portal for 450+ coordinators.";
+const PLAIN_ANSWER = "At Cedar Club the scheduling tool fell over every year, so I rebuilt it as one portal the next team could keep. It has run events for 450+ coordinators.";
 
 test("with the built-in prompt, an AI-sounding answer is revised", async () => {
   const fake = await fakeModel([JSON.stringify({ optimizedAnswer: SLOPPY_ANSWER }), JSON.stringify({ optimizedAnswer: PLAIN_ANSWER })]);
@@ -133,7 +133,7 @@ test("a user's own prompt and skill are used for that task, and style is left to
     expect(prompt).toContain('"optimizedAnswer"');
     // No style revision with a custom prompt; the facts are all supported, so nothing is cut.
     expect(fake.prompts).toHaveLength(1);
-    expect((await res.json()).optimizedAnswer).toContain("At UB Hacking I built a registration system");
+    expect((await res.json()).optimizedAnswer).toContain("At Cedar Club I built a scheduling portal");
   } finally {
     await api.dispose();
     fake.close();
@@ -141,7 +141,7 @@ test("a user's own prompt and skill are used for that task, and style is left to
 });
 
 test("a custom résumé prompt and skill reach bullet tailoring", async () => {
-  const fake = await fakeModel([JSON.stringify({ experienceBulletsById: { e1: ["Built a PostgreSQL registration system for 700+ participants"] }, projectBulletsById: {} })]);
+  const fake = await fakeModel([JSON.stringify({ experienceBulletsById: { e1: ["Built a PostgreSQL scheduling portal for 450+ coordinators"] }, projectBulletsById: {} })]);
   const api = await signedIn();
   try {
     const res = await api.post("/api/ai/generate", {

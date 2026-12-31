@@ -27,7 +27,7 @@ test("Achievements is an optional section in every template", async () => {
     await api.post("/api/auth/callback/credentials", { form: { csrfToken, email, password } });
 
     // Saved with the profile and read back.
-    const lines = "**1st Place (Virtual Track)**, HackDuke | **2nd Place Overall**, HackHarvard & Co 100%\n**Best Use of AI**, HackIllinois";
+    const lines = "**1st Place (Systems Track)**, RiverHack | **2nd Place Overall**, Metro & Co 100%\n**Best Accessibility Tool**, OpenBuild";
     expect((await api.put("/api/database/profiles/me", { data: profile(lines) })).ok()).toBeTruthy();
     expect((await (await api.get("/api/database/profiles/me")).json()).profile.achievements).toBe(lines);
 
@@ -36,10 +36,10 @@ test("Achievements is an optional section in every template", async () => {
       expect(res.status(), template).toBe(200);
       const text = await pdfText(Buffer.from(await res.body()));
       expect(text, template).toMatch(/Achievements/i);
-      expect(text, template).toContain("1st Place (Virtual Track), HackDuke");
-      expect(text, template).toContain("HackHarvard & Co 100%");
+      expect(text, template).toContain("1st Place (Systems Track), RiverHack");
+      expect(text, template).toContain("Metro & Co 100%");
       expect(text, template).not.toContain("**");
-      expect(text, template).toContain("Best Use of AI, HackIllinois");
+      expect(text, template).toContain("Best Accessibility Tool, OpenBuild");
 
       const blank = await api.post("/api/extension/resume-pdf", { data: { profile: profile(""), resumeDoc: doc(template) } });
       expect(blank.status(), template).toBe(200);

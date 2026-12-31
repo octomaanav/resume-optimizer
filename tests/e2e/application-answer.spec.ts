@@ -10,7 +10,7 @@ test("answers lose em dashes, stock phrases and self-grading filler", () => {
   expect(out).toBe("Gauntlet ships AI products weekly, that fits how I work. I used Redis for a cache.");
   expect(polishAnswer("It took 10–15 minutes before.")).toBe("It took 10–15 minutes before.");
   // Dots inside names and numbers don't end a sentence (they used to drop the text before them).
-  expect(polishAnswer("QueueUp was my first Next.js app. I used Node.js and Python 3.12 there. Both projects show how much I care.")).toBe("QueueUp was my first Next.js app. I used Node.js and Python 3.12 there.");
+  expect(polishAnswer("ShiftBoard was my first Next.js app. I used Node.js and Python 3.12 there. Both projects show how much I care.")).toBe("ShiftBoard was my first Next.js app. I used Node.js and Python 3.12 there.");
   expect(polishAnswer("I'm excited about this role because it aligns with my focus. The work deeply resonates with me.")).toBe("I'm interested in this role because it fits my focus. The work appeals to me.");
   // A plain lesson is allowed; grading oneself still isn't.
   expect(polishAnswer("I built a scheduler. That experience taught me how small decisions affect someone's day.")).toBe("I built a scheduler. That experience taught me how small decisions affect someone's day.");
@@ -34,8 +34,8 @@ const synthetic = {
   name: "Alex Doe", skills: ["Redis", "Python"], education: [],
   experience: [{ id: "e1", company: "Northwind", title: "Backend Intern", bullets: ["Added Redis caching to the order API, cutting latency by 40%", "Wrote a Python job that cleans stale uploads"] }],
   projects: [
-    { id: "p1", name: "Inspecto", tech: ["React Native"], bullets: ["Voice-driven inspection pipeline that turns spoken notes and photos into a report in under 60 seconds", "Synced inspection reports across mobile, backend and dashboard"] },
-    { id: "p2", name: "QueueUp", tech: ["Next.js"], bullets: ["Office-hours queue that replaced whiteboard signups for 300 students", "Learned Next.js server actions in a weekend to ship the first version"] },
+    { id: "p1", name: "InventoryScan", tech: ["React Native"], bullets: ["Barcode-driven warehouse tool that turns scanner notes and photos into stock logs in under 30 seconds", "Synced stock updates across mobile, backend and dashboard"] },
+    { id: "p2", name: "ShiftBoard", tech: ["Next.js"], bullets: ["Shift scheduling tool that replaced spreadsheet signups for 300 staff", "Learned Next.js server actions in a weekend to ship the first version"] },
   ],
 };
 
@@ -43,7 +43,7 @@ test("a question's description parts are each answered, and stories other answer
   expect(questionParts("Tell us why you're a fit for this role\nWhy are you interested in this role? What is your experience working with older adults and their families? What is your experience working in the care management setting?"))
     .toEqual(["Tell us why you're a fit for this role", "Why are you interested in this role?", "What is your experience working with older adults and their families?", "What is your experience working in the care management setting?"]);
   expect(questionParts("Why us?")).toEqual(["Why us?"]);
-  const other = "So we built a voice-driven AI pipeline: they talk and take photos, and the system turns that into a report synced across mobile, backend, and a dashboard. Inspection time dropped.";
+  const other = "So we built a barcode warehouse pipeline: workers scan labels and take photos, and the system turns that into stock logs synced across mobile, backend, and a dashboard. Audit time dropped.";
   expect([...entriesUsedIn(synthetic as never, [other])]).toEqual(["p1"]);
   expect([...entriesUsedIn(synthetic as never, ["At Northwind I made the API faster."])]).toEqual(["e1"]);
   expect(entriesUsedIn(synthetic as never, []).size).toBe(0);
@@ -54,7 +54,7 @@ test("a question's description parts are each answered, and stories other answer
   expect(unansweredParts(["Why us?"], "Because.")).toEqual([]);
 
   // Retelling the prompt's fictional example as the candidate's own story is caught.
-  const mine = "Built Next Up, an office-hours queue for UB students. Tutored first-years.";
+  const mine = "Built ShiftBoard, a shift scheduling tool for campus staff. Assisted first-years.";
   const echoed = echoedExample(["I don't have patient experience.", "I reduced appointment no-shows through automated reminders at a university advising office."], mine);
   expect(echoed.map((e) => e.sentence)).toEqual(["I reduced appointment no-shows through automated reminders at a university advising office."]);
   // Words that are really the candidate's don't count.
@@ -65,7 +65,7 @@ test("answers cover every part, skip stories already told and redraft instead of
   const prompts: string[] = [];
   const replies = [
     "I learned Kubernetes in a week at Northwind. It made the order API faster.",
-    "QueueUp was my first Next.js app, so I learned server actions over a weekend by building the signup flow first and reading the docs as I hit each wall.",
+    "ShiftBoard was my first Next.js app, so I learned server actions over a weekend by building the signup flow first and reading the docs as I hit each wall.",
   ];
   const fake = createServer((req, res) => {
     let body = "";
@@ -94,7 +94,7 @@ test("answers cover every part, skip stories already told and redraft instead of
         kind: "applicationAnswer", profile: synthetic,
         jd: "Acme Care is hiring a software engineer. You will work with Kubernetes, Redis and Next.js.",
         applicationQuestion: "Share an example of learning a new system or technology quickly.\nWhat was new to you? How did you get up to speed?",
-        otherAnswers: ["We built a voice-driven inspection pipeline: inspectors talk and take photos, and a report syncs across mobile, backend and the dashboard."],
+        otherAnswers: ["We built a barcode warehouse pipeline: workers scan labels and take photos, and stock logs sync across mobile, backend and the dashboard."],
       },
     });
     expect(res.status(), await res.text()).toBe(200);
@@ -105,16 +105,16 @@ test("answers cover every part, skip stories already told and redraft instead of
     expect(prompts[0]).toContain("3. How did you get up to speed?");
     // The story the other answer told isn't offered again; the other answer is shown so it isn't echoed.
     const work = prompts[0].match(/RELEVANT WORK:\n([\s\S]*?)\n\n(?:NOTES|JOB DESCRIPTION)/)?.[1] ?? "";
-    expect(work).toContain("QueueUp");
-    expect(work).not.toContain("Inspecto");
-    expect(prompts[0]).toContain("OTHER ANSWERS:\n- We built a voice-driven inspection pipeline");
+    expect(work).toContain("ShiftBoard");
+    expect(work).not.toContain("InventoryScan");
+    expect(prompts[0]).toContain("OTHER ANSWERS:\n- We built a barcode warehouse pipeline");
     expect(prompts[0]).toContain("Never invent skills, motivations");
     // The invented skill caused a redraft quoting the sentence, and the clean redraft won.
     expect(prompts).toHaveLength(2);
     // The revision edits the previous answer instead of starting over.
     expect(prompts[1]).toContain("Your previous answer:\nI learned Kubernetes in a week at Northwind.");
     expect(prompts[1]).toContain('- "I learned Kubernetes in a week at Northwind."');
-    expect(out.optimizedAnswer).toContain("QueueUp");
+    expect(out.optimizedAnswer).toContain("ShiftBoard");
     expect(out.removedClaims).toEqual([]);
   } finally {
     await api.dispose();

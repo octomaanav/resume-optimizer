@@ -43,7 +43,7 @@ How to rewrite each bullet:
 1. Start with a strong past-tense verb. Never start with the same words as the source bullet, and never return a bullet unchanged.
    Each source bullet has an (Emphasise: ...) note; put those words near the start. Never copy the note itself into a bullet.
 2. Put the part most relevant to the job first. Use the job's exact wording for skills and tasks the bullet already shows (see 'Job skills this entry shows').
-3. Shape: what you did + how (tools from that entry) + the result, keeping the source's numbers exactly ("700+" stays "700+").
+3. Shape: what you did + how (tools from that entry) + the result, keeping the source's numbers exactly ("45%" stays "45%").
 4. One sentence, 15-35 words, no period at the end.
 
 Never:

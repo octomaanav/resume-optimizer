@@ -1821,7 +1821,7 @@ function hasSeparateCountryCode(el) {
 }
 
 /**
- * "(+1) 716-547-1887" → "716-547-1887" for a box whose country code is picked
+ * "(+1) 555-010-1234" → "555-010-1234" for a box whose country code is picked
  * separately. Workday accepts digits only there.
  */
 function phoneForNumberBox(el, phone) {
@@ -2522,7 +2522,7 @@ function openFieldMenu(field, el, btn) {
         </span>
       </button>
       <div class="ro-ai-menu-custom" hidden>
-        <textarea placeholder="e.g. Use my Web Lead role and focus on how I led the team and shipped the project."></textarea>
+        <textarea placeholder="e.g. Focus on my Backend Engineer role and how I cut API latency."></textarea>
         <div class="ro-ai-menu-row">
           <button type="button" class="ro-ai-menu-back" data-act="back">Back</button>
           <button type="button" class="ro-ai-menu-submit" data-act="submit">Generate</button>

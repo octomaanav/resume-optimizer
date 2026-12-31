@@ -166,7 +166,7 @@ function nameScore(headerLine: string, name: string): number {
   if (!n) return 0;
   if (h === n) return 3;
   if (h.startsWith(`${n} `)) return 2;
-  // "University at Buffalo – SUNY" in the PDF, "University at Buffalo - SUNY" in the profile.
+  // "State University – North Campus" in the PDF, "State University - North Campus" in the profile.
   if (n.startsWith(`${h} `) || h.split(" ").slice(0, n.split(" ").length).join(" ") === n) return 1;
   return 0;
 }

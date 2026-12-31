@@ -37,7 +37,7 @@ highly optimized, human-sounding application materials that pass ATS screening A
 8. **Bold the most scannable element per bullet.** Within each bullet, bold the single element a recruiter's eye
    should land on when skimming at speed. This includes:
    - Impact metrics: "**47%** reduction in load time", "cut costs by **$80K/yr**"
-   - Notable achievements: "**2nd place** at HackHarvard", "**top 3** of 200 teams"
+   - Notable achievements: "**1st place** at Metro Hack", "**top 3** of 150 teams"
    - Scale signals: "**50K DAU**", "**12-person** cross-functional team", "**Fortune 500** client"
    Bold exactly 1 element per bullet. Do not bold the action verb. Do not bold entire phrases or sentences.
 9. **Em dashes are sparingly used.** Use an em dash (—) only when it creates a strong contrast or pivot that a comma
@@ -105,7 +105,7 @@ Examples of the transformation:
 
 **Bolding rule — bold the most scannable element per bullet:**
 - Metrics: "reduced load time by **47%**", "closed **$2.1M** in new ARR"
-- Achievements: "won **2nd place** at HackHarvard", "ranked **top 5** of 180 submissions"
+- Achievements: "won **1st place** at Metro Hack", "ranked **top 5** of 180 submissions"
 - Scale: "scaled to **50K DAU**", "served **Fortune 500** clients", "led **8-engineer** team"
 - Bold exactly 1 thing per bullet. Not the verb. Not a full phrase. Just the sharpest hook.
 

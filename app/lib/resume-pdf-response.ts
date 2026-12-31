@@ -39,7 +39,7 @@ export const ResumePdfBodySchema = z.object({
   }).optional(),
 });
 
-/** "Manav Sharma" → "Manav_Sharma_Resume.pdf": the name a recruiter sees on the upload. */
+/** "Alex Morgan" → "Alex_Morgan_Resume.pdf": the name a recruiter sees on the upload. */
 export function resumeFilename(profile: Pick<Profile, "name">) {
   const base = (profile.name ?? "").normalize("NFKD").replace(/[^\w\s-]/g, "").trim().replace(/\s+/g, "_");
   return `${base || "Resume"}${base ? "_Resume" : ""}.pdf`;

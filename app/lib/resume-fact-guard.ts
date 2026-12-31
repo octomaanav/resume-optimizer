@@ -88,11 +88,11 @@ supervise directed headed spearheaded architected`);
 const JD_WORD_BUDGET = 3;
 
 const digits = (text: string) => new Set((text.normalize('NFKC').replace(/(?<=\d),(?=\d{3})/g, '').match(/(?<![a-z\d.])\d+(?:\.\d+)?/gi) ?? []));
-/** "100+ hours" -> 100: {hours}. A rewrite may not attach a number to a different thing. */
+/** "20+ hours" -> 20: {hours}. A rewrite may not attach a number to a different thing. */
 function numberUnits(text: string) {
   const units = new Map<string, Set<string>>();
   const clean = text.normalize('NFKC').replace(/(?<=\d),(?=\d{3})/g, '').toLowerCase();
-  // Only bare counts ("100+ hours"); "40% through" and "2x peak" have no unit.
+  // Only bare counts ("20+ hours"); "40% through" and "2x peak" have no unit.
   for (const m of clean.matchAll(/(?<![a-z\d.])(\d+(?:\.\d+)?)(\+?\s*%|\+?\s*x\b)?\+?\s*([a-z]+)?/g)) {
     if (m[2]) continue;
     if (!units.has(m[1])) units.set(m[1], new Set());

@@ -75,7 +75,7 @@ Bold exactly **one** element per bullet — the single thing a recruiter's eye s
 
 **What to bold:**
 - Numbers and percentages: `cut costs by **$80K/yr**`, `improved retention by **34%**`
-- Hackathon/competition results: `won **2nd place** at HackHarvard`, `ranked **top 3** of 120 teams`
+- Competition results: `won **1st place** at Metro Hack`, `ranked **top 3** of 120 teams`
 - Scale signals: `serving **50K DAU**`, `across **8-engineer** team`, `for **Fortune 500** client`
 - Time saved / speed: `from **4 hours to 20 minutes**`, `shipped in **3 weeks**`
 
@@ -88,7 +88,7 @@ Bold exactly **one** element per bullet — the single thing a recruiter's eye s
 Good bolding:
 - `Cut deployment time by **60%** by containerizing services with Docker`
 - `Closed **$3.4M** in new ARR, finishing at 118% of quota`
-- `Won **2nd place** at HackHarvard among 200+ teams with an IoT safety device`
+- `Won **1st place** among 150 teams with an open-source distributed tracing tool`
 
 Bad bolding:
 - `**Cut deployment time by 60%** by containerizing services with Docker` (entire phrase — too much)

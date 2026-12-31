@@ -81,7 +81,7 @@ function numberContextsOf(text: string) {
  * Sentences that say the candidate has a skill or a number none of their own
  * material (profile, base letter, notes) shows. When a sentence names a job or
  * project, its skills and numbers must come from that entry, so a real fact
- * can't be pinned on the wrong one ("At UB Hacking I cut latency 40%" when the
+ * can't be pinned on the wrong one ("At Northstar I cut latency 40%" when the
  * 40% was at Mimeo). Words about the job, the team or the hiring company
  * ("your need for Kafka") are not claims.
  */

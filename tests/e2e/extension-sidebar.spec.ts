@@ -771,7 +771,7 @@ test("the generate-with-instructions box keeps what was typed, whatever the page
     const sent: Record<string, unknown>[] = [];
     await session.context.route(`${APP}/api/ai/generate`, (route) => {
       sent.push(route.request().postDataJSON());
-      return route.fulfill({ json: { optimizedAnswer: "I led the web team." } });
+      return route.fulfill({ json: { optimizedAnswer: "I led the API migration." } });
     });
     // A page that styles every textarea and button, ticks a clock, counts the
     // keys it sees, and removes elements it didn't render.
@@ -790,15 +790,15 @@ test("the generate-with-instructions box keeps what was typed, whatever the page
     await page.locator('.ro-ai-menu [data-act="custom"]').click();
     await expect(page.locator('.ro-ai-menu [data-act="generate"]')).toBeHidden();
     const box = page.locator(".ro-ai-menu textarea");
-    await box.pressSequentially("Use my web lead role", { delay: 10 });
+    await box.pressSequentially("Use my backend role", { delay: 10 });
     expect(await box.evaluate((e) => [getComputedStyle(e).letterSpacing, parseFloat(getComputedStyle(e).lineHeight) > 12])).toEqual(["normal", true]);
     expect(await page.evaluate(() => (window as any).keys)).toBe(0); // eslint-disable-line @typescript-eslint/no-explicit-any
     await page.evaluate(() => (window as any).sweep()); // eslint-disable-line @typescript-eslint/no-explicit-any
     await page.waitForTimeout(2500);
-    await expect(box).toHaveValue("Use my web lead role");
+    await expect(box).toHaveValue("Use my backend role");
     await page.locator('.ro-ai-menu [data-act="submit"]').click();
-    await expectSoon(page.locator("#why")).toHaveValue("I led the web team.");
-    expect(sent[0].customInstructions).toBe("Use my web lead role");
+    await expectSoon(page.locator("#why")).toHaveValue("I led the API migration.");
+    expect(sent[0].customInstructions).toBe("Use my backend role");
     await expect(page.locator(".ro-ai-menu")).toHaveCount(0);
   } finally { await session.context.close(); }
 });
@@ -809,9 +809,9 @@ test("an AI answer is asked the whole question, with the form's other answers an
     const sent: Record<string, unknown>[] = [];
     await session.context.route(`${APP}/api/ai/generate`, (route) => {
       sent.push(route.request().postDataJSON());
-      return route.fulfill({ json: { optimizedAnswer: "I haven't worked with older adults yet, but I tutor first-years every week." } });
+      return route.fulfill({ json: { optimizedAnswer: "I haven't worked with older adults yet, but I mentor junior teammates every week." } });
     });
-    const other = "At a hackathon we built a voice-driven inspection pipeline that turns spoken notes and photos into a report.";
+    const other = "Last term we built an inventory tracker that scans barcode labels and syncs warehouse stock counts.";
     // Ashby-style: a short label, the real questions in a description under it, a character counter.
     const html = `<!doctype html><meta charset="utf-8"><title>Apply</title><form id="application_form">
       <div class="question"><label for="fit">Tell us why you're a fit for this role</label>

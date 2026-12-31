@@ -7,13 +7,13 @@ import { fitAnswer } from "../../app/lib/ai-generate";
 // back within it, and a limit must be read the way the form means it.
 
 const words = (t: string) => t.split(/\s+/).filter(Boolean).length;
-const answer = "I built a queue so students stop waiting in line. It now serves 400 students a week. " +
+const answer = "I built a scheduler so coordinators stop tracking sheets. It tracks 400 routes a week. " +
   "I learned to ship small and measure. That is the job I want next.";
 
 test("an answer over a character limit drops whole sentences first", () => {
-  const out = fitAnswer(answer, 90, 0);
-  expect(out.length).toBeLessThanOrEqual(90);
-  expect(out).toBe("I built a queue so students stop waiting in line. It now serves 400 students a week.");
+  const out = fitAnswer(answer, 92, 0);
+  expect(out.length).toBeLessThanOrEqual(92);
+  expect(out).toBe("I built a scheduler so coordinators stop tracking sheets. It tracks 400 routes a week.");
 });
 
 test("an answer over a word limit drops whole sentences first", () => {
@@ -23,8 +23,8 @@ test("an answer over a word limit drops whole sentences first", () => {
 });
 
 test("one long sentence is cut at a whole word within either limit", () => {
-  const long = "I rebuilt the check-in flow for a 700-person hackathon with React, a Postgres queue and printed badges, " +
-    "which let volunteers clear the line in minutes instead of an hour and freed them for judging";
+  const long = "I rebuilt the ticketing workflow for a regional transit conference with React, a Postgres backend and printed passes, " +
+    "which let staff clear the line in minutes instead of an hour and freed them for operations";
   const byWords = fitAnswer(long, 0, 12);
   expect(words(byWords)).toBe(12);
   expect(long.startsWith(byWords)).toBe(true);

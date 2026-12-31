@@ -38,7 +38,7 @@ ${paragraphs.join("\n\n")}
 `;
 }
 
-/** "Manav Sharma" → "Manav_Sharma_Cover_Letter.pdf". */
+/** "Alex Morgan" → "Alex_Morgan_Cover_Letter.pdf". */
 export function coverLetterFilename(name: string) {
   const base = (name ?? "").normalize("NFKD").replace(/[^\w\s-]/g, "").trim().replace(/\s+/g, "_");
   return `${base ? `${base}_` : ""}Cover_Letter.pdf`;

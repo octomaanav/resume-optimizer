@@ -64,7 +64,7 @@ export const GenerateRequestSchema = z.object({
   draftAnswer: z.string().max(20_000).optional().default(""),
   /** Answers already written in the form's other fields; their stories aren't retold. */
   otherAnswers: z.array(z.string().max(2000)).max(6).optional().default([]),
-  /** Free-text user guidance, e.g. "use my Web Lead role and focus on leadership". */
+  /** Free-text user guidance, e.g. "use my Backend Intern role and focus on ownership". */
   customInstructions: z.string().max(5_000).optional().default(""),
   /** The user's own prompt and skill per task (Settings → Prompts & skills); blank = built-in. */
   aiPrompts: AiPromptsSchema.optional().default({}),

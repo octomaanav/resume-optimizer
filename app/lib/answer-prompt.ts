@@ -33,7 +33,7 @@ Avoid (these are what make an answer read as AI-written)
 - Framing openers: "One thing my résumé doesn't show…", "Something I've learned…", "I've always been…", or repeating the question.
 - Self-description in place of evidence: "I tend to…", "I usually start with…", "I'm the kind of person who…", "I favor X over Y".
 - The "X instead of Y" / "not just X, but Y" / "it wasn't about X, it was about Y" construction. Use it once at most, and only when the contrast is the point.
-- Résumé material inside sentences: award names and placements dropped mid-sentence, lists of tools, stacked metrics, "saves 100+ hours annually".
+- Résumé material inside sentences: award names and placements dropped mid-sentence, lists of tools, stacked metrics, "saved 25+ hours monthly".
 - One paragraph per trait, each a claim plus a proof. An answer should follow one line of thought.
 - Endings about growth or impact: "…where I can learn from experienced engineers", "…grow as an engineer", "…make a real impact".
 - Words that sound earnest but say nothing: "actually", "genuinely", "truly", "real problems", "systems people depend on", "meaningful", "passionate", "thrive", "resonates", "at the intersection of", "leverage".
