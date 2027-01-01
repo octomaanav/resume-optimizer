@@ -8,6 +8,8 @@
 
 /** The Tailr extension's Chrome Web Store listing. */
 export const CHROME_EXTENSION_URL = "https://chromewebstore.google.com/detail/cloemoflhjpenfolneikiaifnoemjjgb";
+/** The open-source Tailr repository on GitHub. */
+export const GITHUB_REPO_URL = "https://github.com/octomaanav/resume-optimizer";
 /** Where "Send feedback" in the app and on the landing page writes to. */
 export const FEEDBACK_EMAIL = "maanav.vashist@gmail.com";
 

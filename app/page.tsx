@@ -3,8 +3,8 @@
 import { useState } from "react";
 import Link from "next/link";
 import { useSession } from "next-auth/react";
-import { ArrowRight, ArrowUpRight, Check, Copy, FileText, Mail, MessageSquareText, Plus, Puzzle, Sparkles } from "lucide-react";
-import { CHROME_EXTENSION_URL } from "./lib/constants";
+import { ArrowRight, ArrowUpRight, Check, Copy, FileText, Mail, MessageSquareText, Plus, Puzzle, Sparkles, Star } from "lucide-react";
+import { CHROME_EXTENSION_URL, GITHUB_REPO_URL } from "./lib/constants";
 import { useWorkspace } from "./lib/workspace-context";
 import { buttonPrimary, buttonSecondary } from "./components/ui";
 import { formatListTimestamp } from "./lib/format-date";
@@ -106,6 +106,20 @@ function Dashboard() {
               </span>
             </li>
           </ol>
+        </section>
+        <section className="workbench-panel mt-4" aria-labelledby="opensource-title">
+          <h2 id="opensource-title" className="text-sm font-semibold">Self-host &amp; own your data</h2>
+          <p className="mt-1 text-xs leading-relaxed text-muted">
+            Want full control of your data or to customize Tailr to your liking? Clone the repo and run your own copy — a star is appreciated!
+          </p>
+          <a
+            href={GITHUB_REPO_URL}
+            target="_blank"
+            rel="noopener noreferrer"
+            className={`${buttonSecondary} mt-3`}
+          >
+            <Star size={14} /> Star or clone on GitHub <ArrowUpRight size={14} />
+          </a>
         </section>
       </div>
     </div>

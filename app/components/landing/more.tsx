@@ -2,8 +2,8 @@
 import { useState } from "react";
 import { Mark, CompanyMark } from "../brand";
 import Link from "next/link";
-import { Puzzle, Check, Plus, RotateCcw, ArrowUpRight } from "lucide-react";
-import { CHROME_EXTENSION_URL } from "../../lib/constants";
+import { Puzzle, Check, Plus, RotateCcw, ArrowUpRight, Star } from "lucide-react";
+import { CHROME_EXTENSION_URL, GITHUB_REPO_URL } from "../../lib/constants";
 const questions = [
   [
     "Do I need an account?",
@@ -20,6 +20,10 @@ const questions = [
   [
     "Does Tailr submit applications for me?",
     "You control submission. The Chrome extension helps fill the form and adds a record to Applications after you submit. You can also add a job manually.",
+  ],
+  [
+    "Can I self-host Tailr and control my own data?",
+    "Yes. Tailr is open source—clone the repo to run your own instance, keep full control of your data, and customize templates, prompts, or tools to your liking. A GitHub star is always appreciated.",
   ],
 ];
 import { jobs } from "./demo-data";
@@ -119,12 +123,27 @@ export default function More({ systems }: { systems: boolean }) {
       </section>
       <section className="cta bg-wash">
         <div className="wrap flex flex-wrap justify-between items-center gap-8">
-          <h2 className="display">
-            Start with <em>your profile.</em>
-          </h2>
-          <Link href="/signup" className="land-btn land-primary">
-            Get started
-          </Link>
+          <div>
+            <h2 className="display">
+              Start with <em>your profile.</em>
+            </h2>
+            <p className="mt-3 max-w-xl text-sm text-muted">
+              Want full control of your data and workflows? Clone the repo to self-host and customize Tailr to your liking—a star is appreciated.
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-3">
+            <a
+              href={GITHUB_REPO_URL}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="land-btn land-outline"
+            >
+              <Star size={16} /> Star / Clone repo
+            </a>
+            <Link href="/signup" className="land-btn land-primary">
+              Get started
+            </Link>
+          </div>
         </div>
       </section>
       <footer className="wrap py-9 flex items-center justify-between">
@@ -133,6 +152,7 @@ export default function More({ systems }: { systems: boolean }) {
           Tailr
         </span>
         <nav aria-label="Footer" className="flex flex-wrap items-center gap-5 text-sm text-muted">
+          <a href={GITHUB_REPO_URL} target="_blank" rel="noopener noreferrer" className="hover:text-foreground">GitHub</a>
           <a href={CHROME_EXTENSION_URL} target="_blank" rel="noopener noreferrer" className="hover:text-foreground">Chrome extension</a>
           <Link href="/privacy" className="hover:text-foreground">Privacy</Link>
           <Link href="/signup" className="hover:text-foreground">Create an account</Link>
