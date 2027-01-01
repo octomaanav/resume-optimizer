@@ -46,3 +46,29 @@ export function CompanyMark({ name, size = 38 }: { name: string; size?: number }
     </span>
   );
 }
+
+/** Shared footer credit line linking to the makers. */
+export function MakerCredits({ className = "" }: { className?: string }) {
+  return (
+    <span className={className}>
+      made with ❤️{" "}
+      <a
+        href="https://manav-dev.web.app/"
+        target="_blank"
+        rel="noopener noreferrer"
+        className="font-medium text-foreground underline decoration-border-hover underline-offset-4 hover:text-accent hover:decoration-accent"
+      >
+        manav
+      </a>{" "}
+      and{" "}
+      <a
+        href="https://www.linkedin.com/in/atharva-badgujar-80ab8920b/"
+        target="_blank"
+        rel="noopener noreferrer"
+        className="font-medium text-foreground underline decoration-border-hover underline-offset-4 hover:text-accent hover:decoration-accent"
+      >
+        atharva
+      </a>
+    </span>
+  );
+}

@@ -23,7 +23,7 @@ import { AuthHeader } from "./components/auth-header";
 import { NavLinkPending } from "./components/nav-link-pending";
 import { ThemeToggle } from "./components/theme-toggle";
 import { ProductTour, openProductTour } from "./components/tour/product-tour";
-import { Mark } from "./components/brand";
+import { MakerCredits, Mark } from "./components/brand";
 import { WorkspaceProvider, useWorkspace } from "./lib/workspace-context";
 import { isWorkspaceEmpty } from "./lib/workspace-empty";
 import { CHROME_EXTENSION_URL, feedbackMailto } from "./lib/constants";
@@ -176,6 +176,9 @@ function ShellBody({ children }: { children: React.ReactNode }) {
           <div key={pathname} className="reveal">
             <WorkspaceGuard loadError={loadError}>{children}</WorkspaceGuard>
           </div>
+          <footer className="mt-12 border-t border-border pt-4 text-xs text-muted">
+            <MakerCredits />
+          </footer>
         </main>
       </div>
       <ProductTour />

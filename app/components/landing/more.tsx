@@ -1,6 +1,6 @@
 "use client";
 import { useState } from "react";
-import { Mark, CompanyMark } from "../brand";
+import { Mark, CompanyMark, MakerCredits } from "../brand";
 import Link from "next/link";
 import { Puzzle, Check, Plus, RotateCcw, ArrowUpRight, Star } from "lucide-react";
 import { CHROME_EXTENSION_URL, GITHUB_REPO_URL } from "../../lib/constants";
@@ -146,11 +146,14 @@ export default function More({ systems }: { systems: boolean }) {
           </div>
         </div>
       </section>
-      <footer className="wrap py-9 flex items-center justify-between">
-        <span className="land-brand inline-flex items-center gap-2">
-          <Mark />
-          Tailr
-        </span>
+      <footer className="wrap py-9 flex flex-wrap items-center justify-between gap-4">
+        <div className="flex flex-wrap items-center gap-4">
+          <span className="land-brand inline-flex items-center gap-2">
+            <Mark />
+            Tailr
+          </span>
+          <MakerCredits className="text-sm text-muted" />
+        </div>
         <nav aria-label="Footer" className="flex flex-wrap items-center gap-5 text-sm text-muted">
           <a href={GITHUB_REPO_URL} target="_blank" rel="noopener noreferrer" className="hover:text-foreground">GitHub</a>
           <a href={CHROME_EXTENSION_URL} target="_blank" rel="noopener noreferrer" className="hover:text-foreground">Chrome extension</a>
