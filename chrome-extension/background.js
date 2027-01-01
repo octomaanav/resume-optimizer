@@ -804,7 +804,7 @@ function normalizeJobKey(url) {
   try {
     const u = new URL(url);
     const host = u.hostname.toLowerCase();
-    const cleanPath = u.pathname.replace(/\/application\b|\/apply\b|\/thanks\b/i, "");
+    const cleanPath = u.pathname.replace(/\/(?:application|apply|submission|thanks)(?:\/.*)?$/i, "");
     const names = ["gh_jid", "jk", "vjk", "currentJobId", "jobId", "job_id", "jobid", "reqId", ...(/greenhouse\.io$/.test(host) ? ["token"] : [])];
     const ids = names.filter((n) => u.searchParams.get(n)).map((n) => `${n}=${u.searchParams.get(n)}`);
     return `${host}${cleanPath.replace(/\/+$/, "")}${ids.length ? `?${ids.join("&")}` : ""}`;

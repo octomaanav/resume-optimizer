@@ -27,7 +27,7 @@ export default function CoverLetterDetailPage() {
   const params = useParams();
   const id = String(params.id);
 
-  const [docs, setDocs, storageReady, persistCoverLetters] =
+  const [docs, , storageReady, persistCoverLetters] =
     useHydratedCoverLetters();
   const { coverLetterOptimizations } = useWorkspaceOptimizations();
   const doc = useMemo(
@@ -35,12 +35,18 @@ export default function CoverLetterDetailPage() {
     [docs, id]
   );
 
+  const rawLastOpt = coverLetterOptimizations[id] ?? null;
   const lastOpt = useMemo(() => {
-    return coverLetterOptimizations[id] ?? null;
-  }, [coverLetterOptimizations, id]);
+    if (!rawLastOpt) return null;
+    if (!rawLastOpt.jd.trim() && !rawLastOpt.outputMarkdown.trim()) return null;
+    return rawLastOpt;
+  }, [rawLastOpt]);
 
   const [title, setTitle] = useState("");
   const [template, setTemplate] = useState("");
+  const [saving, setSaving] = useState(false);
+  const [savedToast, setSavedToast] = useState(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
   const hydrateFromDoc = useCallback((d: CoverLetterDoc) => {
     setTitle(d.title);
     setTemplate(d.templateMarkdown ?? "");
@@ -59,12 +65,34 @@ export default function CoverLetterDetailPage() {
     hydrateFromDoc(doc);
   }, [doc, hydrateFromDoc]);
 
-  useUnsavedWarning(!!doc && (title !== doc.title || template !== (doc.templateMarkdown ?? "")));
+  const isDirty = Boolean(doc && (title !== doc.title || template !== (doc.templateMarkdown ?? "")));
+  useUnsavedWarning(isDirty);
 
-  function persist(nextDoc: CoverLetterDoc) {
-    const next = docs.map((d) => (d.id === nextDoc.id ? nextDoc : d));
-    setDocs(next);
-    void persistCoverLetters(next);
+  async function handleSave() {
+    if (!doc || saving) return;
+    setSaveError(null);
+    setSavedToast(false);
+    setSaving(true);
+    const nextDoc: CoverLetterDoc = {
+      ...doc,
+      title: title.trim() || doc.title,
+      templateMarkdown: template,
+      updatedAt: Date.now(),
+    };
+    const prevKey = lastHydrateKey.current;
+    lastHydrateKey.current = `${nextDoc.id}:${nextDoc.updatedAt}`;
+    try {
+      const next = docs.map((d) => (d.id === nextDoc.id ? nextDoc : d));
+      await persistCoverLetters(next);
+      setTitle(nextDoc.title);
+      setSavedToast(true);
+      setTimeout(() => setSavedToast(false), 2000);
+    } catch (e) {
+      lastHydrateKey.current = prevKey;
+      setSaveError(e instanceof Error ? e.message : "Could not save cover letter. Please try again.");
+    } finally {
+      setSaving(false);
+    }
   }
 
   if (!storageReady) {
@@ -118,21 +146,32 @@ export default function CoverLetterDetailPage() {
           </button>
           <button
             type="button"
-            onClick={() => {
-              const nextDoc: CoverLetterDoc = {
-                ...doc,
-                title: title.trim() || doc.title,
-                templateMarkdown: template,
-                updatedAt: Date.now(),
-              };
-              persist(nextDoc);
-            }}
-            className="rounded-md bg-accent px-3 py-2 text-sm font-medium text-on-accent hover:bg-accent-hover"
+            onClick={() => void handleSave()}
+            disabled={saving}
+            className="rounded-md bg-accent px-3 py-2 text-sm font-medium text-on-accent hover:bg-accent-hover disabled:opacity-60"
           >
-            Save
+            {saving ? "Saving…" : savedToast && !isDirty ? "Saved" : isDirty ? "Save changes" : "Save"}
           </button>
         </div>
       </div>
+
+      {saveError ? (
+        <div
+          role="alert"
+          className="rounded-md border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-900 dark:border-red-900/50 dark:bg-red-900/20 dark:text-red-100"
+        >
+          {saveError}
+        </div>
+      ) : null}
+
+      {savedToast && !isDirty ? (
+        <div
+          role="status"
+          className="rounded-md border border-emerald-200 bg-emerald-50 px-4 py-2 text-xs font-medium text-emerald-900 dark:border-emerald-900/50 dark:bg-emerald-950/40 dark:text-emerald-200"
+        >
+          Cover letter saved.
+        </div>
+      ) : null}
 
       <div className="grid gap-4 xl:grid-cols-2">
         <div className="flex flex-col gap-3">

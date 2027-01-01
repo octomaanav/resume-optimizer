@@ -52,86 +52,77 @@ export default function OptimizeResumePage() {
 function SelectionSummary({
   experienceRows,
   projectRows,
-  compact,
 }: {
   experienceRows: Array<{ id: string; label: string | null; dates: string | null }>;
   projectRows: Array<{ id: string; label: string | null; dates: string | null }>;
-  compact?: boolean;
 }) {
   const nExp = experienceRows.length;
   const nProj = projectRows.length;
   if (nExp === 0 && nProj === 0) return null;
 
   return (
-    <div
-      className={
-        compact
-          ? "space-y-3 text-sm"
-          : "rounded-md border border-border bg-zinc-50/80 p-4  dark:bg-zinc-900/40"
-      }
-    >
-      {!compact ? (
-        <p className="flex items-center gap-2 text-xs font-medium uppercase tracking-wide text-muted">
-          <AiMagicIcon size="sm" />
-          Selected for this JD (stage 1)
-        </p>
-      ) : (
-        <p className="flex items-center gap-2 text-xs font-medium uppercase tracking-wide text-muted">
-          <AiMagicIcon size="sm" />
-          Selection
-        </p>
-      )}
-      <div
-        className={
-          compact
-            ? "mt-2 grid gap-4 sm:grid-cols-2"
-            : "mt-3 grid gap-5 sm:grid-cols-2"
-        }
-      >
-        <div>
-          <div className="text-xs font-semibold text-muted">
-            Experience ({nExp})
+    <div className="rounded-lg border border-border bg-surface p-4">
+      <div className="flex items-center justify-between gap-2 pb-2.5 border-b border-border">
+        <h2 className="text-xs font-semibold text-foreground">
+          Selected for this job
+        </h2>
+        <span className="text-[11px] text-muted tabular-nums">
+          {nExp} role{nExp === 1 ? "" : "s"} · {nProj} project{nProj === 1 ? "" : "s"}
+        </span>
+      </div>
+      <div className="mt-3 space-y-3">
+        {nExp > 0 ? (
+          <div>
+            <div className="text-[11px] font-medium text-muted">Experience</div>
+            <ul className="mt-1.5 space-y-1.5">
+              {experienceRows.map((row) => (
+                <li
+                  key={row.id}
+                  className="flex items-baseline justify-between gap-2 rounded-md bg-surface-sunken px-2.5 py-1.5 text-xs"
+                >
+                  <span className="min-w-0 truncate font-medium text-foreground">
+                    {row.label ?? (
+                      <span className="text-amber-700 dark:text-amber-300">
+                        Unknown: <code className="font-mono">{row.id}</code>
+                      </span>
+                    )}
+                  </span>
+                  {row.dates ? (
+                    <span className="shrink-0 text-[11px] text-muted tabular-nums">
+                      {row.dates}
+                    </span>
+                  ) : null}
+                </li>
+              ))}
+            </ul>
           </div>
-          <ul className="mt-2 list-inside list-disc space-y-1.5 text-sm text-zinc-800 dark:text-zinc-200">
-            {experienceRows.map((row) => (
-              <li key={row.id}>
-                {row.label ?? (
-                  <span className="text-amber-800 dark:text-amber-200">
-                    Unknown id (check profile):{" "}
-                    <code className="font-mono text-xs">{row.id}</code>
+        ) : null}
+        {nProj > 0 ? (
+          <div>
+            <div className="text-[11px] font-medium text-muted">Projects</div>
+            <ul className="mt-1.5 space-y-1.5">
+              {projectRows.map((row) => (
+                <li
+                  key={row.id}
+                  className="flex items-baseline justify-between gap-2 rounded-md bg-surface-sunken px-2.5 py-1.5 text-xs"
+                >
+                  <span className="min-w-0 truncate font-medium text-foreground">
+                    {row.label ?? (
+                      <span className="text-amber-700 dark:text-amber-300">
+                        Unknown: <code className="font-mono">{row.id}</code>
+                      </span>
+                    )}
                   </span>
-                )}
-                {row.dates ? (
-                  <span className="block pl-5 text-xs text-muted">
-                    {row.dates}
-                  </span>
-                ) : null}
-              </li>
-            ))}
-          </ul>
-        </div>
-        <div>
-          <div className="text-xs font-semibold text-muted">
-            Projects ({nProj})
+                  {row.dates ? (
+                    <span className="shrink-0 text-[11px] text-muted tabular-nums">
+                      {row.dates}
+                    </span>
+                  ) : null}
+                </li>
+              ))}
+            </ul>
           </div>
-          <ul className="mt-2 list-inside list-disc space-y-1.5 text-sm text-zinc-800 dark:text-zinc-200">
-            {projectRows.map((row) => (
-              <li key={row.id}>
-                {row.label ?? (
-                  <span className="text-amber-800 dark:text-amber-200">
-                    Unknown id (check profile):{" "}
-                    <code className="font-mono text-xs">{row.id}</code>
-                  </span>
-                )}
-                {row.dates ? (
-                  <span className="block pl-5 text-xs text-muted">
-                    {row.dates}
-                  </span>
-                ) : null}
-              </li>
-            ))}
-          </ul>
-        </div>
+        ) : null}
       </div>
     </div>
   );
@@ -154,179 +145,52 @@ function lineDiffStats(original: string[], optimized: string[]) {
   };
 }
 
-function BulletOptimizationExplainer() {
-  return (
-    <div className="rounded-md border border-border bg-surface p-4  /40">
-      <p className="flex items-center gap-2 text-xs font-medium uppercase tracking-wide text-muted">
-        <AiMagicIcon size="sm" />
-        What &quot;Optimize bullets&quot; changes
-      </p>
-      <ul className="mt-3 list-disc space-y-2 pl-5 text-sm leading-relaxed text-muted">
-        <li>
-          Only the{" "}
-          <span className="font-medium text-foreground">
-            selected roles and projects
-          </span>{" "}
-          from stage 1 are rewritten. Your saved profile and other resume
-          sections stay untouched.
-        </li>
-        <li>
-          Bullets are{" "}
-          <span className="font-medium text-foreground">
-            tailored to the job description
-          </span>{" "}
-          you pasted: clearer impact, scope, and tools—using facts already in
-          your profile.
-        </li>
-        <li>
-          The model{" "}
-          <span className="font-medium text-foreground">
-            must not invent
-          </span>{" "}
-          employers, titles, dates, degrees, or metrics. If you did not list a
-          number, none is added.
-        </li>
-        <li>
-          Output is kept{" "}
-          <span className="font-medium text-foreground">
-            concise
-          </span>{" "}
-          (about one line per bullet). Preview and export use these versions;
-          clearing bullet edits restores your profile wording.
-        </li>
-      </ul>
-    </div>
-  );
-}
-
-function BulletOverrideVsProfileSummary({
-  experienceSections,
-  projectSections,
+function Stepper({
+  step,
+  hasSelection,
+  onSelectStep,
 }: {
-  experienceSections: Array<{
-    id: string;
-    label: string | null;
-    hasOverride: boolean;
-    linesChanged: number;
-    profileCount: number;
-    optimizedCount: number;
-  }>;
-  projectSections: Array<{
-    id: string;
-    label: string | null;
-    hasOverride: boolean;
-    linesChanged: number;
-    profileCount: number;
-    optimizedCount: number;
-  }>;
+  step: 1 | 2 | 3;
+  hasSelection: boolean;
+  onSelectStep: (s: 1 | 2 | 3) => void;
 }) {
-  const anyOverride =
-    experienceSections.some((s) => s.hasOverride) ||
-    projectSections.some((s) => s.hasOverride);
-  if (!anyOverride) return null;
-
-  function lineFor(s: (typeof experienceSections)[0]) {
-    const name =
-      s.label ?? (
-        <code className="font-mono text-[11px]">{s.id}</code>
-      );
-    if (!s.hasOverride) {
-      return (
-        <li key={s.id}>
-          {name}
-          <span className="text-muted">
-            {" "}
-            — using profile bullets (no AI block returned for this item).
-          </span>
-        </li>
-      );
-    }
-    if (s.linesChanged === 0) {
-      return (
-        <li key={s.id}>
-          {name}
-          <span className="text-muted">
-            {" "}
-            — same wording as your profile ({s.optimizedCount} bullet
-            {s.optimizedCount === 1 ? "" : "s"}).
-          </span>
-        </li>
-      );
-    }
-    return (
-      <li key={s.id}>
-        {name}
-        <span className="text-muted">
-          {" "}
-          — {s.linesChanged} bullet line{s.linesChanged === 1 ? "" : "s"}{" "}
-          edited vs profile ({s.profileCount} → {s.optimizedCount} lines).
-        </span>
-      </li>
-    );
-  }
-
+  const labels = ["Job & match", "Bullets", "Export"];
   return (
-    <div className="reveal rounded-md border border-violet/25 bg-violet/5 p-4">
-      <p className="flex items-center gap-2 text-xs font-medium uppercase tracking-wide text-violet">
-        <AiMagicIcon size="sm" />
-        Last bullet optimization vs your profile
-      </p>
-      <p className="mt-2 text-xs text-muted">
-        Line-by-line comparison of AI output to the bullets saved on your
-        profile (not a judgment of quality).
-      </p>
-      <div className="mt-3 grid gap-4 sm:grid-cols-2">
-        {experienceSections.length > 0 ? (
-          <div>
-            <div className="text-xs font-semibold text-foreground">
-              Experience
-            </div>
-            <ul className="mt-2 list-disc space-y-1.5 pl-5 text-sm text-foreground">
-              {experienceSections.map(lineFor)}
-            </ul>
-          </div>
-        ) : null}
-        {projectSections.length > 0 ? (
-          <div>
-            <div className="text-xs font-semibold text-foreground">
-              Projects
-            </div>
-            <ul className="mt-2 list-disc space-y-1.5 pl-5 text-sm text-foreground">
-              {projectSections.map(lineFor)}
-            </ul>
-          </div>
-        ) : null}
-      </div>
-    </div>
-  );
-}
-
-function Stepper({ step }: { step: 1 | 2 | 3 }) {
-  const labels = ["Select", "Bullets", "Export"];
-  return (
-    <div className="flex items-center gap-1 text-xs text-muted">
+    <nav aria-label="Tailor steps" className="inline-flex items-center gap-1 rounded-lg border border-border bg-surface-sunken p-1">
       {labels.map((label, i) => {
         const n = (i + 1) as 1 | 2 | 3;
         const active = step === n;
-        const done = step > n;
+        const disabled = n > 1 && !hasSelection;
         return (
-          <span key={label} className="flex items-center gap-1">
-            {i > 0 ? <span className="text-border-hover">/</span> : null}
+          <button
+            key={label}
+            type="button"
+            disabled={disabled}
+            onClick={() => onSelectStep(n)}
+            className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
+              active
+                ? "bg-surface text-foreground shadow-xs"
+                : disabled
+                  ? "cursor-not-allowed text-muted/50"
+                  : "text-muted hover:text-foreground"
+            }`}
+          >
             <span
-              className={
+              className={`inline-flex h-4 w-4 items-center justify-center rounded-full text-[10px] font-semibold tabular-nums ${
                 active
-                  ? "font-semibold text-accent"
-                  : done
-                    ? "text-foreground"
-                    : "text-muted"
-              }
+                  ? "bg-accent text-on-accent"
+                  : step > n
+                    ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
+                    : "bg-border/70 text-muted"
+              }`}
             >
-              {n}. {label}
+              {n}
             </span>
-          </span>
+            {label}
+          </button>
         );
       })}
-    </div>
+    </nav>
   );
 }
 
@@ -912,210 +776,359 @@ function OptimizeResumeInner() {
     );
   }
 
+  const hasSelection = selectedExperienceIds.length > 0 || selectedProjectIds.length > 0;
+  const hasBulletOverrides =
+    Object.keys(experienceBulletsById).length > 0 ||
+    Object.keys(projectBulletsById).length > 0;
+  const savedJd = resumeOptimizations[baseId]?.jd ?? "";
+  const jdChanged = Boolean(savedJd.trim()) && jd.trim() !== savedJd.trim();
+  const totalEditedBullets = [
+    ...bulletOptimizationComparison.experienceSections,
+    ...bulletOptimizationComparison.projectSections,
+  ].reduce((sum, s) => sum + (s.hasOverride ? s.linesChanged : 0), 0);
+
+  const savedOpt = resumeOptimizations[baseId];
+  const hasSavedOpt = Boolean(
+    savedOpt &&
+      (savedOpt.jd.trim() ||
+        savedOpt.selectedExperienceIds.length > 0 ||
+        savedOpt.selectedProjectIds.length > 0),
+  );
+
+  async function resetOptimization() {
+    const now = Date.now();
+    const clearedOpt = {
+      baseResumeId: baseId,
+      jd: "",
+      createdAt: now,
+      selectedExperienceIds: [],
+      selectedProjectIds: [],
+      outputMarkdown: "",
+      outputLatex: "",
+      experienceBulletsById: {},
+      projectBulletsById: {},
+    };
+    seededJd.current = baseId;
+    lastHydrateKey.current = `${baseId}:${now}`;
+    setStep(1);
+    setJd("");
+    setSelectedExperienceIds([]);
+    setSelectedProjectIds([]);
+    setOutputMarkdown("");
+    setExperienceBulletsById({});
+    setProjectBulletsById({});
+    setError(null);
+    await patchResumeOptimizations({
+      ...resumeOptimizations,
+      [baseId]: clearedOpt,
+    });
+    setToast("Reset to step 1.");
+    setTimeout(() => setToast(null), 1500);
+  }
+
   return (
-    <div className="mx-auto flex max-w-3xl flex-col gap-10">
-      <header className="flex flex-wrap items-start justify-between gap-4">
-        <div className="min-w-0 space-y-2">
-          <h1 className="flex min-w-0 items-center gap-2 text-xl font-semibold tracking-tight sm:text-2xl">
-            <AiMagicIcon size="md" className="shrink-0 drop-shadow-sm sm:h-5 sm:w-5" />
+    <div className="mx-auto flex max-w-7xl flex-col gap-5">
+      <header className="flex flex-wrap items-center justify-between gap-4 border-b border-border pb-4">
+        <div className="flex min-w-0 flex-wrap items-center gap-3">
+          <h1 className="flex min-w-0 items-center gap-2 text-xl font-semibold tracking-tight">
+            <AiMagicIcon size="md" className="shrink-0 drop-shadow-sm" />
             <span className="truncate">{baseDoc.title}</span>
           </h1>
-          <Stepper step={step} />
-        </div>
-        <Link
-          href="/documents"
-          className="text-sm text-muted underline-offset-4 hover:text-zinc-800 hover:underline dark:hover:text-zinc-200"
-        >
-          Documents
-        </Link>
-      </header>
-
-      {error ? (
-        <p className="text-sm text-red-700 dark:text-red-300"><AiErrorMessage message={error} /></p>
-      ) : null}
-      {toast ? (
-        <p className="text-sm text-emerald-800 dark:text-emerald-200">{toast}</p>
-      ) : null}
-
-      <section className="flex flex-col gap-3">
-        <label className="text-xs font-medium uppercase tracking-wide text-muted">
-          Job description
-        </label>
-        <textarea
-          value={jd}
-          onChange={(e) => setJd(e.target.value)}
-          rows={step === 1 ? 12 : 5}
-          className="w-full rounded-md border border-border bg-surface px-3 py-2 text-sm leading-relaxed outline-none focus:border-accent"
-          placeholder="Paste the JD…"
-        />
-        <JdKeywordMatchCard
-          jd={jd}
-          profile={resumeProfile}
-          tailoredProfile={tailoredMatchProfile}
-          beforeTailoringProfile={beforeBulletsMatchProfile}
-        />
-      </section>
-
-      {step === 1 ? (
-        <div className="flex flex-col gap-4">
-          <p className="text-sm leading-relaxed text-muted">
-            Pick the top four roles and two projects for this posting. Your
-            saved resume file is not modified.
-          </p>
-          <button
-            type="button"
-            onClick={runStage1Select}
-            disabled={busy}
-            className="inline-flex w-full items-center justify-center gap-2 rounded-md bg-accent py-3 text-sm font-medium text-on-accent shadow-sm disabled:opacity-50 hover:bg-accent-dark"
-          >
-            <AiMagicIcon size="md" className={`brightness-125 dark:brightness-100 ${busy ? "animate-pulse" : ""}`} />
-            {busy ? "Working…" : "Continue"}
-          </button>
-        </div>
-      ) : null}
-
-      {step === 2 ? (
-        <div className="flex flex-col gap-6">
-          <SelectionSummary
-            experienceRows={selectedExperienceLabels}
-            projectRows={selectedProjectLabels}
+          <Stepper
+            step={step}
+            hasSelection={hasSelection}
+            onSelectStep={(s) => setStep(s)}
           />
-          <BulletOptimizationExplainer />
-          <BulletOverrideVsProfileSummary
-            experienceSections={bulletOptimizationComparison.experienceSections}
-            projectSections={bulletOptimizationComparison.projectSections}
-          />
-          <p className="text-sm text-muted">
-            Run the optimizer to tailor bullets to the JD above, or skip to
-            export with your profile wording.
-          </p>
-          <div className="flex flex-col gap-2 sm:flex-row sm:gap-3">
+        </div>
+        <div className="flex items-center gap-2">
+          {hasSavedOpt || hasSelection ? (
             <button
               type="button"
-              onClick={runStage2Bullets}
+              onClick={() => void resetOptimization()}
               disabled={busy}
-              className="inline-flex flex-1 items-center justify-center gap-2 rounded-md border border-border py-3 text-sm font-medium disabled:opacity-50 dark:border-zinc-600"
+              className="rounded-md border border-border bg-surface px-3 py-1.5 text-xs font-medium text-muted hover:bg-surface-sunken hover:text-foreground disabled:opacity-50"
             >
-              <AiMagicIcon size="md" className={busy ? "animate-pulse" : ""} />
-              {busy ? "Optimizing…" : "Optimize bullets"}
+              Start over
             </button>
-            <button
-              type="button"
-              onClick={() => setStep(3)}
-              className="flex-1 rounded-md bg-accent py-3 text-sm font-medium text-on-accent hover:bg-accent-hover"
-            >
-              Skip to export
-            </button>
-          </div>
-          <div className="flex flex-wrap gap-4 text-sm">
-            <button
-              type="button"
-              onClick={() => setStep(1)}
-              className="text-muted hover:text-zinc-800 dark:hover:text-zinc-300"
-            >
-              ← Back
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setExperienceBulletsById({});
-                setProjectBulletsById({});
-                const prev = resumeOptimizations[baseId];
-                const map = {
-                  ...resumeOptimizations,
-                  [baseId]: {
-                    baseResumeId: baseId,
-                    jd,
-                    createdAt: prev?.createdAt ?? Date.now(),
-                    selectedExperienceIds,
-                    selectedProjectIds,
-                    outputMarkdown,
-                    outputLatex,
-                    experienceBulletsById: {},
-                    projectBulletsById: {},
-                  },
-                };
-                void patchResumeOptimizations(map);
-                setToast("Using original bullets.");
-                setTimeout(() => setToast(null), 1200);
-              }}
-              className="text-muted hover:text-zinc-800 dark:hover:text-zinc-300"
-            >
-              Clear bullet edits
-            </button>
-          </div>
-        </div>
-      ) : null}
-
-      {step === 3 ? (
-        <div className="flex flex-col gap-10">
-          <div className="space-y-4 text-sm text-muted">
-            <SelectionSummary
-              compact
-              experienceRows={selectedExperienceLabels}
-              projectRows={selectedProjectLabels}
-            />
-            <BulletOverrideVsProfileSummary
-              experienceSections={bulletOptimizationComparison.experienceSections}
-              projectSections={bulletOptimizationComparison.projectSections}
-            />
-            <p>
-              {selectedExperienceIds.length} roles · {selectedProjectIds.length}{" "}
-              projects
-              {Object.keys(experienceBulletsById).length +
-                Object.keys(projectBulletsById).length >
-              0
-                ? " · bullets revised"
-                : ""}
-            </p>
-            <div className="flex flex-wrap gap-2">
+          ) : null}
+          <Link
+            href="/documents"
+            className="rounded-md border border-border bg-surface px-3 py-1.5 text-xs font-medium text-muted hover:bg-surface-sunken hover:text-foreground"
+          >
+            Documents
+          </Link>
+          {step === 3 ? (
+            <>
               <button
                 type="button"
-                onClick={() =>
-                  downloadText(
-                    `${(baseDoc.title || "resume").replaceAll("/", "-")}.tex`,
-                    outputLatex
-                  )
-                }
-                className="rounded-lg border border-border px-3 py-1.5 text-xs dark:border-zinc-600"
+                onClick={runStage1Select}
+                disabled={busy}
+                className="inline-flex items-center gap-1.5 rounded-md border border-border bg-surface px-3 py-1.5 text-xs font-medium text-foreground hover:bg-surface-sunken disabled:opacity-50"
               >
-                .tex
+                <AiMagicIcon size="sm" className={busy ? "animate-pulse" : ""} />
+                {busy ? "Tailoring…" : jdChanged ? "Tailor for new JD" : "Re-tailor"}
               </button>
               <button
                 type="button"
                 onClick={() => void onDownloadPdf()}
                 disabled={pdfBusy}
-                className="rounded-lg border border-border px-3 py-1.5 text-xs disabled:opacity-50 dark:border-zinc-600"
+                className="rounded-md bg-accent px-4 py-1.5 text-xs font-medium text-on-accent shadow-sm hover:bg-accent-dark disabled:opacity-50"
               >
                 {pdfBusy ? "Building PDF…" : "Download PDF"}
               </button>
+            </>
+          ) : null}
+        </div>
+      </header>
+
+      {step === 3 && jdChanged ? (
+        <div
+          role="status"
+          className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-accent/30 bg-accent-light px-4 py-2.5 text-xs text-foreground"
+        >
+          <span>
+            You changed the job description — your keyword match updated, but the résumé below is still tailored for the previous job.
+          </span>
+          <button
+            type="button"
+            onClick={runStage1Select}
+            disabled={busy}
+            className="inline-flex items-center gap-1.5 rounded-md bg-accent px-3 py-1.5 text-xs font-medium text-on-accent hover:bg-accent-dark disabled:opacity-50"
+          >
+            <AiMagicIcon size="sm" className={`brightness-125 dark:brightness-100 ${busy ? "animate-pulse" : ""}`} />
+            {busy ? "Tailoring…" : "Re-select & optimize"}
+          </button>
+        </div>
+      ) : null}
+
+      {error ? (
+        <div className="rounded-lg border border-red-200 bg-red-50 px-4 py-2.5 text-sm text-red-800 dark:border-red-900/50 dark:bg-red-900/20 dark:text-red-200">
+          <AiErrorMessage message={error} />
+        </div>
+      ) : null}
+      {toast ? (
+        <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-2 text-xs font-medium text-emerald-900 dark:border-emerald-900/50 dark:bg-emerald-950/40 dark:text-emerald-200">
+          {toast}
+        </div>
+      ) : null}
+
+      {step === 1 ? (
+        <div className="grid gap-5 lg:grid-cols-12 lg:items-start">
+          <section className="flex flex-col gap-4 rounded-lg border border-border bg-surface p-4 lg:col-span-7">
+            <div className="flex items-center justify-between">
+              <label htmlFor="tailor-jd" className="text-xs font-semibold text-foreground">
+                Job description
+              </label>
+              {jd.trim() ? (
+                <button
+                  type="button"
+                  onClick={() => setJd("")}
+                  className="text-[11px] text-muted hover:text-foreground"
+                >
+                  Clear
+                </button>
+              ) : null}
+            </div>
+            <textarea
+              id="tailor-jd"
+              value={jd}
+              onChange={(e) => setJd(e.target.value)}
+              rows={13}
+              className="w-full resize-y rounded-md border border-border bg-surface-sunken px-3 py-2.5 text-sm leading-relaxed outline-none focus:border-accent"
+              placeholder="Paste the JD…"
+            />
+            <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+              <p className="text-xs text-muted">
+                Picks your best 4 roles and 2 projects. Your base résumé stays untouched.
+              </p>
               <button
                 type="button"
-                onClick={async () => {
-                  await copyToClipboard(outputLatex);
-                  setToast("Copied.");
-                  setTimeout(() => setToast(null), 1200);
-                }}
-                className="rounded-lg border border-border px-3 py-1.5 text-xs dark:border-zinc-600"
+                onClick={runStage1Select}
+                disabled={busy}
+                className="inline-flex items-center justify-center gap-2 rounded-md bg-accent px-5 py-2.5 text-sm font-medium text-on-accent shadow-sm hover:bg-accent-dark disabled:opacity-50"
               >
-                Copy LaTeX
+                <AiMagicIcon size="sm" className={`brightness-125 dark:brightness-100 ${busy ? "animate-pulse" : ""}`} />
+                {busy ? "Selecting…" : "Select & continue"}
               </button>
             </div>
-            <details className="text-xs">
-              <summary className="cursor-pointer text-muted">LaTeX source</summary>
-              <textarea
-                value={outputLatex}
-                readOnly
-                rows={8}
-                className="mt-2 w-full rounded-lg border border-border bg-zinc-50 px-2 py-2 font-mono text-[11px]  dark:bg-zinc-900"
-              />
-            </details>
-          </div>
+          </section>
 
-          <div>
-            <div className="mb-2 text-xs font-medium uppercase tracking-wide text-muted">
-              Preview
+          <aside className="flex flex-col gap-4 lg:col-span-5">
+            {jd.trim() ? (
+              <JdKeywordMatchCard
+                jd={jd}
+                profile={resumeProfile}
+                tailoredProfile={tailoredMatchProfile}
+                beforeTailoringProfile={beforeBulletsMatchProfile}
+              />
+            ) : (
+              <div className="rounded-lg border border-dashed border-border bg-surface p-6 text-center text-xs text-muted">
+                Paste a job description to see your live keyword match score and missing skills.
+              </div>
+            )}
+          </aside>
+        </div>
+      ) : null}
+
+      {step === 2 ? (
+        <div className="grid gap-5 lg:grid-cols-12 lg:items-start">
+          <section className="flex flex-col gap-4 lg:col-span-7">
+            <SelectionSummary
+              experienceRows={selectedExperienceLabels}
+              projectRows={selectedProjectLabels}
+            />
+
+            <div className="rounded-lg border border-border bg-surface p-4">
+              <p className="text-xs leading-relaxed text-muted">
+                Rewrites bullets for the selected roles and projects using facts already in your profile — no invented metrics or titles.
+                {hasBulletOverrides ? (
+                  <span className="ml-1 font-medium text-foreground">
+                    ({totalEditedBullets} line{totalEditedBullets === 1 ? "" : "s"} tailored)
+                  </span>
+                ) : null}
+              </p>
+              <div className="mt-4 flex flex-col gap-2.5 sm:flex-row">
+                <button
+                  type="button"
+                  onClick={runStage2Bullets}
+                  disabled={busy}
+                  className="inline-flex flex-1 items-center justify-center gap-2 rounded-md bg-accent py-2.5 text-sm font-medium text-on-accent shadow-sm hover:bg-accent-dark disabled:opacity-50"
+                >
+                  <AiMagicIcon size="sm" className={`brightness-125 dark:brightness-100 ${busy ? "animate-pulse" : ""}`} />
+                  {busy ? "Optimizing bullets…" : hasBulletOverrides ? "Re-optimize bullets" : "Optimize bullets"}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setStep(3)}
+                  className="flex-1 rounded-md border border-border bg-surface py-2.5 text-sm font-medium text-foreground hover:bg-surface-sunken"
+                >
+                  {hasBulletOverrides ? "Go to export" : "Skip to export"}
+                </button>
+              </div>
+              <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-xs">
+                <button
+                  type="button"
+                  onClick={() => setStep(1)}
+                  className="text-muted hover:text-foreground"
+                >
+                  ← Edit job description
+                </button>
+                {hasBulletOverrides ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setExperienceBulletsById({});
+                      setProjectBulletsById({});
+                      const prev = resumeOptimizations[baseId];
+                      const map = {
+                        ...resumeOptimizations,
+                        [baseId]: {
+                          baseResumeId: baseId,
+                          jd,
+                          createdAt: prev?.createdAt ?? Date.now(),
+                          selectedExperienceIds,
+                          selectedProjectIds,
+                          outputMarkdown,
+                          outputLatex,
+                          experienceBulletsById: {},
+                          projectBulletsById: {},
+                        },
+                      };
+                      void patchResumeOptimizations(map);
+                      setToast("Reverted to profile bullets.");
+                      setTimeout(() => setToast(null), 1500);
+                    }}
+                    className="text-muted hover:text-foreground"
+                  >
+                    Clear bullet edits
+                  </button>
+                ) : null}
+              </div>
             </div>
+          </section>
+
+          <aside className="flex flex-col gap-4 lg:col-span-5">
+            <JdKeywordMatchCard
+              jd={jd}
+              profile={resumeProfile}
+              tailoredProfile={tailoredMatchProfile}
+              beforeTailoringProfile={beforeBulletsMatchProfile}
+            />
+          </aside>
+        </div>
+      ) : null}
+
+      {step === 3 ? (
+        <div className="grid gap-5 lg:grid-cols-12 lg:items-start">
+          <aside className="flex flex-col gap-4 lg:col-span-4">
+            <JdKeywordMatchCard
+              jd={jd}
+              profile={resumeProfile}
+              tailoredProfile={tailoredMatchProfile}
+              beforeTailoringProfile={beforeBulletsMatchProfile}
+            />
+
+            <div className="flex flex-col gap-3 rounded-lg border border-border bg-surface p-4">
+              <div className="text-[11px] text-muted tabular-nums">
+                {selectedExperienceIds.length} role{selectedExperienceIds.length === 1 ? "" : "s"} ·{" "}
+                {selectedProjectIds.length} project{selectedProjectIds.length === 1 ? "" : "s"}
+                {totalEditedBullets > 0 ? ` · ${totalEditedBullets} bullets tailored` : ""}
+              </div>
+              <div className="flex gap-2">
+                <button
+                  type="button"
+                  onClick={() =>
+                    downloadText(
+                      `${(baseDoc.title || "resume").replaceAll("/", "-")}.tex`,
+                      outputLatex
+                    )
+                  }
+                  className="flex-1 rounded-md border border-border px-3 py-1.5 text-xs font-medium text-foreground hover:bg-surface-sunken"
+                >
+                  Download .tex
+                </button>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    await copyToClipboard(outputLatex);
+                    setToast("LaTeX copied.");
+                    setTimeout(() => setToast(null), 1500);
+                  }}
+                  className="flex-1 rounded-md border border-border px-3 py-1.5 text-xs font-medium text-foreground hover:bg-surface-sunken"
+                >
+                  Copy LaTeX
+                </button>
+              </div>
+            </div>
+
+            <div className="divide-y divide-border rounded-lg border border-border bg-surface text-xs">
+              <details className="px-4 py-2.5">
+                <summary className="cursor-pointer font-medium text-muted hover:text-foreground">
+                  Job description
+                </summary>
+                <textarea
+                  value={jd}
+                  onChange={(e) => setJd(e.target.value)}
+                  rows={6}
+                  className="mt-2.5 w-full resize-y rounded-md border border-border bg-surface-sunken px-2.5 py-2 text-xs leading-relaxed outline-none focus:border-accent"
+                  placeholder="Paste the JD…"
+                />
+              </details>
+              <details className="px-4 py-2.5">
+                <summary className="cursor-pointer font-medium text-muted hover:text-foreground">
+                  LaTeX source
+                </summary>
+                <textarea
+                  value={outputLatex}
+                  readOnly
+                  rows={10}
+                  className="mt-2.5 w-full rounded-md border border-border bg-surface-sunken px-2.5 py-2 font-mono text-[11px]"
+                />
+              </details>
+            </div>
+          </aside>
+
+          <section className="flex flex-col gap-2 lg:col-span-8">
             <JakeResumePreview
               profile={resumeProfile}
               doc={{
@@ -1129,28 +1142,7 @@ function OptimizeResumeInner() {
               projectBulletsById={projectBulletsById}
               highlightMetrics
             />
-            <p className="mt-2 text-xs text-muted">
-              Use Download PDF to compile the LaTeX above; preview is for layout
-              checks only.
-            </p>
-          </div>
-
-          <div className="flex flex-wrap gap-4 text-sm text-muted">
-            <button
-              type="button"
-              onClick={() => setStep(2)}
-              className="hover:text-zinc-800 dark:hover:text-zinc-300"
-            >
-              ← Bullets
-            </button>
-            <button
-              type="button"
-              onClick={() => setStep(1)}
-              className="hover:text-zinc-800 dark:hover:text-zinc-300"
-            >
-              ← JD &amp; select
-            </button>
-          </div>
+          </section>
         </div>
       ) : null}
 

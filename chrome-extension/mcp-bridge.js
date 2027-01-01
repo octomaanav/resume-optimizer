@@ -21,7 +21,7 @@ const HOST = "com.tailr.bridge";
 const MANIFEST_TTL_MS = 5 * 60_000;
 const WORKSPACE_CACHE_TTL_MS = 5_000;
 const MAX_TEXT = 12_000;
-const WRITE_TOOLS = new Set(["save_answer", "delete_saved_answer", "update_profile", "update_notes", "update_prompt"]);
+const WRITE_TOOLS = new Set(["save_answer", "delete_saved_answer", "update_profile", "update_notes", "update_prompt", "save_tailored_resume", "log_application"]);
 
 /** Wired up by background.js with the helpers it already has. */
 let deps = null;
@@ -308,7 +308,10 @@ async function saveDeviceWrites(owner, writes) {
               const snapshot = read.result;
               if (!snapshot) { tx.abort(); return; }
               if (changes.profile) snapshot.profile = changes.profile;
-              for (const key of ["resumes", "coverLetters", "applicationAnswerDocs"]) if (Array.isArray(changes[key])) snapshot.workspace[key] = changes[key];
+              for (const key of ["resumes", "coverLetters", "applicationAnswerDocs", "applications"]) if (Array.isArray(changes[key])) snapshot.workspace[key] = changes[key];
+              for (const key of ["resumeOptimizations", "coverLetterOptimizations"]) {
+                if (changes[key] && typeof changes[key] === "object" && !Array.isArray(changes[key])) snapshot.workspace[key] = changes[key];
+              }
               // The two notes and the writing prompts are the only settings a tool may change.
               for (const key of ["skillsMd", "personalContext"]) {
                 if (typeof changes.notes?.[key] === "string") snapshot.workspace.settings = { ...snapshot.workspace.settings, [key]: changes.notes[key] };

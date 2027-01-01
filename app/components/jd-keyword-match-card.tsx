@@ -41,15 +41,15 @@ function ChipList({
 
   return (
     <div className="space-y-1.5">
-      <div className="flex items-center justify-between text-xs font-medium text-muted">
+      <div className="flex items-center justify-between text-[11px] font-medium text-muted">
         <span>{heading}</span>
-        <span>{terms.length}</span>
+        <span className="tabular-nums">{terms.length}</span>
       </div>
       <div className="flex flex-wrap gap-1.5">
         {terms.map((term) => (
           <span
             key={term}
-            className={`inline-flex max-w-full items-center break-words rounded-md border px-2 py-0.5 text-xs ${chipStyle}`}
+            className={`inline-flex max-w-full items-center break-words rounded-md border px-2 py-0.5 text-[11px] font-medium ${chipStyle}`}
           >
             {term}
           </span>
@@ -90,14 +90,15 @@ export function JdKeywordMatchCard({
   const { full, tailored, baseline } = analysis;
   if (full.keywords.length === 0) {
     return (
-      <div className="rounded-lg border border-border bg-surface-raised px-3.5 py-2.5 text-xs text-muted">
+      <div className="rounded-lg border border-border bg-surface px-3.5 py-2.5 text-xs text-muted">
         <span className="font-medium text-foreground">Keyword match:</span>{" "}
-        No curated skill or role keywords found in this snippet yet — include the role&apos;s requirements or qualifications section to score your match.
+        No curated skill or role keywords found yet — include the requirements or qualifications section to score your match.
       </div>
     );
   }
 
   const shown = tailored ?? full;
+  const score = shown.score ?? 0;
   const matchedOnTailored = new Set(shown.matched);
   const inProfileNotSelected = tailored
     ? full.matched.filter((term) => !matchedOnTailored.has(term))
@@ -107,43 +108,59 @@ export function JdKeywordMatchCard({
       ? tailored.score - baseline.score
       : null;
 
+  const barClass =
+    score >= 70
+      ? "bg-emerald-500"
+      : score >= 40
+        ? "bg-amber-500"
+        : "bg-accent";
+
   return (
     <div
       aria-live="polite"
-      className="flex flex-col gap-3 rounded-lg border border-border bg-surface-raised p-4"
+      className="flex flex-col gap-3 rounded-lg border border-border bg-surface p-4"
     >
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex flex-wrap items-center gap-2">
-          <span
-            className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-xs font-semibold tabular-nums ${badgeClass(shown.score)}`}
-          >
-            {`${shown.score ?? 0}% · ${verdictLabel(shown.score)}`}
-          </span>
-          <span className="text-xs font-medium text-foreground">
-            {tailored ? tailoredLabel : "Profile match"}
-          </span>
-          {delta !== null && delta !== 0 ? (
+      <div className="flex flex-col gap-2">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <span
-              className={`rounded-full border px-2 py-0.5 text-[11px] font-medium tabular-nums ${
-                delta > 0
-                  ? "border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-800/70 dark:bg-emerald-950/50 dark:text-emerald-200"
-                  : "border-border bg-surface-sunken text-muted"
-              }`}
+              className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-xs font-semibold tabular-nums ${badgeClass(shown.score)}`}
             >
-              {delta > 0 ? `+${delta}%` : `${delta}%`} vs untailored selection
+              {`${score}% · ${verdictLabel(shown.score)}`}
             </span>
-          ) : null}
+            {delta !== null && delta !== 0 ? (
+              <span
+                className={`rounded-full border px-2 py-0.5 text-[11px] font-medium tabular-nums ${
+                  delta > 0
+                    ? "border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-800/70 dark:bg-emerald-950/50 dark:text-emerald-200"
+                    : "border-border bg-surface-sunken text-muted"
+                }`}
+              >
+                {delta > 0 ? `+${delta}%` : `${delta}%`} vs untailored
+              </span>
+            ) : null}
+          </div>
+          <span className="text-[11px] text-muted tabular-nums">
+            {shown.matched.length} of {full.keywords.length} keywords
+            {tailored && full.score !== null && full.score !== shown.score
+              ? ` · Profile ${full.score}%`
+              : ""}
+          </span>
         </div>
-        <span className="text-xs text-muted tabular-nums">
-          {shown.matched.length} of {full.keywords.length} JD keyword
-          {full.keywords.length === 1 ? "" : "s"}
-          {tailored && full.score !== null && full.score !== shown.score
-            ? ` (whole profile: ${full.score}%)`
-            : ""}
-        </span>
+
+        <div className="h-1.5 w-full overflow-hidden rounded-full bg-surface-sunken">
+          <div
+            className={`h-full rounded-full transition-all duration-300 ${barClass}`}
+            style={{ width: `${Math.max(4, Math.min(100, score))}%` }}
+          />
+        </div>
+
+        <div className="text-[11px] font-medium text-muted">
+          {tailored ? tailoredLabel : "Profile match"}
+        </div>
       </div>
 
-      <div className="grid gap-3">
+      <div className="grid gap-3 border-t border-border pt-3">
         <ChipList
           heading={tailored ? "Matched on tailored résumé" : "Matched in your profile"}
           terms={shown.matched}

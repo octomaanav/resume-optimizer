@@ -13,8 +13,11 @@ import { ProfileSchema, type Profile } from "@/app/lib/profile-model";
 import { withoutApiKeys } from "@/app/lib/storage-policy";
 
 export type Snapshot = { profile: Profile; workspace: WorkspacePayload };
-/** The document lists a tool may change. Settings are never changed over MCP, except the notes below. */
-export type DocsPatch = Pick<WorkspacePatch, "resumes" | "coverLetters" | "applicationAnswerDocs">;
+/** The document lists and optimization records a tool may change. Settings are never changed over MCP, except the notes below. */
+export type DocsPatch = Pick<
+  WorkspacePatch,
+  "resumes" | "coverLetters" | "applicationAnswerDocs" | "applications" | "resumeOptimizations" | "coverLetterOptimizations"
+>;
 /**
  * The settings MCP may change: the two free-text notes (Settings → Skills notes /
  * Personal context) and the writing prompts and skills (Settings → Prompts &

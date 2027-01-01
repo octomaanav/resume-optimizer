@@ -118,6 +118,31 @@ async function bindAutoDetectListener() {
 }
 
 const fieldSignature = (fields) => (fields || []).map((f) => `${f.selector}|${f.label}|${f.currentValue}`).join("\n");
+const isAppFormUrl = (url) => /\/(application|apply|submission)\b/i.test(url || "");
+const jdSessionKey = (jobKey) => `tailr:jd:${jobKey}`;
+
+async function rememberJd(jobKey, jd) {
+  if (!jobKey || !jd || jd.length < 150) return;
+  try {
+    const key = jdSessionKey(jobKey);
+    const data = await chrome.storage?.session?.get?.(key);
+    const existing = typeof data?.[key] === "string" ? data[key] : "";
+    // Never overwrite a full posting JD with short boilerplate from an /apply page.
+    if (existing && jd.length < existing.length * 0.7) return;
+    await chrome.storage?.session?.set?.({ [key]: jd });
+  } catch {}
+}
+
+async function recallJd(jobKey) {
+  if (!jobKey) return "";
+  try {
+    const key = jdSessionKey(jobKey);
+    const data = await chrome.storage?.session?.get?.(key);
+    return typeof data?.[key] === "string" ? data[key] : "";
+  } catch {
+    return "";
+  }
+}
 
 /** Take a fresh scrape of the page and update whatever it changed. */
 function applyScrape(payload) {
@@ -125,8 +150,20 @@ function applyScrape(payload) {
   const previous = state.scraped;
   const sameJob = previous && previous.jobKey === payload.jobKey;
   const next = { ...payload, fields: payload.fields || [] };
-  // Later steps of one application often drop the description; a new job must not inherit it.
-  if (sameJob && (next.jd || "").length < 150 && (previous.jd || "").length >= 150) next.jd = previous.jd;
+  const prevJd = previous?.jd || "";
+  const nextJd = next.jd || "";
+  const onForm = isAppFormUrl(next.url);
+
+  // Later steps of one application often drop the JD or replace it with short form
+  // boilerplate (e.g. Stripe /apply showing only "Stripe"). Keep the fuller posting JD.
+  const nextIsShorter = prevJd.length >= 150 && (nextJd.length < 150 || (onForm && nextJd.length < prevJd.length * 0.6));
+  if (nextIsShorter && (sameJob || (onForm && next.fields.length >= 2))) {
+    next.jd = prevJd;
+  }
+
+  if (next.jd && next.jd.length >= 150) {
+    void rememberJd(next.jobKey, next.jd);
+  }
 
   if (previous && !sameJob) {
     state.fillState.clear();
@@ -148,6 +185,21 @@ function applyScrape(payload) {
   // The page has an empty résumé upload: build the PDF now so autofill doesn't wait for it.
   if ((next.resumeFileInputs || []).some((i) => !i.attached)) savedResumePdf(primaryResume());
   renderCoverLetter();
+
+  // If the sidebar was opened fresh (or reloaded) on the application step, restore
+  // the fuller JD captured for this jobKey.
+  if (next.jobKey && (onForm || (next.jd || "").length < 150)) {
+    const key = next.jobKey;
+    recallJd(key).then((saved) => {
+      if (!saved || state.scraped?.jobKey !== key) return;
+      const cur = state.scraped?.jd || "";
+      if (cur.length >= saved.length * 0.6) return;
+      state.scraped = { ...state.scraped, jd: saved };
+      renderJobBar();
+      renderFields();
+      renderKeywords();
+    }).catch(() => {});
+  }
 
   // Pick up answers saved in the app, without syncing on every DOM mutation.
   if (Date.now() - state.lastSyncAt > SYNC_INTERVAL_MS) connectAndSync({ silent: true }).catch(() => {});

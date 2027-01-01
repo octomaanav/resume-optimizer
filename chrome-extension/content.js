@@ -721,13 +721,13 @@ const JOB_ID_PARAMS = ["gh_jid", "jk", "vjk", "currentJobId", "jobId", "job_id",
 
 /** The posting's path, with any application-step suffix removed. */
 function getJobPath() {
-  return location.pathname.replace(/\/(application|apply|thanks)(\/.*)?$/i, "").replace(/\/+$/, "");
+  return location.pathname.replace(/\/(application|apply|submission|thanks)(\/.*)?$/i, "").replace(/\/+$/, "");
 }
 
 /** Must match background.js normalizeJobKey() and canonicalJobKey() in app/lib/job-discovery.ts. */
 function getJobKey() {
   const host = location.hostname.toLowerCase();
-  const cleanPath = location.pathname.replace(/\/application\b|\/apply\b|\/thanks\b/i, "");
+  const cleanPath = location.pathname.replace(/\/(?:application|apply|submission|thanks)(?:\/.*)?$/i, "");
   const params = new URLSearchParams(location.search);
   const names = ["gh_jid", "jk", "vjk", "currentJobId", "jobId", "job_id", "jobid", "reqId", ...(/greenhouse\.io$/.test(host) ? ["token"] : [])];
   const ids = names.filter((n) => params.get(n)).map((n) => `${n}=${params.get(n)}`);
@@ -755,8 +755,12 @@ function getRootJobUrl() {
 function saveJdToStorage(jdText) {
   if (!jdText || jdText.length < 250) return;
   const key = getCacheKey();
+  const existing = jdCache.get(key) || "";
+  if (existing && jdText.length < existing.length * 0.7) return;
   jdCache.set(key, jdText);
   try {
+    const prev = sessionStorage.getItem(`ro_jd_v2_${key}`) || "";
+    if (prev && jdText.length < prev.length * 0.7) return;
     sessionStorage.setItem(`ro_jd_v2_${key}`, jdText);
   } catch {}
 }
@@ -938,8 +942,16 @@ function extractJobDescription() {
   // A single-page app keeps the first job's script tags after navigating, so
   // they only describe the posting the page was loaded on.
   const scriptJd = getCacheKey() === initialJobKey ? extractJdFromScriptTags() : "";
-  // On an application step, "description" blocks are usually field help text.
+  // On an application step, "description" blocks are usually field help text or
+  // header/form boilerplate (e.g. Stripe's /apply page), so prefer stored or fetched JD.
   const found = scriptJd || (isAppPath && stored ? "" : extractJdFromDom());
+
+  // On an application path without a stored JD, fetch the parent posting in the
+  // background even if the form page matched a short boilerplate block.
+  if (isAppPath && !stored && !scriptJd) {
+    fetchRootJdBackground();
+    return found;
+  }
 
   if (found.length >= 250 && found.length >= stored.length * 0.6) {
     saveJdToStorage(found);

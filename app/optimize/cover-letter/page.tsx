@@ -66,6 +66,7 @@ function OptimizeCoverLetterInner() {
   const [outputMarkdown, setOutputMarkdown] = useState("");
   const [companyName, setCompanyName] = useState("");
   const [removedClaims, setRemovedClaims] = useState<RemovedClaim[]>([]);
+  const [copied, setCopied] = useState(false);
 
   // The extension opens this page with the job in the URL fragment (never sent
   // to the server). Keep it for this tab so it survives picking or creating a
@@ -274,95 +275,185 @@ function OptimizeCoverLetterInner() {
     );
   }
 
+  const savedOpt = coverLetterOptimizations[baseId];
+  const hasSavedOpt = Boolean(
+    savedOpt && (savedOpt.jd.trim() || savedOpt.outputMarkdown.trim() || savedOpt.companyName.trim()),
+  );
+  const canStartOver = Boolean(hasSavedOpt || jd.trim() || outputMarkdown.trim() || companyName.trim());
+
+  async function resetOptimization() {
+    const now = Date.now();
+    const clearedOpt = {
+      baseCoverLetterId: baseId,
+      jd: "",
+      createdAt: now,
+      companyName: "",
+      outputMarkdown: "",
+    };
+    lastHydrateKey.current = `${baseId}:${now}`;
+    setJd("");
+    setOutputMarkdown("");
+    setCompanyName("");
+    setRemovedClaims([]);
+    setOptModal(null);
+    setError(null);
+    await patchCoverLetterOptimizations({
+      ...coverLetterOptimizations,
+      [baseId]: clearedOpt,
+    });
+  }
+
   return (
-    <div className="flex flex-col gap-6">
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <div>
-          <h1 className="flex flex-wrap items-center gap-2 text-2xl font-semibold tracking-tight">
-            <AiMagicIcon size="lg" className="drop-shadow-sm" />
-            Optimize: {baseDoc.title}
-          </h1>
-          <p className="mt-1 text-sm text-muted">
-            Paste a JD to generate a tailored letter. Your base template in
-            Documents stays unchanged.
+    <div className="mx-auto flex max-w-7xl flex-col gap-5">
+      <header className="flex flex-wrap items-center justify-between gap-4 border-b border-border pb-4">
+        <div className="min-w-0">
+          <div className="flex flex-wrap items-center gap-2.5">
+            <h1 className="flex min-w-0 items-center gap-2 text-xl font-semibold tracking-tight">
+              <AiMagicIcon size="md" className="shrink-0 drop-shadow-sm" />
+              <span className="truncate">{baseDoc.title}</span>
+            </h1>
+            {companyName ? (
+              <span className="rounded-full border border-border bg-surface-sunken px-2.5 py-0.5 text-xs text-muted">
+                Detected company:{" "}
+                <span className="font-medium text-foreground">{companyName}</span>
+              </span>
+            ) : null}
+          </div>
+          <p className="mt-1 text-xs text-muted">
+            Tailor a cover letter from your profile without altering your base template.
           </p>
         </div>
-        <button
-          type="button"
-          onClick={onOptimize}
-          disabled={busy}
-          className="inline-flex items-center gap-2 rounded-md bg-accent px-4 py-2 text-sm font-medium text-on-accent shadow-sm disabled:opacity-60 hover:bg-accent-dark"
-        >
-          <AiMagicIcon size="md" className={`brightness-125 dark:brightness-100 ${busy ? "animate-pulse" : ""}`} />
-          {busy ? "Optimizing…" : "Optimize"}
-        </button>
-      </div>
+
+        <div className="flex items-center gap-2">
+          {canStartOver ? (
+            <button
+              type="button"
+              onClick={() => void resetOptimization()}
+              disabled={busy}
+              className="rounded-md border border-border bg-surface px-3 py-2 text-xs font-medium text-muted hover:bg-surface-sunken hover:text-foreground disabled:opacity-50"
+            >
+              Start over
+            </button>
+          ) : null}
+          <Link
+            href="/documents"
+            className="rounded-md border border-border bg-surface px-3 py-2 text-xs font-medium text-muted hover:bg-surface-sunken hover:text-foreground"
+          >
+            Documents
+          </Link>
+          <button
+            type="button"
+            onClick={onOptimize}
+            disabled={busy}
+            className="inline-flex items-center gap-2 rounded-md bg-accent px-4 py-2 text-sm font-medium text-on-accent shadow-sm transition-colors hover:bg-accent-dark disabled:opacity-60"
+          >
+            <AiMagicIcon size="sm" className={`brightness-125 dark:brightness-100 ${busy ? "animate-pulse" : ""}`} />
+            {busy ? "Tailoring…" : outputMarkdown ? "Re-tailor" : "Optimize"}
+          </button>
+        </div>
+      </header>
 
       {error ? (
-        <div className="rounded-md border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-900 dark:border-red-900/50 dark:bg-red-900/20 dark:text-red-100">
+        <div className="rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-900 dark:border-red-900/50 dark:bg-red-900/20 dark:text-red-100">
           {<AiErrorMessage message={error} />}
         </div>
       ) : null}
 
       {removedClaims.length ? (
-        <div role="status" className="rounded-md border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-950 dark:border-amber-900/50 dark:bg-amber-900/20 dark:text-amber-100">
+        <div
+          role="status"
+          className="rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-xs text-amber-950 dark:border-amber-900/50 dark:bg-amber-900/20 dark:text-amber-100"
+        >
           <p className="font-medium">
-            Removed {removedClaims.length === 1 ? "a sentence" : `${removedClaims.length} sentences`} that claimed
-            things your profile doesn&apos;t show ({[...new Set(removedClaims.flatMap((c) => c.unsupported))].join(", ")}).
+            Removed {removedClaims.length === 1 ? "1 unsupported claim" : `${removedClaims.length} unsupported claims`} (
+            {[...new Set(removedClaims.flatMap((c) => c.unsupported))].join(", ")}).
           </p>
-          <p className="mt-1 text-xs opacity-80">
-            If any of it is true, add it to your Profile and optimize again.
-          </p>
-          <ul className="mt-2 list-disc space-y-1 pl-5 text-xs opacity-80">
-            {removedClaims.map((c) => <li key={c.sentence}>{c.sentence}</li>)}
+          <ul className="mt-1.5 list-disc space-y-0.5 pl-4 opacity-80">
+            {removedClaims.map((c) => (
+              <li key={c.sentence}>{c.sentence}</li>
+            ))}
           </ul>
         </div>
       ) : null}
 
-      {companyName ? (
-        <div className="text-sm text-muted">
-          Detected company:{" "}
-          <span className="font-medium text-zinc-900 dark:text-zinc-100">
-            {companyName}
-          </span>
-        </div>
-      ) : null}
+      <div className="grid gap-5 lg:grid-cols-12 lg:items-start">
+        <section className="flex flex-col gap-4 lg:col-span-5">
+          <div className="flex flex-col gap-2 rounded-lg border border-border bg-surface p-4">
+            <div className="flex items-center justify-between">
+              <label htmlFor="cover-jd" className="text-xs font-semibold text-foreground">
+                Job description
+              </label>
+              {jd.trim() ? (
+                <button
+                  type="button"
+                  onClick={() => setJd("")}
+                  className="text-[11px] text-muted hover:text-foreground"
+                >
+                  Clear
+                </button>
+              ) : null}
+            </div>
+            <textarea
+              id="cover-jd"
+              value={jd}
+              onChange={(e) => setJd(e.target.value)}
+              rows={10}
+              className="w-full resize-y rounded-md border border-border bg-surface-sunken px-3 py-2 text-xs leading-relaxed text-foreground outline-none focus:border-accent"
+              placeholder="Paste the JD here…"
+            />
+          </div>
 
-      <label className="flex flex-col gap-1">
-        <span className="text-sm font-medium">Job description</span>
-        <textarea
-          value={jd}
-          onChange={(e) => setJd(e.target.value)}
-          rows={10}
-          className="rounded-md border border-border bg-surface px-3 py-2 text-sm outline-none focus:border-accent "
-          placeholder="Paste the JD here…"
-        />
-      </label>
+          <JdKeywordMatchCard jd={jd} profile={profile} />
+        </section>
 
-      <JdKeywordMatchCard jd={jd} profile={profile} />
+        <section className="flex flex-col overflow-hidden rounded-lg border border-border bg-surface lg:col-span-7">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-4 py-3">
+            <div>
+              <h2 className="text-xs font-semibold text-foreground">
+                Tailored letter
+              </h2>
+              <p className="text-[11px] text-muted">
+                Markdown — edit freely before copying or downloading.
+              </p>
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                disabled={!outputMarkdown}
+                onClick={async () => {
+                  await navigator.clipboard.writeText(outputMarkdown);
+                  setCopied(true);
+                  setTimeout(() => setCopied(false), 1500);
+                }}
+                className="rounded-md border border-border px-2.5 py-1.5 text-xs font-medium text-foreground hover:bg-surface-sunken disabled:opacity-40"
+              >
+                {copied ? "Copied" : "Copy"}
+              </button>
+              <button
+                type="button"
+                disabled={!outputMarkdown}
+                onClick={() =>
+                  downloadText(
+                    `${(baseDoc.title || "cover-letter").replaceAll("/", "-")}-tailored.md`,
+                    outputMarkdown
+                  )
+                }
+                className="rounded-md border border-border px-2.5 py-1.5 text-xs font-medium text-foreground hover:bg-surface-sunken disabled:opacity-40"
+              >
+                Download .md
+              </button>
+            </div>
+          </div>
 
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="text-sm font-semibold">Tailored output (Markdown)</div>
-        <button
-          type="button"
-          onClick={() =>
-            downloadText(
-              `${(baseDoc.title || "cover-letter").replaceAll("/", "-")}-tailored.md`,
-              outputMarkdown
-            )
-          }
-          className="rounded-md border border-border px-3 py-2 text-sm hover:bg-surface-sunken "
-        >
-          Download .md
-        </button>
+          <textarea
+            value={outputMarkdown}
+            onChange={(e) => setOutputMarkdown(e.target.value)}
+            rows={20}
+            className="min-h-[420px] w-full flex-1 resize-y bg-surface px-4 py-3.5 font-mono text-xs leading-relaxed text-foreground outline-none focus:bg-surface-sunken/30"
+            placeholder="Run Optimize to generate text here…"
+          />
+        </section>
       </div>
-      <textarea
-        value={outputMarkdown}
-        onChange={(e) => setOutputMarkdown(e.target.value)}
-        rows={18}
-        className="rounded-lg border border-border bg-surface px-3 py-2 font-mono text-xs outline-none focus:border-accent "
-        placeholder="Run Optimize to generate text here…"
-      />
 
       {optModal ? (
         <OptimizationModal

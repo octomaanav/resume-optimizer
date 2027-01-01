@@ -82,7 +82,7 @@ export function canonicalJobKey(url: string) { try {
     const host = u.hostname.toLowerCase();
     const names = /greenhouse\.io$/.test(host) ? [...JOB_KEY_PARAMS, 'token'] : JOB_KEY_PARAMS;
     const ids = names.filter(n => u.searchParams.get(n)).map(n => `${n}=${u.searchParams.get(n)}`);
-    return host + u.pathname.replace(/\/(?:application|apply|thanks)\b/i, '').replace(/\/+$/, '') + (ids.length ? `?${ids.join('&')}` : '');
+    return host + u.pathname.replace(/\/(?:application|apply|submission|thanks)(?:\/.*)?$/i, '').replace(/\/+$/, '') + (ids.length ? `?${ids.join('&')}` : '');
 }
 catch {
     return '';
