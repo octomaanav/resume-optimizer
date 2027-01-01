@@ -58,7 +58,7 @@ export function MakerCredits({ className = "" }: { className?: string }) {
         rel="noopener noreferrer"
         className="font-medium text-foreground underline decoration-border-hover underline-offset-4 hover:text-accent hover:decoration-accent"
       >
-        manav
+        Manav
       </a>{" "}
       and{" "}
       <a
@@ -67,7 +67,7 @@ export function MakerCredits({ className = "" }: { className?: string }) {
         rel="noopener noreferrer"
         className="font-medium text-foreground underline decoration-border-hover underline-offset-4 hover:text-accent hover:decoration-accent"
       >
-        atharva
+        Atharva
       </a>
     </span>
   );
