@@ -1,7 +1,7 @@
 "use client";
 import Link from "next/link";
-import { ScanLine, LockKeyhole, Puzzle } from "lucide-react";
-import { CHROME_EXTENSION_URL } from "../../lib/constants";
+import { ArrowUpRight, ScanLine, LockKeyhole, Puzzle } from "lucide-react";
+import { CHROME_EXTENSION_URL, GITHUB_REPO_URL } from "../../lib/constants";
 
 import Artwork from "./artwork";
 import Sky from "./sky";
@@ -31,6 +31,9 @@ export default function Hero({
           </Link>
           <a className="land-btn land-outline" href={CHROME_EXTENSION_URL} target="_blank" rel="noopener noreferrer">
             <Puzzle size={18} /> Add to Chrome — free
+          </a>
+          <a className="land-btn land-outline" href={GITHUB_REPO_URL} target="_blank" rel="noopener noreferrer">
+            GitHub <ArrowUpRight size={18} aria-hidden />
           </a>
         </div>
         <div className="mt-5 text-sm text-muted flex gap-2 items-center">

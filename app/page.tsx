@@ -49,7 +49,12 @@ function Dashboard() {
         <h1 className="workbench-heading">{profile.name ? `Welcome back, ${profile.name.split(" ")[0]}` : "Welcome to Tailr"}</h1>
         <p className="mt-1.5 max-w-xl text-sm leading-relaxed text-muted">Paste a job posting to get a tailored résumé, cover letter or answer built from your profile.</p>
       </div>
-      <Link href="/optimize" className={buttonPrimary}><Sparkles size={15} />Tailor for a job</Link>
+      <div className="flex flex-wrap gap-2">
+        <a href={GITHUB_REPO_URL} target="_blank" rel="noopener noreferrer" className={buttonSecondary}>
+          GitHub <ArrowUpRight size={14} aria-hidden />
+        </a>
+        <Link href="/optimize" className={buttonPrimary}><Sparkles size={15} />Tailor for a job</Link>
+      </div>
     </div>
     <div className="workbench-columns" aria-busy={!ready}>
       <div>
